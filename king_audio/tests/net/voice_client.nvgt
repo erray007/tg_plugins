@@ -1,0 +1,181 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// A minimal voice-chat client: microphone -> Opus -> network -> Opus -> a
+// positioned sound, with one sound per remote talker.
+//
+//   nvgt.exe voice_client.nvgt <name> [x] [y] [z] [seconds] [tone]
+//
+// "tone" makes it transmit a test tone from ../audio/loop440.wav instead of the
+// microphone, so two copies can talk to each other with no mic, no speakers and
+// a completely deterministic result. That is what makes this runnable as a test
+// rather than only as a demo.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "net_common.nvgt"
+
+// One remote talker: its own decoder and its own push-stream sound.
+class speaker {
+	uint64 id;
+	int decoder = -1;
+	sound snd;
+	float x, y, z;
+	uint frames = 0;
+
+	speaker(uint64 peer_id) {
+		id = peer_id;
+		decoder = opus_decoder_create(VOICE_RATE, VOICE_CHANNELS, VOICE_FRAME_MS);
+		snd.set_hrtf(true);
+	}
+	void feed(const string&in packet, float lx, float ly, float lz, float rot) {
+		if (decoder < 1) return;
+		string pcm = opus_decode(decoder, packet);
+		// A packet that will not decode is dropped, never treated as a reason to
+		// tear the stream down. Rebuilding the stream costs a refill, and that
+		// gap is what a listener hears as a dropout.
+		if (pcm.length() == 0) return;
+		snd.push_memory(pcm, false, VOICE_RATE, VOICE_CHANNELS);
+		snd.set_position(lx, ly, lz, x, y, z, rot);
+		frames++;
+	}
+	void close() {
+		snd.stop(); snd.close();
+		if (decoder >= 1) { opus_decoder_destroy(decoder); decoder = -1; }
+	}
+}
+
+network host;
+speaker@[] speakers;
+
+speaker@ speaker_for(uint64 id) {
+	for (uint i = 0; i < speakers.length(); i++)
+		if (speakers[i].id == id) return speakers[i];
+	speaker s(id);
+	speakers.insert_last(s);
+	return speakers[speakers.length() - 1];
+}
+
+string read_pcm(const string&in wav_path) {
+	file f;
+	if (!f.open(wav_path, "rb")) return "";
+	string d = f.read();
+	f.close();
+	return d.substr(44);
+}
+
+void main() {
+	// ARGS[0] is always the program slot -- the script name when the file is
+	// interpreted, an empty string when it has been compiled -- so the first
+	// real argument is at index 1.
+	string[] a;
+	for (uint i = 1; i < ARGS.length(); i++) a.insert_last(ARGS[i]);
+
+	string name = a.length() > 0 ? a[0] : "guest";
+	float x = a.length() > 1 ? parse_float(a[1]) : 0;
+	float y = a.length() > 2 ? parse_float(a[2]) : 0;
+	float z = a.length() > 3 ? parse_float(a[3]) : 0;
+	int seconds = a.length() > 4 ? parse_int(a[4]) : 8;
+	if (seconds < 1) seconds = 8;
+	bool use_tone = false;
+	for (uint i = 0; i < a.length(); i++) if (a[i] == "tone") use_tone = true;
+
+	println("=== voice client \"" + name + "\" at " + x + "," + y + "," + z +
+		(use_tone ? " (transmitting a test tone)" : " (transmitting the microphone)") + " ===");
+
+	if (!host.setup_client(4, 1)) { println("setup_client failed"); return; }
+	uint64 server = host.connect("127.0.0.1", VOICE_PORT);
+	if (server == 0) { println("connect failed"); return; }
+
+	// Wait for the connection to come up.
+	bool connected = false;
+	timer dial;
+	while (!connected and dial.elapsed < 3000) {
+		const network_event@ e = host.request(10);
+		if (e !is null and e.type == event_connect) connected = true;
+		wait(1);
+	}
+	if (!connected) { println("RESULT " + name + ": server did not answer"); return; }
+	println("  connected");
+
+	host.send_reliable(server, "hello " + name, CH_CONTROL);
+	host.send_reliable(server, "pos " + x + " " + y + " " + z, CH_CONTROL);
+
+	int enc = opus_encoder_create(VOICE_RATE, VOICE_CHANNELS, VOICE_BITRATE, VOICE_FRAME_MS);
+	king_microphone@ mic = null;
+	string tone_pcm = "";
+	uint tone_off = 0;
+	if (use_tone) {
+		// loop440.wav is one second of 440 Hz with no fades. 440 whole cycles fit
+		// exactly, so wrapping back to the start is phase-continuous and the loop
+		// point is silent -- a faded file would tick once a second instead.
+		tone_pcm = read_pcm("../audio/loop440.wav");
+		if (tone_pcm.length() == 0) { println("could not read ../audio/loop440.wav"); return; }
+	} else {
+		@mic = king_microphone();
+		mic.sample_rate = VOICE_RATE;
+		mic.channels = VOICE_CHANNELS;
+		if (!mic.start()) { println("no microphone; re-run with the 'tone' argument"); return; }
+	}
+
+	set_listener(x, y, z, 0);
+	uint sent = 0, received = 0;
+	timer run;
+	while (run.elapsed < seconds * 1000) {
+		// --- transmit ---------------------------------------------------------
+		string pcm;
+		if (use_tone) {
+			// Pace the tone against the total elapsed time, not against a clock
+			// restarted after each frame. Restarting makes every interval
+			// max(20 ms, however long the loop took), so with a coarse wait() the
+			// sender drifts a few percent slow -- and a sender that feeds slower
+			// than the receiver plays empties the buffer on a schedule. Each
+			// refill is an audible click. Counting frames due since the start
+			// keeps the average exactly real time however jittery the loop is.
+			uint64 due = run.elapsed / VOICE_FRAME_MS;
+			if (sent < due) {
+				if (tone_off + VOICE_FRAME_BYTES > tone_pcm.length()) tone_off = 0;
+				pcm = tone_pcm.substr(tone_off, VOICE_FRAME_BYTES);
+				tone_off += VOICE_FRAME_BYTES;
+			}
+		} else {
+			// A microphone is its own clock: it produces exactly real time.
+			pcm = mic.get_data();
+		}
+		if (pcm.length() > 0) {
+			string packet = opus_encode(enc, pcm);
+			if (packet.length() > 0) {
+				host.send_unreliable(server, packet, CH_VOICE);
+				sent++;
+			}
+		}
+
+		// --- receive ----------------------------------------------------------
+		const network_event@ e = host.request(1);
+		while (e !is null and e.type != event_none) {
+			if (e.type == event_receive and e.channel == CH_VOICE and e.message.length() > ID_WIDTH) {
+				uint64 from = parse_int(e.message.substr(0, ID_WIDTH));
+				speaker@ sp = speaker_for(from);
+				// In a real game you would know where every player is from your
+				// own state; here everyone is simply four units to the right.
+				sp.x = x + 4; sp.y = y; sp.z = z;
+				sp.feed(e.message.substr(ID_WIDTH), x, y, z, 0);
+				received++;
+			} else if (e.type == event_disconnect or e.type == event_disconnect_timeout) {
+				println("  server closed the connection");
+				run.restart();   // fall out of the loop below
+				break;
+			}
+			@e = host.request(0);
+		}
+		wait(2);
+	}
+
+	for (uint i = 0; i < speakers.length(); i++) speakers[i].close();
+	if (@mic != null) mic.stop();
+	opus_encoder_destroy(enc);
+	host.disconnect_peer_softly(server);
+	wait(200);
+
+	println("  sent " + sent + " packets, received " + received + " from " + speakers.length() + " talker(s)");
+	println("RESULT " + name + ": " + (sent > 0 ? "transmitted" : "SENT NOTHING") +
+		", " + (received > 0 ? "heard others" : "heard nobody"));
+}

@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>king_audio_engine</title>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1a1a1a; --muted: #555a60; --rule: #d7dbe0;
+  --link: #0b4fa8; --link-visited: #5a3286;
+  --code-bg: #f2f4f7; --code-fg: #1a1a1a; --pre-bg: #f7f8fa;
+  --nav-bg: #f7f8fa; --mark: #fff0b3; --accent: #0b4fa8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171a; --fg: #e6e8ea; --muted: #a7adb4; --rule: #2c3238;
+    --link: #79b8ff; --link-visited: #c8a2ff;
+    --code-bg: #1e2328; --code-fg: #e6e8ea; --pre-bg: #1a1e23;
+    --nav-bg: #191d21; --mark: #5a4a00; --accent: #79b8ff;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.skip {
+  position: absolute; left: -9999px; top: 0; background: var(--accent);
+  color: #fff; padding: 0.6rem 1rem; z-index: 10; text-decoration: none;
+}
+.skip:focus { left: 0; }
+.layout { display: flex; align-items: flex-start; gap: 0; }
+nav.toc {
+  flex: 0 0 20rem; background: var(--nav-bg); border-right: 1px solid var(--rule);
+  padding: 1.25rem 1rem 3rem; position: sticky; top: 0; max-height: 100vh;
+  overflow-y: auto;
+}
+nav.toc h2 { font-size: 1.05rem; margin: 0 0 0.5rem; }
+nav.toc ol { list-style: none; margin: 0; padding: 0; }
+nav.toc li { margin: 0; }
+nav.toc a {
+  display: block; padding: 0.3rem 0.4rem; border-radius: 4px;
+  text-decoration: none; color: var(--link);
+}
+nav.toc a:hover, nav.toc a:focus { text-decoration: underline; background: var(--code-bg); }
+nav.toc .sub a { padding-left: 1.4rem; font-size: 0.94rem; color: var(--muted); }
+nav.toc .lang { margin: 0 0 1rem; font-size: 0.94rem; }
+.filter-box { margin: 0 0 0.9rem; }
+.filter-box label { display: block; font-size: 0.9rem; color: var(--muted); margin-bottom: 0.25rem; }
+.filter-box input {
+  width: 100%; padding: 0.45rem 0.5rem; font: inherit;
+  border: 1px solid var(--rule); border-radius: 4px;
+  background: var(--bg); color: var(--fg);
+}
+main { flex: 1 1 auto; min-width: 0; padding: 1.5rem 2rem 6rem; max-width: 62rem; }
+h1 { font-size: 1.9rem; line-height: 1.25; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.45rem; margin: 2.4rem 0 0.8rem; padding-top: 0.4rem; border-top: 1px solid var(--rule); }
+h3 { font-size: 1.12rem; margin: 1.8rem 0 0.6rem; }
+h2:first-of-type { border-top: none; }
+p { margin: 0.7rem 0; }
+a { color: var(--link); }
+a:visited { color: var(--link-visited); }
+ul, ol { margin: 0.7rem 0; padding-left: 1.5rem; }
+li { margin: 0.3rem 0; }
+hr { border: none; border-top: 1px solid var(--rule); margin: 2rem 0; }
+code {
+  background: var(--code-bg); color: var(--code-fg); padding: 0.12em 0.35em;
+  border-radius: 3px; font: 0.92em/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+pre {
+  background: var(--pre-bg); border: 1px solid var(--rule); border-radius: 6px;
+  padding: 0.9rem 1rem; overflow-x: auto; margin: 0.9rem 0;
+}
+pre code { background: none; padding: 0; font-size: 0.9rem; }
+table { border-collapse: collapse; margin: 1rem 0; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--rule); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); font-weight: 600; }
+.totop { font-size: 0.9rem; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+@media (max-width: 60rem) {
+  .layout { display: block; }
+  nav.toc { position: static; max-height: none; width: auto; border-right: none;
+            border-bottom: 1px solid var(--rule); flex: none; }
+  main { padding: 1.25rem 1rem 4rem; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#guide">Skip to the guide</a>
+<div class="layout">
+<nav class="toc" aria-labelledby="toc-heading">
+  <h2 id="toc-heading">Contents</h2>
+  <p class="lang"><a href="king_audio_engine_TR.html">Türkçe</a></p>
+  <div class="filter-box">
+    <label for="toc-filter">Filter the contents</label>
+    <input type="search" id="toc-filter" autocomplete="off"
+           placeholder="Type to narrow the list below" data-all="Showing all sections" data-some="%d sections match">
+    <p id="toc-status" class="visually-hidden" role="status" aria-live="polite"></p>
+  </div>
+  <ol>
+    <li><a href="#1-installation">1. Installation</a></li>
+    <li class="sub"><a href="#shipping-a-compiled-game">Shipping a compiled game</a></li>
+    <li><a href="#2-coordinates-and-rotation">2. Coordinates and rotation</a></li>
+    <li><a href="#3-hello-world">3. Hello world</a></li>
+    <li><a href="#4-global-functions-and-properties">4. Global functions and properties</a></li>
+    <li><a href="#5-the-sound-class">5. The <code>sound</code> class</a></li>
+    <li class="sub"><a href="#loading">Loading</a></li>
+    <li class="sub"><a href="#playing">Playing</a></li>
+    <li class="sub"><a href="#state">State</a></li>
+    <li class="sub"><a href="#volume-pitch-and-pan">Volume, pitch and pan</a></li>
+    <li class="sub"><a href="#sliding">Sliding</a></li>
+    <li class="sub"><a href="#3d-positioning">3D positioning</a></li>
+    <li class="sub"><a href="#routing-and-effects">Routing and effects</a></li>
+    <li><a href="#6-the-mixer-class">6. The <code>mixer</code> class</a></li>
+    <li class="sub"><a href="#routing">Routing</a></li>
+    <li class="sub"><a href="#reverb">Reverb</a></li>
+    <li class="sub"><a href="#convolution-reverb">Convolution reverb</a></li>
+    <li><a href="#7-effects">7. Effects</a></li>
+    <li class="sub"><a href="#naming-an-effect">Naming an effect</a></li>
+    <li class="sub"><a href="#when-an-effect-seems-to-do-nothing">When an effect seems to do nothing</a></li>
+    <li class="sub"><a href="#when-an-effect-takes-hold">When an effect takes hold</a></li>
+    <li class="sub"><a href="#reference">Reference</a></li>
+    <li><a href="#8-master-eq-and-master-volume">8. Master EQ and master volume</a></li>
+    <li><a href="#9-hrtf-and-3d">9. HRTF and 3D</a></li>
+    <li class="sub"><a href="#near-field-tuning">Near-field tuning</a></li>
+    <li><a href="#10-sound-environment">10. Sound environment</a></li>
+    <li><a href="#11-packs-and-encryption">11. Packs and encryption</a></li>
+    <li class="sub"><a href="#building-an-archive">Building an archive</a></li>
+    <li class="sub"><a href="#reading">Reading</a></li>
+    <li class="sub"><a href="#batching">Batching</a></li>
+    <li class="sub"><a href="#loose-files">Loose files</a></li>
+    <li class="sub"><a href="#what-a-wrong-key-does">What a wrong key does</a></li>
+    <li><a href="#12-king-microphone">12. <code>king_microphone</code></a></li>
+    <li><a href="#13-opus">13. Opus</a></li>
+    <li><a href="#14-sound-poolnvgt">14. <code>sound_pool.nvgt</code></a></li>
+    <li class="sub"><a href="#playing-2">Playing</a></li>
+    <li class="sub"><a href="#slot-lifecycle">Slot lifecycle</a></li>
+    <li class="sub"><a href="#owners">Owners</a></li>
+    <li class="sub"><a href="#distance-gating">Distance gating</a></li>
+    <li class="sub"><a href="#configuration">Configuration</a></li>
+    <li><a href="#15-building-voice-chat">15. Building Voice Chat</a></li>
+    <li><a href="#16-volume-distance-reference">16. Volume &amp; Distance Reference</a></li>
+    <li><a href="#17-common-pitfalls">17. Common Pitfalls</a></li>
+    <li><a href="#18-the-test-suite">18. The Test Suite</a></li>
+    <li><a href="#19-what-is-in-this-pack">19. What Is In This Pack</a></li>
+    <li><a href="#20-status">20. Status</a></li>
+  </ol>
+</nav>
+<main id="guide">
+<h1 id="king-audio-engine">king_audio_engine</h1>
+<p>An audio engine plugin for NVGT, built on <strong>FMOD Core</strong> for mixing and effects, <strong>Steam Audio</strong> for binaural 3D, and an <strong>embedded Opus</strong> codec for voice. It replaces NVGT's built-in sound classes rather than sitting beside them.</p>
+<p>Everything in this document was checked against the engine source and against the test suite in <code>tests/</code>, which runs 398 assertions across sixteen scripts. Where the engine does something surprising, this guide says so rather than describing what it ought to do.</p>
+<hr>
+<h2 id="1-installation">1. Installation</h2>
+<p><strong>Copy all three DLLs</strong> from this pack's <code>lib/</code> folder into your NVGT <code>lib/</code> folder:</p>
+<table><thead><tr><th scope="col">File</th><th scope="col">What it is</th></tr></thead><tbody><tr><td><code>king_audio_engine.dll</code></td><td>the plugin</td></tr><tr><td><code>fmod.dll</code></td><td>FMOD Core, the mixer the plugin drives</td></tr><tr><td><code>phonon.dll</code></td><td>Steam Audio. Large, because it carries the HRTF dataset.</td></tr></tbody></table>
+<p>All three are required. The plugin imports the other two by name, and NVGT simply fails to load it if either is missing.</p>
+<p><strong>Put <code>sound_pool.nvgt</code></strong> somewhere your scripts can <code>#include</code> it.</p>
+<p><strong>Start every script</strong> that uses the engine with two lines:</p>
+<pre><code class="language-angelscript">#pragma namespace sound upcoming
+#pragma plugin king_audio_engine</code></pre>
+<p>Both are required. Without the namespace pragma the plugin's <code>sound</code> and <code>mixer</code> types collide with NVGT's built-in ones and compilation fails with <code>asALREADY_REGISTERED</code>.</p>
+<p>What the first line actually does is move NVGT's <strong>own</strong> sound API into a namespace, freeing the plain names for the plugin. The name is yours to choose: <code>upcoming</code> is only a convention, and <code>#pragma namespace sound legacy</code> works identically. NVGT's built-in classes are then reachable as <code>upcoming::sound</code>, should you ever want both.</p>
+<p>A program that only moves audio bytes around -- a relay server, say -- should not load the plugin at all. See <code>tests/net/voice_server.nvgt</code>.</p>
+<h3 id="shipping-a-compiled-game">Shipping a compiled game</h3>
+<p>NVGT loads plugins from a <code>lib/</code> folder <strong>next to the executable</strong>, not from your NVGT installation. Compile a script into a folder with no <code>lib/</code> beside it and it will exit immediately with no message. Ship the three DLLs in a <code>lib/</code> folder alongside your <code>.exe</code>.</p>
+<hr>
+<h2 id="2-coordinates-and-rotation">2. Coordinates and rotation</h2>
+<table><thead><tr><th scope="col">Axis</th><th scope="col">In your script</th></tr></thead><tbody><tr><td>X</td><td>left and right; positive is right</td></tr><tr><td>Y</td><td>forward and back; positive is forward</td></tr><tr><td>Z</td><td>up and down; positive is up</td></tr></tbody></table>
+<p>FMOD internally uses a different arrangement, and Steam Audio a third. The engine converts. <strong>Always pass your own world coordinates, never pre-converted ones.</strong></p>
+<p>Rotation is in <strong>degrees</strong>, not radians, and it describes where the listener is facing: <code>0</code> is +Y (forward), <code>90</code> is +X (right), <code>180</code> is behind, <code>270</code> is left.</p>
+<hr>
+<h2 id="3-hello-world">3. Hello world</h2>
+<pre><code class="language-angelscript">#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+
+void main() {
+	sound s;
+	if (!s.load("footstep.ogg")) return;
+	s.play_wait();
+}</code></pre>
+<p>And the same sound placed in the world:</p>
+<pre><code class="language-angelscript">sound s;
+s.load("footstep.ogg");
+s.set_hrtf(true);
+s.play();
+
+// listener at the origin facing north, source four units to the right
+s.set_position(0, 0, 0,   4, 0, 0,   0);
+
+king_system_update();   // once per frame, at the end of your loop</code></pre>
+<hr>
+<h2 id="4-global-functions-and-properties">4. Global functions and properties</h2>
+<table><thead><tr><th scope="col">Symbol</th><th scope="col">Meaning</th></tr></thead><tbody><tr><td><code>bool SOUND_AVAILABLE</code></td><td>the engine started successfully</td></tr><tr><td><code>float sound_master_volume</code></td><td>master output, <code>0</code> to <code>100</code> linear. Values above 100 are clamped.</td></tr><tr><td><code>void set_listener(float x, float y, float z, float rotation_deg)</code></td><td>set the global listener; call once per frame</td></tr><tr><td><code>float listener_x</code>, <code>listener_y</code>, <code>listener_z</code>, <code>listener_rotation</code></td><td>read it back</td></tr><tr><td><code>void king_system_update()</code></td><td>flush FMOD state; call once per frame</td></tr><tr><td><code>bool king_global_hrtf</code></td><td>every <strong>newly created</strong> sound starts with HRTF on. Default <code>false</code>.</td></tr><tr><td><code>bool king_realistic_distance</code></td><td>switch distance attenuation from linear to <code>1/r</code></td></tr><tr><td><code>float king_hrtf_blend_distance</code></td><td>near-field HRTF ramp; see section 9</td></tr><tr><td><code>float king_hrtf_near_radius</code></td><td>near-field direction pull; see section 9</td></tr><tr><td><code>void sound_master_eq(float low, float mid, float high)</code></td><td>three-band master EQ in dB</td></tr><tr><td><code>float sound_master_eq_low</code>, <code>_mid</code>, <code>_high</code></td><td>read or write one band</td></tr><tr><td><code>uint sound_output_device</code>, <code>uint sound_output_device_count</code>, <code>string[]@ sound_output_devices</code></td><td>output device selection</td></tr><tr><td><code>uint sound_input_device</code>, <code>uint sound_input_device_count</code>, <code>string[]@ sound_input_devices</code></td><td>microphone selection</td></tr><tr><td><code>void set_default_pack(king_pack@)</code> / <code>(king_virtual_pack@)</code></td><td>unqualified loads look here</td></tr><tr><td><code>bool king_encrypt_file(in, out, key)</code> / <code>king_decrypt_file(in, out, key)</code></td><td>encrypt a loose file; see section 11</td></tr><tr><td><code>bool sound_capture_start(const string &amp;in filename, float seconds = 60)</code></td><td>record the engine's own output to a wav while it keeps playing</td></tr><tr><td><code>bool sound_capture_stop()</code>, <code>bool sound_capture_recording()</code>, <code>float sound_capture_elapsed()</code></td><td>control and inspect that capture</td></tr><tr><td><code>bool sound_environment_*</code></td><td>acoustic geometry; see section 10</td></tr><tr><td><code>int opus_*</code></td><td>the voice codec; see section 13</td></tr></tbody></table>
+<p><code>sound_capture_*</code> deserves a mention here rather than being buried: it taps the master bus while everything plays normally, which is how you get an objective recording of a fault that has to be heard to be provoked.</p>
+<hr>
+<h2 id="5-the-sound-class">5. The <code>sound</code> class</h2>
+<h3 id="loading">Loading</h3>
+<pre><code class="language-angelscript">bool load(const string &amp;in filename, king_pack@ pack = null);
+bool load(const string &amp;in filename, king_virtual_pack@ pack);
+bool stream(const string &amp;in filename, king_pack@ pack = null);
+bool stream(const string &amp;in filename, king_virtual_pack@ pack);
+bool load_url(const string &amp;in url);
+bool load_samples(array&lt;int16&gt;@ samples, int sample_rate = 44100, int channels = 1);
+bool load_pcm(const string &amp;in data, int sample_rate = 44100, int channels = 1);
+bool push_memory(const string &amp;in data, bool end_stream = false, int pcm_rate = 0, int pcm_channels = 0);
+bool close();</code></pre>
+<p><code>load</code> decodes the whole file into memory; <code>stream</code> decodes on demand. Use <code>stream</code> for music and long ambiences, <code>load</code> for anything short you will play often.</p>
+<p><code>push_memory</code> is different in kind: it feeds a circular buffer the engine plays from, so you never load a file at all. That is the voice-chat path, and it has its own section (15).</p>
+<p><code>loaded_filename</code> reports what you asked for. A failed load leaves the sound inactive and returns <code>false</code>.</p>
+<h3 id="playing">Playing</h3>
+<pre><code class="language-angelscript">bool play(bool reset_loop_state = true);
+bool play_looped();
+bool play_wait();          // blocks until the sound finishes
+bool pause();
+bool stop();
+bool seek(float position_ms);
+void set_length(float length_ms = 0);   // schedule a stop</code></pre>
+<p><code>stop()</code> keeps the sound loaded so you can play it again; <code>close()</code> releases it.</p>
+<h3 id="state">State</h3>
+<pre><code class="language-angelscript">bool active;         // loaded
+bool playing;
+bool paused;
+float length;        // milliseconds
+float position;      // milliseconds</code></pre>
+<h3 id="volume-pitch-and-pan">Volume, pitch and pan</h3>
+<table><thead><tr><th scope="col">Property</th><th scope="col">Unit</th><th scope="col">Range</th><th scope="col">Notes</th></tr></thead><tbody><tr><td><code>volume</code></td><td>decibels</td><td>clamped to <code>-100</code> .. <code>0</code></td><td>reads back exactly; <code>-100</code> is silence</td></tr><tr><td><code>pitch</code></td><td>percent</td><td><code>1</code> upwards</td><td><strong>needs a channel</strong>: writing it before <code>play()</code> does nothing and it reads back as <code>100</code></td></tr><tr><td><code>pan</code></td><td><code>-100</code> .. <code>100</code></td><td>clamped</td><td>reads back, including a value set before <code>play()</code></td></tr></tbody></table>
+<p><code>pitch_lower_limit</code> is <code>1</code>.</p>
+<p>Panning is worth a note. FMOD Core has <code>setPan</code> but no <code>getPan</code> -- panning is a mix matrix, not a readable scalar -- so the engine remembers the last value you set. That is not merely a convenience: <code>slide_pan</code> starts from <code>get_pan()</code>, so without the stored value every pan slide would begin at centre no matter where the sound actually was.</p>
+<h3 id="sliding">Sliding</h3>
+<pre><code class="language-angelscript">bool slide_volume(float target_db, uint duration_ms);
+bool slide_pitch(float target_percent, uint duration_ms);
+bool slide_pan(float target, uint duration_ms);
+
+bool sliding, volume_sliding, pitch_sliding, pan_sliding;   // read-only</code></pre>
+<p>A slide needs a channel: all three return <code>false</code> before <code>play()</code>. While one runs, the matching property reports the <strong>interpolated</strong> value rather than the end point. Writing the property directly cancels a running slide on that parameter. A slide always starts from where the sound currently is, so <code>slide_pan(100, 500)</code> on a hard-left sound sweeps the whole way across.</p>
+<h3 id="3d-positioning">3D positioning</h3>
+<pre><code class="language-angelscript">bool set_position(float lx, float ly, float lz,
+                  float sx, float sy, float sz,
+                  float rotation_deg = 0,
+                  float pan_step = 1, float volume_step = 1);
+void set_hrtf(bool enable = true);</code></pre>
+<p>The first three arguments are the listener, the next three the source.</p>
+<p><code>volume_step</code> sets how far a sound carries: with the default linear model it reaches silence at <code>125 / volume_step</code> units, so <code>volume_step = 0.5</code> doubles the audible range.</p>
+<p><code>pan_step</code> only affects the <strong>non-HRTF</strong> path. With HRTF on, direction comes from geometry and the head-related transfer function and <code>pan_step</code> is not consulted at all. Shape the near field with the two settings in section 9 instead.</p>
+<h3 id="routing-and-effects">Routing and effects</h3>
+<pre><code class="language-angelscript">bool set_mixer(mixer@ m = null);          // null routes back to the master
+int  set_fx(const string &amp;in fx, int index = -1);</code></pre>
+<p><code>set_mixer</code> works on a sound that has not started yet: the routing is stored and applied when the sound gets a channel. <code>mixer.add_sound</code> does not -- see section 6.</p>
+<hr>
+<h2 id="6-the-mixer-class">6. The <code>mixer</code> class</h2>
+<p>A mixer is an FMOD channel group. Sounds routed into it share its volume, pitch, pan, effects and reverb, and mixers nest, so you can build the usual bus tree: music and sfx into master.</p>
+<pre><code class="language-angelscript">mixer bus, master;
+sound s;
+s.load("theme.ogg");
+s.set_mixer(bus);          // works before play()
+bus.set_mixer(master);     // nest one bus inside another
+bus.volume = -6;           // decibels, like a sound</code></pre>
+<h3 id="routing">Routing</h3>
+<pre><code class="language-angelscript">bool set_mixer(mixer@ m = null);
+bool add_mixer(mixer@ child);
+bool remove_mixer(mixer@ child);
+bool add_sound(sound@ s);
+bool remove_sound(sound@ s);</code></pre>
+<p><code>add_sound</code> and <code>remove_sound</code> move a <strong>live channel</strong> between groups, so the sound has to be playing already; both return <code>false</code> otherwise. To route a sound that has not started yet, use <code>sound.set_mixer</code>.</p>
+<p>Volume, pitch, pan and the three slide calls behave exactly as they do on a sound, in the same units.</p>
+<h3 id="reverb">Reverb</h3>
+<pre><code class="language-angelscript">bool set_reverb_preset(const string &amp;in preset, float wet = 0, float dry = -80);
+bool set_reverb(float decay_time_ms, float wet = 0, float dry = -80,
+                float diffusion = 80, float density = 60,
+                float early_delay = 5, float late_delay = 10,
+                float hf_reference = 5000, float hf_decay_ratio = 50,
+                float low_shelf_freq = 250, float low_shelf_gain = 0,
+                float high_cut = 8000, float early_late_mix = 60);
+void remove_reverb();</code></pre>
+<p>Presets: <code>room</code>, <code>hall</code>, <code>cave</code>, <code>bathroom</code>, <code>arena</code>, <code>hangar</code>, <code>forest</code>, <code>tunnel</code>, <code>underwater</code>. An unknown name returns <code>false</code> and changes nothing.</p>
+<p><code>wet</code> and <code>dry</code> are in dB; <code>decay_time</code> is in milliseconds. Calling either function again on a mixer that already has an algorithmic reverb updates the existing DSP's parameters rather than rebuilding it, so it is safe to call every tick while a player stands in a reverb region.</p>
+<h3 id="convolution-reverb">Convolution reverb</h3>
+<pre><code class="language-angelscript">bool set_convolution(const string &amp;in wav_path, float wet = 0, float dry = 0, bool linked = false);
+bool set_convolution(const string &amp;in name, king_pack@ pack, float wet = 0, float dry = 0, bool linked = false);</code></pre>
+<p>Convolution puts the sound in the exact space an impulse response was recorded in. It costs noticeably more CPU than the algorithmic reverb above. The IR must be a PCM wav (16, 24 or 32 bit); a missing or unparsable file returns <code>false</code>.</p>
+<hr>
+<h2 id="7-effects">7. Effects</h2>
+<pre><code class="language-angelscript">int set_fx(const string &amp;in fx, int index = -1);</code></pre>
+<p>The string is colon separated: <code>"name:param1:param2:..."</code>. Omitted parameters keep FMOD's defaults. Every call appends another DSP and returns its index, so effects stack in the order you add them.</p>
+<h3 id="naming-an-effect">Naming an effect</h3>
+<p>Prefix the string with <code>$someid</code> to give the effect a name:</p>
+<pre><code class="language-angelscript">s.set_fx("$room:reverb:1200");   // create
+s.set_fx("$room:reverb:3000");   // UPDATE the same DSP in place
+s.set_fx("$room");               // remove it
+s.set_fx("");                    // remove everything
+s.set_fx("", 2);                 // remove the effect at index 2</code></pre>
+<p>Updating in place matters when a game re-applies an effect every frame while the player stands somewhere. Rebuilding a reverb DSP fifty times a second edits the live mixer graph fifty times a second, which crackles and kills the tail.</p>
+<p>Reusing an id with a <strong>different</strong> effect type is refused and returns <code>-1</code>, as is an unknown effect name.</p>
+<h3 id="when-an-effect-seems-to-do-nothing">When an effect seems to do nothing</h3>
+<p>Every effect in the table above works. When one appears not to, it is nearly always one of these three, and all three were measured rather than guessed.</p>
+<p><strong>A wet/dry effect at 100% wet cancels itself.</strong> <code>flange</code> and <code>chorus</code> work by mixing a moving delayed copy back against the dry signal; the comb filtering you hear *is* that interference. Set <code>mix</code> to 100 and there is no dry signal left to interfere with, and a delayed copy of a steady sound is just that sound again. Measured on a pure tone: at <code>mix = 100</code> a flanger produced 0.19 dB of amplitude variation, indistinguishable from no effect; at <code>mix = 50</code> it produced 1.01 dB. Leave the mix near its default of 50.</p>
+<p><strong>A dynamics effect only acts on what crosses its threshold.</strong> <code>limiter</code> does nothing to a source already below its ceiling, and that is correct. FMOD clamps the ceiling to -12 .. 0 dB, so a value like -40 is silently treated as -12. Measured: a tone peaking at -6.06 dBFS through <code>limiter:10:-12:0</code> came out at -11.83 dBFS; the same limiter on a quiet ambience changed nothing at all, to the last decimal.</p>
+<p><strong>A tail effect is invisible on a continuous source.</strong> <code>reverb</code>, <code>freeverb</code>, <code>echo</code>, <code>itecho</code> and <code>delay</code> change the envelope, not the spectrum. Feed them unbroken noise and the output measures almost identical to the input, because reverberated noise is still noise. Feed them a short blip and the difference is total: measured on a 150 ms blip, the dry signal was silence 300 ms later while every one of those five was still sounding between -24 and -33 dBFS.</p>
+<p>The general rule: <strong>judge an effect with a signal that can show it.</strong> An impulse for anything with a tail, a steady tone for anything that modulates, and something loud for anything that responds to level.</p>
+<h3 id="when-an-effect-takes-hold">When an effect takes hold</h3>
+<p>Measured, not assumed. An effect set <strong>before</strong> <code>play()</code> is present from the first sample: a 300 Hz lowpass measured -12.6 dB of high-band energy in the very first 20 ms window of the recording. An effect added <strong>while</strong> a sound plays lands within one 20 ms window of the call -- FMOD's next mix block, and as fast as it can be.</p>
+<p>Effects do not fade in. If a sound seems to start dry and acquire an effect a moment later, the effect was applied after <code>play()</code>.</p>
+<h3 id="reference">Reference</h3>
+<p>Parameters are listed in the order they appear in the string.</p>
+<table><thead><tr><th scope="col">Effect</th><th scope="col">Parameters</th></tr></thead><tbody><tr><td><code>reverb</code></td><td>decay_ms, early_delay, late_delay, hf_reference, hf_decay_ratio, diffusion, density, low_shelf_freq, low_shelf_gain, high_cut, early_late_mix, wet_db, dry_db</td></tr><tr><td><code>freeverb</code></td><td>dry (0-1), wet (0-1), roomsize (0-1), damp (0-1), width (0-1) -- a legacy-compatible mapping onto the reverb above</td></tr><tr><td><code>echo</code></td><td>delay_ms, feedback, dry_db, wet_db</td></tr><tr><td><code>itecho</code></td><td>wet_dry_mix, feedback, left_delay, right_delay, pan_delay</td></tr><tr><td><code>delay</code></td><td>ch0_ms, ch1_ms, max_delay_ms</td></tr><tr><td><code>chorus</code></td><td>mix, rate, depth</td></tr><tr><td><code>flange</code></td><td>mix, depth, rate</td></tr><tr><td><code>tremolo</code></td><td>frequency, depth, shape, skew, duty, square, phase, spread</td></tr><tr><td><code>distortion</code></td><td>level (0-1)</td></tr><tr><td><code>lowpass</code></td><td>cutoff_hz, resonance</td></tr><tr><td><code>highpass</code></td><td>cutoff_hz, resonance</td></tr><tr><td><code>lowpass_simple</code></td><td>cutoff_hz</td></tr><tr><td><code>highpass_simple</code></td><td>cutoff_hz</td></tr><tr><td><code>itlowpass</code></td><td>cutoff_hz, resonance</td></tr><tr><td><code>bandpass</code></td><td>frequency, q, gain</td></tr><tr><td><code>parameq</code></td><td>centre_hz, bandwidth, gain_db</td></tr><tr><td><code>three_eq</code></td><td>low_gain, mid_gain, high_gain, low_crossover, high_crossover, crossover_slope</td></tr><tr><td><code>multiband_eq</code></td><td>five bands of filter, frequency, q, gain (twenty values)</td></tr><tr><td><code>compressor</code></td><td>threshold_db, ratio, attack_ms, release_ms, makeup_db</td></tr><tr><td><code>limiter</code></td><td>release_ms, ceiling_db, maximizer_gain_db</td></tr><tr><td><code>normalize</code></td><td>fade_ms, threshold, max_amp</td></tr><tr><td><code>pitchshift</code></td><td>pitch (0.5-2), fft_size, overlap</td></tr><tr><td><code>fader</code></td><td>gain_db</td></tr><tr><td><code>volume</code></td><td>linear volume 0-1, converted to dB internally (legacy compatible)</td></tr><tr><td><code>lvolume</code></td><td>linear amplitude, converted to dB internally (legacy compatible)</td></tr><tr><td><code>oscillator</code></td><td>type, rate_hz</td></tr></tbody></table>
+<p>Mixers take the same <code>set_fx</code> call, and the effect then applies to everything routed into them.</p>
+<hr>
+<h2 id="8-master-eq-and-master-volume">8. Master EQ and master volume</h2>
+<pre><code class="language-angelscript">sound_master_volume = 80;      // 0..100 linear
+sound_master_eq(2, 0, -3);     // +2 dB lows, flat mids, -3 dB highs
+sound_master_eq_mid = 1.5;     // or one band at a time</code></pre>
+<p>The master EQ runs after every mixer, so it is the last thing before the sound card. For amplification above unity use a <code>fader</code> effect with a positive gain; <code>sound_master_volume</code> clamps at 100.</p>
+<hr>
+<h2 id="9-hrtf-and-3d">9. HRTF and 3D</h2>
+<p>Two ways to switch it on:</p>
+<pre><code class="language-angelscript">king_global_hrtf = true;                  // every NEWLY created sound
+sound s; s.load("x.ogg"); s.set_hrtf(true);   // or one sound at a time</code></pre>
+<p><code>king_global_hrtf</code> applies at creation, so changing it does not retrofit sounds that already exist. <code>set_hrtf</code> works at any time, including while playing.</p>
+<p>HRTF needs a stereo output device. A stereo source is run through two binaural effects with a small angular spread and summed, which keeps a stereo asset wide instead of collapsing it to a point.</p>
+<h3 id="near-field-tuning">Near-field tuning</h3>
+<p>Two global settings shape what happens as a source comes close. Both are in world units, and <code>0</code> disables either one.</p>
+<table><thead><tr><th scope="col">Property</th><th scope="col">Default</th><th scope="col">Meaning</th></tr></thead><tbody><tr><td><code>king_hrtf_blend_distance</code></td><td><code>3.0</code></td><td>HRTF reaches full strength at this distance. Closer than that, the spatialised signal is mixed back towards the dry centre in proportion.</td></tr><tr><td><code>king_hrtf_near_radius</code></td><td><code>1.5</code></td><td>Inside this distance the direction is pulled towards the front, so a source passing through the listener glides from one side to the other instead of flipping.</td></tr></tbody></table>
+<p>Why they exist is worth a paragraph, because the defaults were chosen by measurement rather than taste.</p>
+<p>Direction in a head-related transfer function is pure geometry, and geometry is brutal at close range. A source one tile to your right is at 90 degrees; one tile to your left is at 90 degrees the other way. If your game moves on whole tiles, a character walking past you crosses that entire 180 degrees <strong>in a single frame</strong>. Measured with a steady mono source and the ramp switched off, the left/right level difference stayed flat at about 12 dB from four tiles all the way in to half a tile, and then flipped 18.2 dB in one step. It does not sound like someone walking past. It sounds like a wall in front of you with the sound jumping around its edge.</p>
+<p><code>king_hrtf_blend_distance</code> softens the near field the way <code>legacy_sound</code> does, by weakening the spatialisation itself as the source approaches. On its own it takes that 18.2 dB step down to about 6.8 dB, but it also shifts the timbre on the way in, because a fully dry signal is a different sound from a fully spatialised one.</p>
+<p><code>king_hrtf_near_radius</code> fixes the same step without touching timbre: instead of weakening the effect it bends the direction towards the front, so the crossing becomes an arc through the front rather than a jump across the head. With both at their defaults the crossing step measures 5.3 dB, and the far field is completely unchanged -- still 12 dB at four tiles.</p>
+<p>If a source in your game can never pass through the listener, you lose nothing by setting both to <code>0</code>.</p>
+<hr>
+<h2 id="10-sound-environment">10. Sound environment</h2>
+<p>Register the solid geometry of your world and the engine muffles sounds that have something between them and the listener.</p>
+<p>Occlusion is a <strong>filter, not a volume change</strong>: an occluded sound keeps its level and loses its high end, which is what a wall actually does to speech.</p>
+<pre><code class="language-angelscript">sound_environment_add_material("thick_stone", 0.05, 0.04, 0.03, 0.05, 0.02, 0.01, 0.01);
+sound_environment_add_wall(-1, 1, -20, 20, -5, 5, "thick_stone", 1);
+sound_environment_add_platform(-30, 30, -30, 30, -1, 0, "thick_stone", 3);
+sound_environment_commit();</code></pre>
+<pre><code class="language-angelscript">bool sound_environment_add_wall(float minx, float maxx, float miny, float maxy,
+                                float minz, float maxz,
+                                const string &amp;in material = "generic", int id = -1);
+bool sound_environment_add_platform(/* same arguments */);
+bool sound_environment_remove_wall(int id);
+bool sound_environment_add_material(const string &amp;in name,
+                                    float abs_low, float abs_mid, float abs_high,
+                                    float scattering,
+                                    float trans_low, float trans_mid, float trans_high);
+void sound_environment_reset();
+void sound_environment_commit();
+bool sound_environment_active;
+int  sound_environment_check_wall(float lx, float ly, float lz, float sx, float sy, float sz);
+string sound_environment_debug();</code></pre>
+<p>A wall is an axis-aligned box. Absorption and transmission are per frequency band, <code>0</code> to <code>1</code>; scattering is how diffuse the reflection is.</p>
+<p><strong>The occlusion filter advances per <code>set_position</code> call, not over time.</strong> Each call moves the cutoff a quarter of the remaining distance towards its target, so a game that positions its sounds every frame arrives in about twenty frames. Position a sound once and wait and the cutoff only ever moves a quarter of the way: measured on a wall that should take it to 491 Hz, a single call left it at 17967 Hz, which is not audible as occlusion at all. If your occlusion sounds weak, count your <code>set_position</code> calls before you touch the materials.</p>
+<p>For reference, the same source ten units away with and without a wall between, driven properly: behind the wall the cutoff settles at 491 Hz and the high-to-low band ratio is -20.1 dB; on the clear line the cutoff is 21999 Hz and the ratio is +9.9 dB. Thirty decibels apart, and unmistakable.</p>
+<p>Two more contracts that are easy to guess wrong:</p>
+<ul><li><strong><code>sound_environment_active</code> means the subsystem is running</strong>, not that any geometry is loaded. It turns on with the first wall and stays on. <code>sound_environment_reset()</code> clears the walls but leaves it <code>true</code>.</li><li><strong><code>sound_environment_commit()</code> is currently a no-op.</strong> Walls take effect as soon as they are added. Call it anyway after a batch of geometry changes, so your code keeps working if staging is ever reintroduced.</li></ul>
+<p><code>sound_environment_check_wall</code> returns non-zero when something is between the two points, which is useful for gameplay decisions as well as debugging. <code>sound_environment_debug()</code> returns a one-line summary of wall count, listener position and the current filter state.</p>
+<hr>
+<h2 id="11-packs-and-encryption">11. Packs and encryption</h2>
+<p>There are two ways to ship encrypted audio, and they are not the same thing.</p>
+<ul><li><strong><code>king_pack</code></strong> is a single archive file. One <code>.dat</code> next to your executable holds every asset, each one encrypted.</li><li><strong><code>king_virtual_pack</code></strong> is a <strong>directory</strong> on disk whose files are each encrypted individually. Nothing is bundled; the folder still looks like a folder, but its contents are unreadable without the key. Use it when you want to patch single files, or during development when a bundle would be in the way.</li></ul>
+<p>Both expose the same reading API, so the rest of your code never has to know which one it is talking to.</p>
+<h3 id="building-an-archive">Building an archive</h3>
+<p><code>open()</code> comes first -- it creates the file if it is not there -- and <code>add_file</code> takes the <strong>source path on disk first, the name inside the pack second</strong>:</p>
+<pre><code class="language-angelscript">king_pack p;
+p.open("game.dat", "your-key-here");                      // create or open
+p.add_file("build/music/theme.ogg", "music/theme.ogg");   // disk path, then internal name
+p.add_from_memory("answer=42", "config.txt");             // data, then internal name
+
+set_default_pack(p);                 // optional: unqualified loads look here
+sound s;
+s.load("music/theme.ogg");           // found inside game.dat
+s.load("music/theme.ogg", p);        // or name the pack explicitly</code></pre>
+<p>The same two calls build an encrypted directory instead:</p>
+<pre><code class="language-angelscript">king_virtual_pack vp;
+vp.open("sounds", "your-key-here");            // creates the folder if needed
+vp.add_file("build/step.ogg", "step.ogg");     // copied in and encrypted on the way
+sound s;
+s.load("step.ogg", vp);</code></pre>
+<h3 id="reading">Reading</h3>
+<pre><code class="language-angelscript">bool   open(const string &amp;in path_or_directory, const string &amp;in key);
+void   close();
+bool   add_file(const string &amp;in disk_path, const string &amp;in internal_name);
+bool   add_from_memory(const string &amp;in data, const string &amp;in internal_name);
+uint64 get_file_count();
+string get_file_name_at(uint64 i);
+string get_file_content(const string &amp;in name);   // decrypted
+bool   file_exists(const string &amp;in name);
+uint64 get_file_size(const string &amp;in name);
+bool   extract_file(const string &amp;in name, const string &amp;in out_path);
+string[]@ get_file_list();</code></pre>
+<p><code>king_pack</code> adds archive maintenance on top:</p>
+<pre><code class="language-angelscript">bool   remove_file(const string &amp;in name);   // unlinks the entry; the bytes stay
+uint64 get_wasted_bytes();                   // how much dead weight that has left
+bool   compact();                            // rewrite the archive without it
+void   begin_batch();                        // see below
+bool   end_batch();
+bool   is_batching();</code></pre>
+<h3 id="batching">Batching</h3>
+<p>Every add or remove ends by writing the whole directory to the end of the archive and abandoning the previous copy. On a pack of a few thousand files that directory is well over a hundred kilobytes, so installing twenty sounds one after another writes it twenty times and throws nineteen away -- and that, not the audio, is where a pack's dead weight comes from.</p>
+<pre><code class="language-angelscript">p.begin_batch();
+for (uint i = 0; i &lt; files.length(); i++) p.add_file(files[i], names[i]);
+p.end_batch();          // one directory write for the whole batch
+if (p.get_wasted_bytes() &gt; 20 * 1024 * 1024) p.compact();</code></pre>
+<h3 id="loose-files">Loose files</h3>
+<p><code>king_encrypt_file</code> and <code>king_decrypt_file</code> encrypt a single file on disk. They are the same operation -- a keyed XOR stream -- so running either one twice with the same key gives the original bytes back.</p>
+<pre><code class="language-angelscript">bool king_encrypt_file(const string &amp;in src, const string &amp;in dst, const string &amp;in key);
+bool king_decrypt_file(const string &amp;in src, const string &amp;in dst, const string &amp;in key);</code></pre>
+<p>You do <strong>not</strong> need these to play encrypted audio: open the directory as a <code>king_virtual_pack</code> and the engine decrypts as it reads. Reach for them when you want a decrypted copy on disk for some other tool.</p>
+<h3 id="what-a-wrong-key-does">What a wrong key does</h3>
+<p>Nothing dramatic, which is the part to plan for. <code>open()</code> still succeeds and the file list still reads, because names are not encrypted -- only payloads are. What comes back from <code>get_file_content()</code> is noise, and <code>sound.load()</code> then fails because the noise is not a recognisable audio file. <strong>Treat a successful <code>open()</code> as "the file is there", never as "the key was right."</strong></p>
+<hr>
+<h2 id="12-king-microphone">12. <code>king_microphone</code></h2>
+<pre><code class="language-angelscript">king_microphone m;
+m.sample_rate = 48000;    // set these BEFORE start()
+m.channels = 1;
+m.buffer_length = 2.0;    // seconds of capture buffer
+m.gain = 1.0;             // linear multiplier applied to captured samples
+m.device = -1;            // -1 means the system default
+
+m.start();
+string pcm = m.get_data();   // only what is new since the last call
+m.save("take.wav");
+m.stop();</code></pre>
+<table><thead><tr><th scope="col">Member</th><th scope="col">Notes</th></tr></thead><tbody><tr><td><code>bool start()</code> / <code>bool stop()</code></td><td>begin and end capture</td></tr><tr><td><code>bool active</code></td><td>recording</td></tr><tr><td><code>bool is_recording()</code></td><td>asks the device, not the flag</td></tr><tr><td><code>string get_data()</code></td><td><strong>incremental</strong>: only PCM16 captured since the previous call</td></tr><tr><td><code>bool save(const string &amp;in path)</code></td><td>write the capture buffer to a wav</td></tr><tr><td><code>bool play_back()</code> / <code>bool play_back(mixer@)</code></td><td>hear yourself; route through a mixer if you like</td></tr><tr><td><code>void stop_playback()</code></td><td>stop monitoring</td></tr><tr><td><code>int sample_rate</code>, <code>int channels</code>, <code>float buffer_length</code>, <code>float gain</code>, <code>int device</code>, <code>float volume</code></td><td>configuration</td></tr></tbody></table>
+<p><code>sample_rate</code>, <code>channels</code> and <code>buffer_length</code> size the capture buffer and are read once, when recording begins. Changing them mid-recording does nothing: stop, change, start.</p>
+<p><code>get_data()</code> returning only new bytes is what makes it usable as a voice source -- you call it once a frame and hand the result to the encoder. If your loop stalls long enough for the record cursor to lap the read cursor, the backlog is dropped rather than handed to you spliced and out of order.</p>
+<p><code>play_back()</code> routes the microphone to the speakers. Wear headphones; on open speakers it is a feedback loop. Monitoring is independent of <code>get_data()</code>, so a voice chat can transmit and let the local player hear themselves at the same time.</p>
+<hr>
+<h2 id="13-opus">13. Opus</h2>
+<p>Opus is what makes voice chat affordable: 20 ms of 48 kHz mono PCM is 1920 bytes, and Opus turns it into roughly 60 at 24 kbit/s. Measured on a steady tone, the whole round trip compresses 23 to 1.</p>
+<pre><code class="language-angelscript">int enc = opus_encoder_create(48000, 1, 24000, 20);   // rate, channels, bitrate, frame_ms
+int dec = opus_decoder_create(48000, 1, 20);
+
+string packets = opus_encode(enc, pcm);   // length-prefixed opus packets
+string back    = opus_decode(dec, packets);
+
+opus_encoder_destroy(enc);
+opus_decoder_destroy(dec);</code></pre>
+<p><strong>Ids are positive. <code>0</code> means the call failed</strong> -- there is no negative id. Supported sample rates are Opus's own: 8000, 12000, 16000, 24000, 48000. Anything else, or more than two channels, returns <code>0</code>.</p>
+<p><code>opus_encode</code> buffers whatever you give it and emits only <strong>complete</strong> frames, so you can hand it the irregular chunks a microphone poll returns and still get well-formed packets out. Half a frame produces nothing and is kept for next time. That also means the decoded length is your input rounded down to a frame boundary.</p>
+<p>Encoder settings, all returning <code>false</code> for an unknown id:</p>
+<pre><code class="language-angelscript">bool opus_encoder_set_bitrate(int id, int bitrate);
+bool opus_encoder_set_complexity(int id, int complexity);      // 0-10
+bool opus_encoder_set_fec(int id, bool enable);                // forward error correction
+bool opus_encoder_set_dtx(int id, bool enable);                // stop sending during silence
+bool opus_encoder_set_packet_loss(int id, int percentage);
+bool opus_encoder_set_signal(int id, int signal_type);         // 3001 voice, 3002 music
+bool opus_encoder_reset(int id);
+bool opus_decoder_reset(int id);</code></pre>
+<p>Defaults are tuned for voice: 24 kbit/s, VBR, complexity 6, FEC on, DTX on, 5% expected packet loss, voice signal type.</p>
+<p>Garbage decodes to an empty string rather than crashing, which is exactly how you should treat it -- see section 15.</p>
+<hr>
+<h2 id="14-sound-poolnvgt">14. <code>sound_pool.nvgt</code></h2>
+<p><code>sound_pool</code> is the slot manager most games talk to instead of the raw <code>sound</code> class. It owns a fixed set of slots, keeps each sound's world position and range box, and re-positions every slot when you move the listener.</p>
+<pre><code class="language-angelscript">#include "sound_pool.nvgt"
+sound_pool pool;
+
+int slot = pool.play_3d("wind.ogg", listener_x, listener_y, listener_z,
+                        source_x, source_y, source_z, facing, true);
+
+// once per frame
+pool.update_listener_3d(me_x, me_y, me_z, facing);</code></pre>
+<h3 id="playing-2">Playing</h3>
+<pre><code class="language-angelscript">int play_stationary(string filename, bool looping, bool persistent = false);
+int play_1d(string filename, float listener_x, float sound_x, bool looping, ...);
+int play_2d(string filename, float lx, float ly, float sx, float sy, bool looping, ...);
+int play_3d(string filename, float lx, float ly, float lz,
+            float sx, float sy, float sz, double rotation, bool looping, ...);
+int play_extended_3d(/* the above plus ranges, offset, pan, volume, pitch, mixer, fx */);</code></pre>
+<p>Each returns a slot index, or <code>-1</code> if none was free. A *stationary* sound has no position at all: use it for interface sounds.</p>
+<p>The <code>_extended_</code> variants add a <strong>range box</strong> -- <code>left, right, backward, forward, lower, upper</code> -- around the source. Inside the box on a given axis the sound follows the listener on that axis, which is how you make a river or a wall of machinery sound like a line rather than a point.</p>
+<h3 id="slot-lifecycle">Slot lifecycle</h3>
+<pre><code class="language-angelscript">bool sound_is_active(int slot);
+bool sound_is_playing(int slot);
+bool pause_sound(int slot);       bool resume_sound(int slot);
+void pause_all();                 void resume_all();
+bool destroy_sound(int slot);     void destroy_all();
+bool update_sound_position(int slot, int x, int y, int z);
+bool update_sound_start_values(int slot, float pan, float volume, float pitch);
+bool update_sound_range_3d(int slot, int left, int right, int back, int forward, int lower, int upper);</code></pre>
+<h3 id="owners">Owners</h3>
+<p>Tag slots with a name so you can operate on a group:</p>
+<pre><code class="language-angelscript">pool.set_sound_owner(slot, "ambience", 1);
+int s = pool.get_sound_by_owner("ambience", 1);
+pool.destroy_sounds("ambience");</code></pre>
+<h3 id="distance-gating">Distance gating</h3>
+<pre><code class="language-angelscript">pool.max_distance = 220;   // 0 disables gating</code></pre>
+<p>A slot outside the gate releases its audio handle and gets it back when you come near again, so a map with hundreds of ambiences only costs channels for the ones you can hear.</p>
+<p><strong>The gate is Manhattan distance; the engine's attenuation is Euclidean.</strong> On a 3D diagonal the two differ by up to a factor of 1.73, so a gate set exactly at the audible range will cut off sounds that should still be heard. Set it generously: with the default <code>volume_step</code> the engine reaches silence at 125 units, so a gate of about 220 guarantees the gate never silences anything audible and does only the job it is meant to do -- freeing channels for things that are genuinely far away.</p>
+<h3 id="configuration">Configuration</h3>
+<pre><code class="language-angelscript">pool.max_distance;              // gate, in units
+pool.volume_step;               // audible range = 125 / volume_step
+pool.pan_step;                  // non-HRTF path only
+pool.behind_pitch_decrease;     // pitch drop for sources behind the listener
+@pool.mixer = @some_mixer;      // route the whole pool</code></pre>
+<p><code>behind_pitch_decrease</code> gives a front/back cue by dropping the pitch slightly behind the listener. It is a real cue and it has a real cost: the pitch changes in a step at the boundary, and that step is measurable in the waveform. Set it to <code>0</code> if you would rather have silence at the boundary than a front/back hint.</p>
+<hr>
+<h2 id="15-building-voice-chat">15. Building Voice Chat</h2>
+<p>There is no drop-in voice class in this pack, on purpose: every game already knows where its players are and how they are grouped, and a helper that guesses at that gets in the way. What the engine gives you is the four pieces, and they fit together in about fifty lines.</p>
+<pre><code>microphone -&gt; opus_encode -&gt; your network -&gt; opus_decode -&gt; push_memory -&gt; a positioned sound</code></pre>
+<p>A complete, runnable server and client live in <code>tests/net/</code>. Read those rather than a snippet here; what follows is the handful of decisions that separate a voice channel that works from one that crackles.</p>
+<p><strong>One decoder per talker.</strong> An Opus decoder carries state between packets. Feeding two people's audio through one decoder produces garbled output for both, and the damage persists until the decoder reconverges.</p>
+<p><strong>Never skip decoding a muted player.</strong> Skipping packets desynchronises that decoder, so unmuting produces noise until it recovers. Decode, then throw the PCM away.</p>
+<p><strong>A packet that will not decode is dropped, not escalated.</strong> It is tempting to treat a decode failure as "this stream is broken, tear it down". It is not: a single reordered or corrupt datagram is normal on an unreliable channel. Rebuilding the stream costs a refill of the jitter buffer, and that gap is exactly what a listener calls a dropout. Ignore the packet and carry on.</p>
+<p><strong>Feed at real time, or slightly ahead of it.</strong> The receiver plays at exactly the sample rate whatever the sender does, so a sender that averages 45 frames a second instead of 50 drains the buffer on a schedule, and every refill is an audible click. A microphone is its own clock and cannot get this wrong; a synthetic source can, and will, if you pace it by restarting a timer after each frame instead of counting frames due since the start.</p>
+<p><strong>Filter on the server, not the client.</strong> Relay a talker only to the listeners close enough to hear them. A relay that forwards every packet to every player works fine with three people in a room; with thirty it multiplies its own upstream by thirty, the clients discard almost all of it, and the loss that follows is heard as voice breaking up. The relay in <code>tests/net/</code> shows the filter and lets you watch a client fall silent when it moves out of range.</p>
+<p><strong>Stopping a talker.</strong> When someone stops speaking, stop or close their sound rather than leaving a starving stream running. <code>close()</code> releases the ring buffer and every DSP attached to it, so anything you applied -- effects, routing -- has to be applied again on the next burst. <code>stop()</code> keeps them and lets the engine reattach them when a new channel appears, but the ring buffer still holds the tail of the last burst, which can be heard again if the reader wraps around before the next packet arrives. Pick deliberately.</p>
+<hr>
+<h2 id="16-volume-distance-reference">16. Volume &amp; Distance Reference</h2>
+<ul><li><strong>Sound volume:</strong> -100 dB (silent) to 0 dB (full). Same scale as legacy NVGT/BGT, and it reads back.</li><li><strong>Mixer volume:</strong> -100 to 0 dB.</li><li><strong>Master volume:</strong> 0 (silent) to 100 (full), linear percentage. Values above 100 are clamped; for real amplification use a <code>fader</code> fx with a positive dB.</li><li><strong>Distance:</strong> with the default linear model a sound reaches silence at <code>125 / volume_step</code> units, so <code>volume_step = 0.5</code> doubles the audible range. <code>king_realistic_distance = true</code> switches to a <code>1/r</code> curve instead.</li><li><strong>HRTF path:</strong> direction comes from geometry and the HRTF; <code>pan_step</code> is not consulted at all. Shape the near field with <code>king_hrtf_blend_distance</code> and <code>king_hrtf_near_radius</code>.</li><li><strong>Non-HRTF 3D path:</strong> activates only once <code>set_position()</code> has been called at least once. It uses a flat FMOD rolloff, so distance attenuation is entirely the engine's own calculation.</li><li><strong>2D / UI sounds:</strong> never call <code>set_position()</code> and they stay perfectly centred.</li></ul>
+<hr>
+<h2 id="17-common-pitfalls">17. Common Pitfalls</h2>
+<p>Every item here is something the test suite in <code>tests/</code> actually exercises.</p>
+<ol><li><strong>Missing the namespace pragma.</strong> Without <code>#pragma namespace sound &lt;name&gt;</code> the plugin's <code>sound</code> and <code>mixer</code> collide with NVGT's built-ins and compilation fails with <code>asALREADY_REGISTERED</code>. The name itself is arbitrary.</li><li><strong>A compiled script cannot find the plugin.</strong> NVGT loads plugins from a <code>lib/</code> folder <strong>next to the executable</strong>, not from your NVGT installation. Compile a script into a folder with no <code>lib/</code> beside it and it exits immediately.</li><li><strong><code>ARGS[0]</code> is not your first argument.</strong> It is the program slot: the script name when interpreted, an empty string once compiled. Real arguments start at <code>ARGS[1]</code>.</li><li><strong>Writing <code>pitch</code> before <code>play()</code> does nothing.</strong> Pitch is a channel property and there is no channel until the sound plays; it reads back as <code>100</code> until then. The same is true of <code>slide_pitch</code>, <code>slide_pan</code> and <code>slide_volume</code>, which all return <code>false</code>.</li><li><strong><code>add_sound</code> / <code>remove_sound</code> need a playing sound.</strong> They move a live channel between groups. To route a sound that has not started yet, use <code>sound.set_mixer(mixer)</code>, which stores the routing and applies it when the channel appears.</li><li><strong><code>set_fx</code> after <code>play</code></strong> is fine on an already-playing sound, but effects are attached to the channel: <code>close()</code> destroys them, and anything you cached about "which effects are applied" is stale the moment you close.</li><li><strong>Forgetting <code>king_system_update()</code></strong> makes 3D updates look sluggish or frozen. Call it once per frame.</li><li><strong>Calling <code>set_listener</code> per sound.</strong> The last call wins. Use it once per frame from your main loop.</li><li><strong>Wrapping rotation in a radian conversion.</strong> Rotation is already in degrees.</li><li><strong>3D positioning a stereo file without HRTF.</strong> FMOD's classic 3D collapses stereo to mono. Either use HRTF or accept mono.</li><li><strong>Recreating an Opus encoder per packet.</strong> Create once, reuse; and remember that an id of <code>0</code> means the call failed -- ids are always positive.</li><li><strong>Changing <code>mic.sample_rate</code> while recording.</strong> It is read when recording starts. Stop, change, start.</li></ol>
+<hr>
+<h2 id="18-the-test-suite">18. The Test Suite</h2>
+<p><code>tests/</code> holds sixteen standalone scripts, one per area of the engine. Each prints a line per assertion and a summary, so a regression is visible without reading any of them:</p>
+<pre><code>nvgt.exe tests\01_playback_unpacked.nvgt      run one
+tests\run_all.cmd                             run them all</code></pre>
+<table><thead><tr><th scope="col">Script</th><th scope="col">Covers</th></tr></thead><tbody><tr><td><code>01_playback_unpacked</code></td><td>load, play, pause, seek, length, position, close</td></tr><tr><td><code>02_encryption_unpacked</code></td><td><code>king_encrypt_file</code>, and playing encrypted loose files through a virtual pack</td></tr><tr><td><code>03_pack_file</code></td><td>building a <code>.dat</code>, listing, extraction, removal, wasted space, compaction, batching</td></tr><tr><td><code>04_pack_playback</code></td><td>loading and streaming straight out of an encrypted archive</td></tr><tr><td><code>05_volume_pan_pitch</code></td><td>units, ranges, clamping, what reads back</td></tr><tr><td><code>06_sliding</code></td><td>volume, pan and pitch slides and their flags</td></tr><tr><td><code>07_hrtf_3d</code></td><td>the listener, HRTF switches, near-field tuning, positioning</td></tr><tr><td><code>08test_sound_pool</code></td><td>slots, distance gating, owners, pause/resume/destroy</td></tr><tr><td><code>09_microphone_record</code></td><td>configuration, incremental capture, saving a wav</td></tr><tr><td><code>10_microphone_monitor</code></td><td>hearing yourself, gain, monitoring through a mixer</td></tr><tr><td><code>11_mixer_reverb</code></td><td>routing, nesting, reverb presets, convolution from an IR</td></tr><tr><td><code>12_fx_chain</code></td><td>all twenty-six effects, stacking, <code>$id</code> update-in-place, removal</td></tr><tr><td><code>13_system_eq_capture</code></td><td>devices, master volume, master EQ, capturing the engine output</td></tr><tr><td><code>14_opus_codec</code></td><td>encoder and decoder settings, framing, round trips</td></tr><tr><td><code>15_push_stream_voice</code></td><td><code>push_memory</code>, and a local microphone-to-speaker voice loop</td></tr><tr><td><code>16_environment</code></td><td>walls, materials, occlusion checks, reset</td></tr></tbody></table>
+<p><code>tests/net/</code> adds a small voice relay server and client that carry the whole pipeline over a real network connection. See its own README.</p>
+<p>Tests that need a microphone print <code>SKIP</code> and pass when there is no input device, so the suite is still meaningful on a machine without one.</p>
+<hr>
+<h2 id="19-what-is-in-this-pack">19. What Is In This Pack</h2>
+<pre><code>lib/king_audio_engine.dll     the plugin
+lib/fmod.dll                  FMOD Core
+lib/phonon.dll                Steam Audio (carries the HRTF dataset; it is large)
+sound_pool.nvgt               the high-level slot manager
+king_audio_engine_EN.html     this document, browsable, with a contents list
+king_audio_engine_TR.html     the Turkish version, likewise
+king_audio_engine_EN.md       the markdown these are built from -- edit this one
+king_audio_engine_TR.md       and this one
+tools/build_html.py           rebuilds the HTML after you edit the markdown
+tests/                        the test suite, and tests/net/ for networked voice
+demo/playground.nvgt          an interactive playground: walk around and
+                              hear every setting, or run it with "demo" for a
+                              scripted tour that needs nobody at the keyboard</code></pre>
+<p>All three DLLs are required. The plugin imports the other two by name and NVGT will not load it if either is missing.</p>
+<hr>
+<h2 id="20-status">20. Status</h2>
+<table><thead><tr><th scope="col">Feature</th><th scope="col">State</th></tr></thead><tbody><tr><td>WAV / OGG / MP3 / FLAC playback</td><td>yes</td></tr><tr><td>Streaming and <code>push_memory</code> PCM</td><td>yes</td></tr><tr><td>3D positioning, HRTF and non-HRTF</td><td>yes</td></tr><tr><td>Near-field direction tuning</td><td>yes</td></tr><tr><td>Mixer hierarchy and routing</td><td>yes</td></tr><tr><td>Algorithmic reverb and convolution from an impulse response</td><td>yes</td></tr><tr><td>Twenty-six DSP effects with update-in-place by id</td><td>yes</td></tr><tr><td>Master EQ and master volume</td><td>yes</td></tr><tr><td>Encrypted archives and encrypted directories</td><td>yes</td></tr><tr><td>Microphone capture and live monitoring</td><td>yes</td></tr><tr><td>Embedded Opus encoder and decoder</td><td>yes</td></tr><tr><td>Occlusion from registered geometry</td><td>yes</td></tr><tr><td>Recording the engine's own output to a wav</td><td>yes</td></tr></tbody></table>
+<hr>
+<p class="totop"><a href="#toc-heading">Back to contents</a></p>
+</main>
+</div>
+<script>
+(function () {
+  var box = document.getElementById('toc-filter');
+  var status = document.getElementById('toc-status');
+  if (!box) return;
+  var items = Array.prototype.slice.call(document.querySelectorAll('nav.toc li'));
+  var allText = items.map(function (li) { return li.textContent.toLowerCase(); });
+  var messageAll = box.getAttribute('data-all');
+  var messageSome = box.getAttribute('data-some');
+  var timer = null;
+  function apply() {
+    var q = box.value.trim().toLowerCase();
+    var shown = 0;
+    items.forEach(function (li, i) {
+      var hit = q === '' || allText[i].indexOf(q) !== -1;
+      li.hidden = !hit;
+      if (hit) shown++;
+    });
+    status.textContent = q === '' ? messageAll : messageSome.replace('%d', shown);
+  }
+  box.addEventListener('input', function () {
+    // Debounced, so a screen reader is not interrupted on every keystroke.
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(apply, 250);
+  });
+})();
+</script>
+</body>
+</html>

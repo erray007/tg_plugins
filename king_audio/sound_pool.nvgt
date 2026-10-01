@@ -1,0 +1,894 @@
+/* sound_pool.nvgt - King Audio Engine version
+ * Adapted from BGT/NVGT sound_pool for use with king_audio_engine (FMOD + Steam Audio HRTF).
+ * All spatial positioning uses king_audio's set_position() which handles HRTF internally.
+ *
+ * Original Copyright (C) 2010-2014 Blastbay Studios
+ * King Audio adaptation - 2026
+ */
+#include "rotation.nvgt"
+#pragma plugin king_audio_engine
+bool sound_pool_default_y_elevation = false;
+
+class sound_pool_item {
+	sound@ handle;
+	string filename;
+	king_pack@ packfile = null;
+	string owner;
+	bool y_is_elevation;
+	int priority;
+	float x;
+	float y;
+	float z;
+	float theta;
+	vector pivit;
+	bool looping;
+	float pan_step;
+	float volume_step;
+	float behind_pitch_decrease;
+	float start_pan;
+	float start_volume;
+	float start_pitch;
+	int upper_range;
+	int lower_range;
+	int left_range;
+	int right_range;
+	int backward_range;
+	int forward_range;
+	bool is_3d;
+	bool paused;
+	bool stationary;
+	double start_offset;
+	bool persistent;
+	bool stream;
+	timer last_memory_push;
+	string extra_data;
+	string[] fx_list;
+	float last_set_lx = -999999.0, last_set_ly = -999999.0, last_set_lz = -999999.0;
+	float last_set_sx = -999999.0, last_set_sy = -999999.0, last_set_sz = -999999.0;
+	float last_set_rot = -999999.0;
+	float last_set_pitch = -999999.0;
+	// Kaynagin KULAGA giden konumu: gercek konumu birkac karede takip eder.
+	float sm_sx = 0, sm_sy = 0, sm_sz = 0;
+	bool sm_valid = false;
+
+	sound_pool_item() {
+		reset();
+	}
+
+	void reset() {
+		if (@handle != null)
+			handle.close();
+		@handle = null;
+		@packfile = null;
+		filename = "";
+		owner = "";
+		priority = 0;
+		x = 0;
+		y = 0;
+		z = 0;
+		theta = 0;
+		looping = false;
+		pan_step = 1.0;
+		volume_step = 1.0;
+		behind_pitch_decrease = 0.0;
+		start_pan = 0.0;
+		start_volume = 0.0;
+		start_pitch = 100.0;
+		left_range = 0;
+		right_range = 0;
+		backward_range = 0;
+		forward_range = 0;
+		upper_range = 0;
+		lower_range = 0;
+		is_3d = false;
+		paused = false;
+		stationary = false;
+		start_offset = 0.0;
+		persistent = false;
+		stream = false;
+		last_memory_push.restart();
+		extra_data = "";
+		fx_list.resize(0);
+		last_set_lx = -999999.0; last_set_ly = -999999.0; last_set_lz = -999999.0;
+		last_set_sx = -999999.0; last_set_sy = -999999.0; last_set_sz = -999999.0;
+		last_set_rot = -999999.0;
+		last_set_pitch = -999999.0;
+		sm_sx = 0; sm_sy = 0; sm_sz = 0; sm_valid = false;
+	}
+
+	/*
+	This method updates the sound, checking if it should be closed due to out of earshot conditions etc.
+	*/
+	void update(float listener_x, float listener_y, float listener_z, double rotation, int max_distance) {
+		if (@handle == null)
+			return;
+		if (max_distance > 0 and looping == true and filename != "") {
+			int total_distance = get_total_distance(listener_x, listener_y, listener_z);
+			if (total_distance > max_distance and handle.active == true) {
+				handle.close();
+				return;
+			}
+			if (total_distance <= max_distance and handle.active == false) {
+				if (stream) {
+					if (@packfile != null)
+						handle.stream(filename, packfile);
+					else
+						handle.stream(filename);
+				} else {
+					if (@packfile != null)
+						handle.load(filename, packfile);
+					else
+						handle.load(filename);
+				}
+				if (handle.active == true) {
+					if (start_offset > 0)
+						handle.seek(start_offset);
+					update_listener_position(listener_x, listener_y, listener_z, rotation);
+					handle.pan = start_pan;
+					handle.volume = start_volume;
+					for (uint fi = 0; fi < fx_list.length(); fi++)
+						handle.set_fx(fx_list[fi]);
+					if (paused == false)
+						handle.play_looped();
+				}
+				return;
+			}
+		}
+		update_listener_position(listener_x, listener_y, listener_z, rotation);
+	}
+
+	/*
+	This method recalculates the position and calls king_audio's set_position().
+	King audio handles all 3D spatialization (including HRTF) in a single call.
+	*/
+	void update_listener_position(float listener_x, float listener_y, float listener_z, float rotation) {
+		if (handle.active == false)
+			return;
+		if (stationary == true)
+			return;
+
+		// Apply pivit rotation: rotate listener around the pivit point by theta
+		float eff_listener_x = listener_x;
+		float eff_listener_y = listener_y;
+		float eff_listener_z = listener_z;
+		if (theta != 0) {
+			vector rotated = rotate(vector(listener_x, listener_y, listener_z), pivit, theta * 0.01745329251);
+			eff_listener_x = rotated.x;
+			eff_listener_y = rotated.y;
+			eff_listener_z = listener_z; // Z is not affected by 2D rotation
+		}
+
+		// Calculate effective sound position considering ranges
+		float delta_left = x - left_range;
+		float delta_right = x + right_range;
+		float delta_backward = y - backward_range;
+		float delta_forward = y + forward_range;
+		float delta_lower = z - lower_range;
+		float delta_upper = z + upper_range;
+
+		float sound_x = x;
+		float sound_y = y;
+		float sound_z = z;
+
+		// Clamp listener to range bounds for effective positioning
+		if (eff_listener_x < delta_left)
+			sound_x = delta_left;
+		else if (eff_listener_x >= delta_right)
+			sound_x = delta_right;
+		else
+			sound_x = eff_listener_x;
+
+		if (eff_listener_y < delta_backward)
+			sound_y = delta_backward;
+		else if (eff_listener_y >= delta_forward)
+			sound_y = delta_forward;
+		else
+			sound_y = eff_listener_y;
+
+		if (eff_listener_z < delta_lower)
+			sound_z = delta_lower;
+		else if (eff_listener_z >= delta_upper)
+			sound_z = delta_upper;
+		else
+			sound_z = eff_listener_z;
+
+		// Kaynagin konumu tek karede sicrayabiliyor (tam sayi koordinatlar, sunucudan
+		// gelen konum guncellemeleri, kutuya kirpma). Yakin bir seste 1 birimlik
+		// adim bile 45-90 derecelik yon degisimi demek ve pan/HRTF matrisi o anda
+		// sertce degisiyor: olculdu, ani yon ziplamalarinda saniyede ~10 genis
+		// bantli patlama (ayni cizgide giderken SIFIR). Konumu birkac karede
+		// takip ettirmek bu sicramayi yayar.
+		if (!sm_valid) { sm_sx = sound_x; sm_sy = sound_y; sm_sz = sound_z; sm_valid = true; }
+		else {
+			sm_sx += (sound_x - sm_sx) * 0.35;
+			sm_sy += (sound_y - sm_sy) * 0.35;
+			sm_sz += (sound_z - sm_sz) * 0.35;
+			if (abs(sound_x - sm_sx) < 0.05) sm_sx = sound_x;
+			if (abs(sound_y - sm_sy) < 0.05) sm_sy = sound_y;
+			if (abs(sound_z - sm_sz) < 0.05) sm_sz = sound_z;
+		}
+		sound_x = sm_sx; sound_y = sm_sy; sound_z = sm_sz;
+
+		// Adjust listener rotation by theta offset (all in degrees)
+		float eff_rotation = rotation - theta;
+		while (eff_rotation < 0) eff_rotation += 360.0;
+		while (eff_rotation >= 360.0) eff_rotation -= 360.0;
+
+		// Only call set_position when something actually changed.
+		// king_audio's set_position runs occlusion raycasts and may add/remove DSPs,
+		// so calling it on unchanged values causes audible stutter on moving sources.
+		if (eff_listener_x != last_set_lx or eff_listener_y != last_set_ly or eff_listener_z != last_set_lz
+			or sound_x != last_set_sx or sound_y != last_set_sy or sound_z != last_set_sz
+			or eff_rotation != last_set_rot) {
+			handle.set_position(eff_listener_x, eff_listener_y, eff_listener_z, sound_x, sound_y, sound_z, eff_rotation, pan_step, volume_step);
+			last_set_lx = eff_listener_x; last_set_ly = eff_listener_y; last_set_lz = eff_listener_z;
+			last_set_sx = sound_x; last_set_sy = sound_y; last_set_sz = sound_z;
+			last_set_rot = eff_rotation;
+		}
+
+		// Behind pitch decrease (only when sound is outside range)
+		float pitch = start_pitch;
+		if (sound_x != eff_listener_x or sound_y != eff_listener_y or sound_z != eff_listener_z) {
+			float dx = sound_x - eff_listener_x;
+			float dy = sound_y - eff_listener_y;
+			float rad = eff_rotation * 0.01745329251;
+			float cos_r = cos(rad);
+			float sin_r = sin(rad);
+			float local_y = dx * sin_r + dy * cos_r;
+			if (local_y < 0) pitch -= behind_pitch_decrease;
+		}
+		// NOT (2026-08-24, olculdu): behind_pitch_decrease perdeyi on/arka
+		// sinirinda %100'den %95'e atlatiyor ve bu dalga formunda olculebilir bir
+		// sureksizlik birakiyor -- saf 480 Hz tonla 360 derece donusta deger 5
+		// iken medyanin 75 kati bir sicrama olustu, 0 iken HIC olusmadi.
+		// Perdeyi kademeli degistirmek denendi ve ISE YARAMADI (ayni buyuklukte
+		// sicrama kaldi): sorun perdenin sicramasi degil, SetPitch cagrisinin
+		// kendisi; kademeli yapinca sadece daha sik cagrilmis oluyor. Bu yuzden
+		// kod eski haliyle birakildi. Citirtidan kurtulmak isteyen havuzun
+		// behind_pitch_decrease degerini 0 yapmali (on/arka perde ipucu gider).
+		if (pitch != last_set_pitch) {
+			handle.pitch = pitch;
+			last_set_pitch = pitch;
+		}
+	}
+
+
+	/*
+	This method returns the total distance between the current sound and the listener in space.
+	*/
+	int get_total_distance(float listener_x, float listener_y, float listener_z) {
+		if (stationary == true)
+			return 0;
+		int delta_left = x - left_range;
+		int delta_right = x + right_range;
+		int delta_backward = y - backward_range;
+		int delta_forward = y + forward_range;
+		int delta_lower = z - lower_range;
+		int delta_upper = z + upper_range;
+		int distance = 0;
+		if (is_3d == false) {
+			if (listener_x >= delta_left and listener_x <= delta_right)
+				return distance;
+			if (listener_x < delta_left)
+				distance = delta_left - listener_x;
+			if (listener_x > delta_right)
+				distance = listener_x - delta_right;
+			return distance;
+		}
+		int true_x = listener_x;
+		int true_y = listener_y;
+		int true_z = listener_z;
+		if (listener_x < delta_left)
+			true_x = delta_left;
+		else if (listener_x > delta_right)
+			true_x = delta_right;
+		if (listener_y < delta_backward)
+			true_y = delta_backward;
+		else if (listener_y > delta_forward)
+			true_y = delta_forward;
+		if (listener_z < delta_lower)
+			true_z = delta_lower;
+		else if (listener_z > delta_upper)
+			true_z = delta_upper;
+		if (listener_x < true_x)
+			distance = (true_x - listener_x);
+		if (listener_x > true_x)
+			distance = (listener_x - true_x);
+		if (listener_y < true_y)
+			distance += (true_y - listener_y);
+		if (listener_y > true_y)
+			distance += (listener_y - true_y);
+		if (listener_z < true_z)
+			distance += (true_z - listener_z);
+		if (listener_z > true_z)
+			distance += (listener_z - true_z);
+		return distance;
+	}
+}
+
+
+/*
+This is the actual sound_pool class, adapted for king_audio_engine.
+*/
+class sound_pool {
+	bool y_is_elevation = sound_pool_default_y_elevation;
+	int max_distance;
+	float pan_step;
+	float volume_step;
+	float behind_pitch_decrease;
+	bool hrtf = king_global_hrtf;
+	mixer@ mixer = null;
+	king_pack@ pack_file = null;
+
+	// Default constructor
+	sound_pool(int default_item_size = 100) {
+		items.resize(default_item_size);
+		max_distance = 0;
+		pan_step = 1.0;
+		volume_step = 1.0;
+		behind_pitch_decrease = 0.25;
+		last_listener_x = 0;
+		last_listener_y = 0;
+		last_listener_z = 0;
+		last_listener_rotation = 0.0;
+		highest_slot = 0;
+		clean_frequency = 3;
+	}
+
+	int play_extended(int dimension, string filename, king_pack@ packfile, float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, double rotation, int left_range, int right_range, int backward_range, int forward_range, int lower_range, int upper_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null, bool start_playing = true, double theta = 0, bool stream = false) {
+		int slot = reserve_slot();
+		if (slot == -1)
+			return -1;
+		items[slot].y_is_elevation = y_is_elevation;
+		items[slot].filename = filename;
+		items[slot].x = sound_x;
+		items[slot].y = sound_y;
+		items[slot].z = sound_z;
+		items[slot].looping = looping;
+		items[slot].pan_step = pan_step;
+		items[slot].volume_step = volume_step;
+		items[slot].behind_pitch_decrease = behind_pitch_decrease;
+		items[slot].stationary = dimension == 0;
+		items[slot].left_range = left_range;
+		items[slot].right_range = right_range;
+		items[slot].backward_range = backward_range;
+		items[slot].forward_range = forward_range;
+		items[slot].lower_range = lower_range;
+		items[slot].upper_range = upper_range;
+		items[slot].is_3d = true;
+		if (filename != "")
+			items[slot].start_offset = offset;
+		items[slot].start_pan = start_pan;
+		items[slot].start_volume = start_volume;
+		items[slot].start_pitch = start_pitch;
+		items[slot].persistent = persistent;
+		items[slot].stream = stream;
+		items[slot].theta = theta;
+		items[slot].handle.set_hrtf(king_global_hrtf);
+		if (@mix != null)
+			items[slot].handle.set_mixer(mix);
+		else if (@mixer != null)
+			items[slot].handle.set_mixer(mixer);
+		if (@packfile != null)
+			@items[slot].packfile = @packfile;
+		else
+			@items[slot].packfile = @pack_file;
+		items[slot].fx_list.resize(0);
+		if (@fx != null) {
+			for (uint fi = 0; fi < fx.length(); fi++)
+				items[slot].fx_list.insert_last(fx[fi]);
+		}
+		if (filename != "") {
+			if (dimension > 1 and max_distance > 0 and items[slot].get_total_distance(listener_x, listener_y, (dimension == 2 ? 0 : listener_z)) > max_distance) {
+				if (looping == false) {
+					items[slot].reset();
+					return -2;
+				} else {
+					if (dimension > 0)
+						last_listener_x = listener_x;
+					if (dimension > 1) {
+						last_listener_y = listener_y;
+						last_listener_rotation = rotation;
+						items[slot].update(listener_x, listener_y, (dimension == 2 ? 0 : listener_z), rotation, max_distance);
+					}
+					if (dimension > 2)
+						last_listener_z = listener_z;
+					if (slot > highest_slot)
+						highest_slot = slot;
+					return slot;
+				}
+			}
+			if (items[slot].stream) {
+				if (@items[slot].packfile != null)
+					items[slot].handle.stream(items[slot].filename, items[slot].packfile);
+				else
+					items[slot].handle.stream(items[slot].filename);
+			} else {
+				if (@items[slot].packfile != null)
+					items[slot].handle.load(items[slot].filename, items[slot].packfile);
+				else
+					items[slot].handle.load(items[slot].filename);
+			}
+			if (items[slot].handle.active == false) {
+				items[slot].reset();
+				return -1;
+			}
+			if (items[slot].start_offset > 0)
+				items[slot].handle.seek(items[slot].start_offset);
+			if (start_pan != 0.0)
+				items[slot].handle.pan = start_pan;
+			if (start_volume < 0.0)
+				items[slot].handle.volume = start_volume;
+			items[slot].handle.pitch = start_pitch;
+		}
+		for (uint i = 0; i < items[slot].fx_list.length(); i++)
+			items[slot].handle.set_fx(items[slot].fx_list[i]);
+		if (dimension > 0)
+			last_listener_x = listener_x;
+		if (dimension > 1) {
+			last_listener_y = listener_y;
+			last_listener_rotation = rotation;
+		}
+		if (dimension > 2)
+			last_listener_z = listener_z;
+		if (filename != "") {
+			items[slot].update(listener_x, listener_y, listener_z, rotation, max_distance);
+			if (!start_playing)
+				items[slot].paused = true;
+			else if (looping == true)
+				items[slot].handle.play_looped();
+			else
+				items[slot].handle.play();
+			// king'de play, DSP attach icin paused baslar ve volume/DSP ancak
+			// sonraki bir set_position cagrisiyla cikisa yansir. Buradaki update()
+			// play'den ONCE kostugu icin cache dolu kalir ve hicbir sey degismezse
+			// set_position bir daha hic cagrilmazdi (login'de kurulan looplar sessiz
+			// kaliyordu). Cache'i gecersiz kil ki ilk update kesin set_position atsin.
+			items[slot].last_set_lx = -999999.0;
+		}
+		if (slot > highest_slot)
+			highest_slot = slot;
+		return slot;
+	}
+
+	int play_stationary(string filename, king_pack@ packfile, bool looping, bool persistent = false) {
+		return play_extended(0, filename, packfile, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent);
+	}
+
+	int play_stationary(string filename, bool looping, bool persistent = false) {
+		return play_extended(0, filename, null, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent);
+	}
+
+	int play_stationary_extended(string filename, king_pack@ packfile, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null) {
+		return play_extended(0, filename, packfile, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx);
+	}
+
+	int play_stationary_extended(string filename, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null) {
+		return play_extended(0, filename, null, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx);
+	}
+
+	int play_1d(string filename, king_pack@ packfile, float listener_x, float sound_x, bool looping, bool persistent = false) {
+		return play_extended(1, filename, packfile, listener_x, 0, 0, sound_x, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent);
+	}
+
+	int play_1d(string filename, float listener_x, float sound_x, bool looping, bool persistent = false) {
+		return play_extended(1, filename, null, listener_x, 0, 0, sound_x, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent);
+	}
+
+	int play_extended_1d(string filename, float listener_x, float sound_x, int left_range, int right_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null) {
+		return play_extended(1, filename, null, listener_x, 0, 0, sound_x, 0, 0, 0.0, left_range, right_range, 0, 0, 0, 0, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx);
+	}
+
+	int play_extended_1d(string filename, king_pack@ packfile, float listener_x, float sound_x, int left_range, int right_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null) {
+		return play_extended(1, filename, packfile, listener_x, 0, 0, sound_x, 0, 0, 0.0, left_range, right_range, 0, 0, 0, 0, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx);
+	}
+
+	int play_2d(string filename, king_pack@ packfile, float listener_x, float listener_y, float sound_x, float sound_y, bool looping, bool persistent = false) {
+		return play_extended(2, filename, packfile, listener_x, listener_y, 0, sound_x, sound_y, 0, 0.0, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent);
+	}
+
+	int play_2d(string filename, king_pack@ packfile, float listener_x, float listener_y, float sound_x, float sound_y, double rotation, bool looping, bool persistent = false) {
+		return play_extended(2, filename, packfile, listener_x, listener_y, 0, sound_x, sound_y, 0, rotation, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent);
+	}
+
+	int play_2d(string filename, float listener_x, float listener_y, float sound_x, float sound_y, bool looping, bool persistent = false) {
+		return play_extended(2, filename, null, listener_x, listener_y, 0, sound_x, sound_y, 0, 0.0, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent);
+	}
+
+	int play_2d(string filename, float listener_x, float listener_y, float sound_x, float sound_y, double rotation, bool looping, bool persistent = false) {
+		return play_extended(2, filename, null, listener_x, listener_y, 0, sound_x, sound_y, 0, rotation, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent);
+	}
+
+	int play_extended_2d(string filename, king_pack@ packfile, float listener_x, float listener_y, float sound_x, float sound_y, double rotation, int left_range, int right_range, int backward_range, int forward_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null) {
+		return play_extended(2, filename, packfile, listener_x, listener_y, 0, sound_x, sound_y, 0, rotation, left_range, right_range, backward_range, forward_range, 0, 0, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx);
+	}
+
+	int play_extended_2d(string filename, float listener_x, float listener_y, float sound_x, float sound_y, double rotation, int left_range, int right_range, int backward_range, int forward_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null) {
+		return play_extended(2, filename, null, listener_x, listener_y, 0, sound_x, sound_y, 0, rotation, left_range, right_range, backward_range, forward_range, 0, 0, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx);
+	}
+
+	int play_extended_2d(string filename, king_pack@ packfile, float listener_x, float listener_y, float sound_x, float sound_y, int left_range, int right_range, int backward_range, int forward_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null) {
+		return play_extended(2, filename, packfile, listener_x, listener_y, 0, sound_x, sound_y, 0, 0, left_range, right_range, backward_range, forward_range, 0, 0, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx);
+	}
+
+	int play_extended_2d(string filename, float listener_x, float listener_y, float sound_x, float sound_y, int left_range, int right_range, int backward_range, int forward_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null) {
+		return play_extended(2, filename, null, listener_x, listener_y, 0, sound_x, sound_y, 0, 0, left_range, right_range, backward_range, forward_range, 0, 0, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx);
+	}
+
+	int play_3d(string filename, king_pack@ packfile, float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, double rotation, bool looping, bool persistent = false, bool stream = false) {
+		return play_extended(3, filename, packfile, listener_x, listener_y, listener_z, sound_x, sound_y, sound_z, rotation, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent, null, null, true, 0, stream);
+	}
+
+	int play_3d(string filename, float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, double rotation, bool looping, bool persistent = false, bool stream = false) {
+		return play_extended(3, filename, null, listener_x, listener_y, listener_z, sound_x, sound_y, sound_z, rotation, 0, 0, 0, 0, 0, 0, looping, 0, 0.0, 0.0, 100.0, persistent, null, null, true, 0, stream);
+	}
+
+	int play_extended_3d(string filename, king_pack@ packfile, float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, double rotation, int left_range, int right_range, int backward_range, int forward_range, int lower_range, int upper_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null, bool start_playing = true, double theta = 0, bool stream = false) {
+		return play_extended(3, filename, packfile, listener_x, listener_y, listener_z, sound_x, sound_y, sound_z, rotation, left_range, right_range, backward_range, forward_range, lower_range, upper_range, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx, start_playing, theta, stream);
+	}
+
+	int play_extended_3d(string filename, float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, double rotation, int left_range, int right_range, int backward_range, int forward_range, int lower_range, int upper_range, bool looping, double offset, float start_pan, float start_volume, float start_pitch, bool persistent = false, mixer@ mix = null, string[]@ fx = null, bool start_playing = true, double theta = 0, bool stream = false) {
+		return play_extended(3, filename, null, listener_x, listener_y, listener_z, sound_x, sound_y, sound_z, rotation, left_range, right_range, backward_range, forward_range, lower_range, upper_range, looping, offset, start_pan, start_volume, start_pitch, persistent, mix, fx, start_playing, theta, stream);
+	}
+
+	bool sound_is_active(int slot) {
+		if (verify_slot(slot) == false)
+			return false;
+		if (items[slot].looping == false and @items[slot].handle == null)
+			return false;
+		if (items[slot].looping == false and items[slot].handle.playing == false)
+			return false;
+		return true;
+	}
+
+	bool sound_is_playing(int slot) {
+		if (sound_is_active(slot) == false)
+			return false;
+		return items[slot].handle.playing;
+	}
+
+	bool pause_sound(int slot) {
+		if (sound_is_active(slot) == false)
+			return false;
+		if (items[slot].paused == true)
+			return false;
+		items[slot].paused = true;
+		if (items[slot].handle.playing == true)
+			items[slot].handle.pause();
+		return true;
+	}
+
+	bool resume_sound(int slot) {
+		if (verify_slot(slot) == false)
+			return false;
+		if (items[slot].paused == false and items[slot].filename != "")
+			return false;
+		items[slot].paused = false;
+		if (items[slot].filename != "" and max_distance > 0 and items[slot].get_total_distance(last_listener_x, last_listener_y, last_listener_z) > max_distance) {
+			if (items[slot].handle.active == true)
+				items[slot].handle.close();
+			return true;
+		}
+		items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		if (items[slot].handle.active == true and (items[slot].filename == "" or items[slot].handle.playing == false)) {
+			if (items[slot].looping == true and items[slot].filename != "")
+				items[slot].handle.play_looped();
+		}
+		return true;
+	}
+
+	void pause_all() {
+		int current_length = items.length();
+		for (uint i = 0; i < current_length; i++)
+			pause_sound(i);
+	}
+
+	void resume_all() {
+		int current_length = items.length();
+		for (uint i = 0; i < current_length; i++)
+			resume_sound(i);
+	}
+
+	void destroy_all() {
+		for (uint i = 0; i < items.length(); i++)
+			items[i].reset();
+		highest_slot = 0;
+	}
+
+	void update_listener_1d(float listener_x) {
+		update_listener_3d(listener_x, 0, 0, 0.0);
+	}
+	void update_listener_2d(float listener_x, float listener_y, double rotation = 0.0) {
+		update_listener_3d(listener_x, listener_y, 0, rotation);
+	}
+	void update_listener_3d(float listener_x, float listener_y, float listener_z, double rotation = 0.0, bool refresh_y_is_elevation = true) {
+		if (items.length() == 0)
+			return;
+		// Set global FMOD listener once before updating all sounds
+		set_listener(listener_x, listener_y, listener_z, rotation);
+		last_listener_x = listener_x;
+		last_listener_y = listener_y;
+		last_listener_z = listener_z;
+		last_listener_rotation = rotation;
+		if (refresh_y_is_elevation) this.y_is_elevation = sound_pool_default_y_elevation;
+		for (uint i = 0; i <= highest_slot; i++) {
+			if (refresh_y_is_elevation) items[i].y_is_elevation = this.y_is_elevation;
+			items[i].update(listener_x, listener_y, listener_z, rotation, max_distance);
+		}
+		// Flush FMOD 3D state after all sounds updated
+		king_system_update();
+	}
+
+	bool set_sound_owner(int slot, string owner, int priority = 0) {
+		if (verify_slot(slot) == false)
+			return false;
+		items[slot].owner = owner;
+		items[slot].priority = priority;
+		return true;
+	}
+
+	int get_sound_by_owner(string owner, int priority = 0) {
+		for (int i = 0; i <= highest_slot; i++) {
+			if (items[i].owner.substr(0, owner.length()) == owner and items[i].priority == priority)
+				return i;
+		}
+		return -1;
+	}
+
+	bool update_sound_1d(int slot, int x) {
+		return update_sound_3d(slot, x, 0, 0);
+	}
+	bool update_sound_2d(int slot, int x, int y) {
+		return update_sound_3d(slot, x, y, 0);
+	}
+	bool update_sound_3d(int slot, int x, int y, int z) {
+		if (verify_slot(slot) == false)
+			return false;
+		items[slot].x = x;
+		items[slot].y = y;
+		items[slot].z = z;
+		items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		return true;
+	}
+	bool update_sound_position(int slot, int x, int y, int z) {
+		if (verify_slot(slot) == false)
+			return false;
+		items[slot].x = x;
+		items[slot].y = y;
+		items[slot].z = z;
+		return true;
+	}
+
+	bool update_sounds_3d(string owner, int x, int y, int z, double rotation = -1) {
+		for (uint slot = 0; slot <= highest_slot; slot++) {
+			if (items[slot].stationary or items[slot].owner.substr(0, owner.length()) != owner)
+				continue;
+			items[slot].x = x;
+			items[slot].y = y;
+			items[slot].z = z;
+			if (rotation >= 0)
+				items[slot].theta = rotation;
+			items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		}
+		return true;
+	}
+
+	bool sound_push_memory(int slot, string mem, bool stream_end = false, int pcm_rate = 0, int pcm_chans = 0) {
+		if (verify_slot(slot) == false or @items[slot].handle == null or items[slot].filename != "")
+			return false;
+		bool ret = items[slot].handle.push_memory(mem, stream_end, pcm_rate, pcm_chans);
+		if (ret)
+			items[slot].last_memory_push.restart();
+		return ret;
+	}
+
+	double sound_last_memory_push_time(int slot) {
+		if (verify_slot(slot) == false or @items[slot].handle == null or items[slot].filename != "")
+			return 0;
+		return items[slot].last_memory_push.elapsed;
+	}
+
+	bool set_sound_rotation(int slot, double rotation, vector pivit) {
+		if (verify_slot(slot) == false)
+			return false;
+		items[slot].theta = rotation;
+		items[slot].pivit = pivit;
+		items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		return true;
+	}
+
+	bool set_sounds_rotation(string owner, double rotation, vector pivit) {
+		for (uint slot = 0; slot <= highest_slot; slot++) {
+			if (items[slot].stationary or items[slot].owner.substr(0, owner.length()) != owner)
+				continue;
+			items[slot].theta = rotation;
+			items[slot].pivit = pivit;
+			items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		}
+		return true;
+	}
+
+	bool set_sounds_amp(string owner, int priority, float amp) {
+		for (uint slot = 0; slot <= highest_slot; slot++) {
+			if (items[slot].owner.substr(0, owner.length()) != owner or items[slot].priority != priority)
+				continue;
+			items[slot].handle.set_fx("$amp:fader:" + amp);
+		}
+		return true;
+	}
+
+	bool update_sound_start_values(int slot, float start_pan, float start_volume, float start_pitch) {
+		if (verify_slot(slot) == false)
+			return false;
+		bool changed = (items[slot].start_pan != start_pan)
+			|| (items[slot].start_volume != start_volume)
+			|| (items[slot].start_pitch != start_pitch);
+		items[slot].start_pan = start_pan;
+		items[slot].start_volume = start_volume;
+		items[slot].start_pitch = start_pitch;
+		if (@items[slot].handle != null) {
+			items[slot].handle.pan = start_pan;
+			items[slot].handle.volume = start_volume;
+			items[slot].handle.pitch = start_pitch;
+			if (changed) {
+				// king_audio, handle.volume/pitch/pan degisimini ancak set_position
+				// tekrar cagrildiginda audible output'a yansitiyor. Oyuncu hareket
+				// etmedigi surece update_listener_position cache yuzunden set_position'i
+				// atliyordu; burada cache'i invalidate ediyoruz ki bir sonraki frame
+				// set_position zorla cagrilsin ve yeni volume duyulsun.
+				items[slot].last_set_lx = -999999.0;
+			}
+			return true;
+		}
+		return true;
+	}
+
+	bool update_sound_range_1d(int slot, int left_range, int right_range) {
+		return update_sound_range_3d(slot, left_range, right_range, 0, 0, 0, 0);
+	}
+	bool update_sound_range_2d(int slot, int left_range, int right_range, int backward_range, int forward_range) {
+		return update_sound_range_3d(slot, left_range, right_range, backward_range, forward_range, 0, 0);
+	}
+	bool update_sound_range_3d(int slot, int left_range, int right_range, int backward_range, int forward_range, int lower_range, int upper_range, bool update_sound = true) {
+		if (verify_slot(slot) == false)
+			return false;
+		items[slot].left_range = left_range;
+		items[slot].right_range = right_range;
+		items[slot].backward_range = backward_range;
+		items[slot].forward_range = forward_range;
+		items[slot].lower_range = lower_range;
+		items[slot].upper_range = upper_range;
+		if (update_sound)
+			items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		return true;
+	}
+
+	bool update_sound_positioning_values(int slot, float pan_step = -1, float volume_step = -1, bool update_sound = true) {
+		if (verify_slot(slot) == false)
+			return false;
+		if (pan_step < 0) pan_step = this.pan_step;
+		if (volume_step < 0) volume_step = this.volume_step;
+		items[slot].pan_step = pan_step;
+		items[slot].volume_step = volume_step;
+		if (update_sound)
+			items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		return true;
+	}
+
+	bool destroy_sound(int slot) {
+		if (verify_slot(slot) == true) {
+			items[slot].reset();
+			if (slot == highest_slot)
+				find_highest_slot(highest_slot);
+			return true;
+		}
+		return false;
+	}
+
+	bool destroy_sounds(string owner) {
+		for (uint slot = 0; slot <= highest_slot; slot++) {
+			if (items[slot].owner.substr(0, owner.length()) == owner)
+				destroy_sound(slot);
+		}
+		return true;
+	}
+
+	// Internal properties
+	int last_listener_x;
+	int last_listener_y;
+	int last_listener_z;
+	double last_listener_rotation;
+	sound_pool_item[] items;
+	uint highest_slot;
+	int clean_frequency;
+
+	// Internal methods
+	void find_highest_slot(uint limit) {
+		highest_slot = 0;
+		sound_pool_item@ current;
+		for (uint i = 0; i < limit; i++) {
+			@current = @items[i];
+			if (current.looping == false and @current.handle == null)
+				continue;
+			if (current.looping == false and current.handle.playing == false)
+				continue;
+			highest_slot = i;
+		}
+	}
+
+	void clean_unused() {
+		if (items.length() == 0)
+			return;
+		sound_pool_item@ current;
+		uint limit = highest_slot;
+		bool killed_highest_slot = false;
+		for (uint i = 0; i <= limit; i++) {
+			@current = @items[i];
+			if (current.persistent == true)
+				continue;
+			if (current.looping == true)
+				continue;
+			if (@current.handle == null)
+				continue;
+			if (current.handle.active == false)
+				continue;
+			if (current.handle.playing == false and current.paused == false) {
+				if (i == highest_slot)
+					killed_highest_slot = true;
+				current.reset();
+			}
+		}
+		if (killed_highest_slot == true)
+			find_highest_slot(highest_slot);
+	}
+
+	bool verify_slot(int slot) {
+		if (slot < 0)
+			return false;
+		if (slot >= items.length())
+			return false;
+		if (items[slot].persistent == true)
+			return true;
+		if (items[slot].looping == true)
+			return true;
+		if (@items[slot].handle != null)
+			return true;
+		return false;
+	}
+
+	int reserve_slot() {
+		clean_frequency -= 1;
+		if (clean_frequency == 0) {
+			clean_frequency = 3;
+			clean_unused();
+		}
+		int slot = -1;
+		sound_pool_item@ current;
+		uint current_length = items.length();
+		for (uint i = 0; i < current_length; i++) {
+			@current = @items[i];
+			if (current.persistent == true)
+				continue;
+			if (current.looping == true)
+				continue;
+			if (@current.handle == null) {
+				slot = i;
+				break;
+			}
+			if (current.handle.active == false) {
+				slot = i;
+				break;
+			}
+			if (current.handle.playing == false) {
+				slot = i;
+				break;
+			}
+		}
+		if (slot == -1)
+			return -1;
+		current.reset();
+		sound temp;
+		@current.handle = temp;
+		return slot;
+	}
+}

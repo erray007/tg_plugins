@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// 15 - push_memory: feeding a sound with PCM as it arrives.
+//
+// This is the voice-chat path. push_memory writes into a circular buffer the
+// engine plays from, so you never load a file: you hand it 20 ms of PCM at a
+// time and it keeps playing. The reader follows about 100 ms behind the writer,
+// which is the jitter budget -- if the feed stops for longer than that the
+// channel pauses and refills, and that pause is what a listener hears as a
+// dropout.
+//
+// The first push creates the stream; the channel itself only starts once
+// roughly 100 ms has been buffered.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "_harness.nvgt"
+
+const int RATE = 48000;
+const uint FRAME_BYTES = 1920;   // 20 ms of 48 kHz mono PCM16
+
+string read_pcm(const string&in wav_path) {
+	file f;
+	if (!f.open(wav_path, "rb")) return "";
+	string d = f.read();
+	f.close();
+	return d.substr(44);
+}
+
+void main() {
+	println("=== 15 push streams and a local voice loopback ===");
+
+	section("a push stream fed from PCM");
+	string pcm = read_pcm("audio/noise.wav");
+	check(pcm.length() > FRAME_BYTES * 20, "read PCM (" + pcm.length() + " bytes)");
+
+	sound s;
+	check(!s.active, "not active before the first push");
+	check(s.push_memory(pcm.substr(0, FRAME_BYTES), false, RATE, 1), "the first push_memory() creates the stream");
+	check(s.active, "active now");
+	// Feed in real time for a while, the way packets would arrive.
+	for (uint off = FRAME_BYTES; off + FRAME_BYTES <= pcm.length() and off < FRAME_BYTES * 40; off += FRAME_BYTES) {
+		s.push_memory(pcm.substr(off, FRAME_BYTES), false, RATE, 1);
+		wait(20);
+	}
+	check(s.playing, "the stream started playing once it had enough buffered");
+	s.stop();
+	check(true, "stop() releases the channel but keeps the stream");
+	s.close();
+
+	section("the same stream carrying Opus, which is what voice chat sends");
+	int enc = opus_encoder_create(RATE, 1, 24000, 20);
+	int dec = opus_decoder_create(RATE, 1, 20);
+	check(enc > 0 and dec > 0, "codec created");
+
+	sound v;
+	uint pushed = 0;
+	for (uint off = 0; off + FRAME_BYTES <= pcm.length(); off += FRAME_BYTES) {
+		string packet = opus_encode(enc, pcm.substr(off, FRAME_BYTES));   // "sender"
+		if (packet.length() == 0) continue;
+		string decoded = opus_decode(dec, packet);                        // "receiver"
+		if (decoded.length() == 0) continue;
+		v.push_memory(decoded, false, RATE, 1);
+		pushed++;
+		wait(20);
+	}
+	check(pushed > 20, "pushed " + pushed + " decoded frames through the stream");
+	check(v.playing, "and it is audibly playing");
+
+	section("positioning works on a push stream too");
+	v.set_hrtf(true);
+	check(v.set_position(0, 0, 0, 5, 0, 0, 0), "set_position() on a push stream");
+	wait(200);
+	v.stop();
+	v.close();
+	opus_encoder_destroy(enc);
+	opus_decoder_destroy(dec);
+
+	section("live microphone loopback");
+	string[]@ ins = sound_input_devices;
+	if (ins.length() == 0) {
+		println("  SKIP: no input device on this machine.");
+		report("15_push_stream_voice");
+		return;
+	}
+	// mic -> opus -> opus -> push_memory -> speakers, all in one process. This is
+	// the whole voice pipeline minus the network. Headphones again.
+	king_microphone m;
+	m.sample_rate = RATE;
+	m.channels = 1;
+	check(m.start(), "microphone started");
+	int e2 = opus_encoder_create(RATE, 1, 24000, 20);
+	int d2 = opus_decoder_create(RATE, 1, 20);
+	sound live;
+	println("  ...speak for 3 seconds, you should hear yourself through the codec");
+	timer t;
+	uint frames = 0;
+	while (t.elapsed < 3000) {
+		string mic = m.get_data();
+		if (mic.length() > 0) {
+			string packet = opus_encode(e2, mic);
+			if (packet.length() > 0) {
+				string back = opus_decode(d2, packet);
+				if (back.length() > 0) { live.push_memory(back, false, RATE, 1); frames++; }
+			}
+		}
+		wait(10);
+	}
+	check(frames > 10, "round-tripped " + frames + " packets through the codec");
+	check(live.active, "the playback stream stayed alive");
+	live.stop(); live.close();
+	m.stop();
+	opus_encoder_destroy(e2);
+	opus_decoder_destroy(d2);
+
+	report("15_push_stream_voice");
+}

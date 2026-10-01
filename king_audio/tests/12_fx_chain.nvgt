@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// 12 - Per-sound and per-mixer DSP effect chains.
+//
+// set_fx takes a colon-separated string: "name:param1:param2:...". Every call
+// appends another DSP to the chain and returns its index, so effects stack.
+//
+// Prefix the string with "$someid" to give the effect a name. A second call
+// with the same id updates that effect's parameters IN PLACE instead of
+// building a new DSP -- which matters when a game re-applies a reverb every
+// frame while the player stands in a region. "$someid" on its own removes it.
+// An empty string removes everything.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "_harness.nvgt"
+
+void main() {
+	println("=== 12 effect chains ===");
+
+	sound s;
+	check(s.load("audio/noise.wav"), "load()");
+	check(s.play_looped(), "play_looped()");
+	wait(80);
+
+	section("every built-in effect can be created");
+	// This sweep is a CONTRACT check, not a listening test: each effect is added
+	// and taken straight back off, so what you hear is twenty-six brief flickers
+	// rather than twenty-six effects. The audible section is further down.
+	//
+	// On timing, measured rather than assumed: an effect set BEFORE play() is
+	// present from the first sample (a lowpass at 300 Hz measured -12.6 dB of
+	// high-band energy in the very first 20 ms window). An effect added WHILE a
+	// sound plays lands within one 20 ms window of the call -- FMOD's next mix
+	// block, which is as fast as it can be. Effects do not "fade in".
+	//
+	// Parameters are per effect; passing none leaves FMOD's defaults in place.
+	string[] fx = {
+		"reverb:1500", "echo:300:50:0:-3", "chorus:50:0.8:3", "flange:50:1:0.1",
+		"distortion:0.5", "lowpass:800", "highpass:400", "compressor:-20:4:10:100:0",
+		"pitchshift:0.5", "tremolo:5:0.8", "normalize", "limiter",
+		"parameq:1000:1:2", "three_eq:0:0:0", "fader", "volume:-6",
+		"lvolume:-6", "freeverb", "delay:200", "itlowpass:1200",
+		"lowpass_simple:900", "highpass_simple:300", "itecho:250:40",
+		"oscillator:0:440", "multiband_eq", "bandpass:1000:2"
+	};
+	for (uint i = 0; i < fx.length(); i++) {
+		int idx = s.set_fx(fx[i]);
+		check(idx >= 0, "set_fx(\"" + fx[i] + "\") -> index " + idx);
+		s.set_fx("", idx);   // take it straight back off again
+	}
+
+	section("stacking and removing by index");
+	int i0 = s.set_fx("lowpass:1000");
+	int i1 = s.set_fx("echo:250:40:0:-6");
+	check(i0 == 0 and i1 == 1, "indices are handed out in order (" + i0 + ", " + i1 + ")");
+	wait(250);
+	check(s.set_fx("", i1) >= 0, "remove the effect at index 1");
+	check(s.set_fx("", -1) >= 0, "an empty string with index -1 clears the whole chain");
+
+	section("named effects update in place");
+	int r0 = s.set_fx("$room:reverb:1200");
+	check(r0 >= 0, "create a named effect with a $id prefix");
+	int r1 = s.set_fx("$room:reverb:3000");
+	check(r1 == r0, "the same id updates the existing DSP instead of adding another (" + r1 + ")");
+	wait(250);
+	int wrong = s.set_fx("$room:echo:300");
+	check(wrong < 0, "reusing an id with a different effect type is refused");
+	check(s.set_fx("$room") >= 0, "\"$id\" on its own removes that effect");
+	s.set_fx("");
+
+	section("bad input");
+	check(s.set_fx("no_such_effect:1:2") < 0, "an unknown effect name is rejected");
+
+	section("listen: each of these should be unmistakable");
+	// Long enough on each to actually hear, and applied to a steady source so
+	// there is nothing else changing.
+	sound L;
+	check(L.load("audio/ocean.ogg"), "load an ocean ambience");
+	check(L.play_looped(), "play_looped()");
+	println("    ...dry");
+	wait(1400);
+	// Three of these are worth explaining, because getting them wrong is how an
+	// effect ends up seeming broken. All three were measured.
+	//   flange and chorus: the effect IS the interference between the delayed
+	//     copy and the dry signal, so mix = 100 cancels it. At mix 100 a flanger
+	//     measured 0.19 dB of variation on a steady tone -- the same as no effect
+	//     at all -- and at mix 50 it measured 1.01 dB. Leave the mix near 50.
+	//   limiter: it only acts on what is ABOVE the ceiling, so on a quiet source
+	//     it correctly does nothing. FMOD clamps the ceiling to -12 .. 0 dB.
+	string[] audible = {
+		"lowpass:300",       "highpass:3000",   "distortion:0.9",
+		"echo:250:60:0:-2",  "reverb:4000:20:40:5000:50:100:100:250:0:8000:80:-2:-8",
+		"pitchshift:0.5",    "tremolo:8:1",
+		"flange:50:1:4",     "chorus:50:4:80",  "limiter:10:-12:0"
+	};
+	for (uint i = 0; i < audible.length(); i++) {
+		int idx = L.set_fx(audible[i]);
+		check(idx >= 0, "apply " + audible[i]);
+		println("    ..." + audible[i]);
+		wait(1400);
+		L.set_fx("", idx);
+		wait(250);
+	}
+	println("    ...dry again");
+	wait(600);
+	L.stop();
+	L.close();
+
+	section("effects on a mixer apply to everything routed into it");
+	mixer bus;
+	sound m1;
+	check(m1.load("audio/blip.wav"), "load a sound for the bus");
+	check(m1.set_mixer(bus), "route it");
+	check(bus.set_fx("lowpass:600") >= 0, "mixer.set_fx()");
+	m1.play_wait();
+	check(bus.set_fx("") >= 0, "clear the mixer chain");
+
+	s.stop(); s.close(); m1.close();
+	report("12_fx_chain");
+}

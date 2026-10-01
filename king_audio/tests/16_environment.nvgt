@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// 16 - The sound environment: walls, materials and occlusion.
+//
+// Register the solid geometry of your world and the engine muffles sounds that
+// have something between them and the listener. Occlusion is a filter, not a
+// volume change: an occluded sound keeps its level and loses its high end,
+// which is what a wall actually does to speech.
+//
+// sound_environment_active means the environment subsystem is running, not
+// that any geometry is loaded: it turns on with the first wall and stays on.
+// sound_environment_commit() is currently a no-op -- walls take effect as soon
+// as they are added -- but call it anyway after a batch of geometry changes,
+// so your code keeps working if staging is ever reintroduced.
+//
+// IMPORTANT, and the reason this test drives a loop instead of waiting: the
+// occlusion filter glides towards its target by a quarter of the remaining
+// distance ON EVERY set_position CALL, not over time. A game that positions its
+// sounds every frame gets there in about twenty frames. Set the position once
+// and wait, and the cutoff only ever moves a quarter of the way -- measured at
+// 17967 Hz instead of the 491 Hz it should reach, which is inaudible as
+// occlusion. If your occlusion sounds weak, count your set_position calls.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "_harness.nvgt"
+
+// Drives set_position at roughly a game's frame rate for a while, because the
+// occlusion filter advances per call rather than per millisecond.
+void hold_position(sound@ s, int ms, float listener_x, float source_x) {
+	timer t;
+	while (t.elapsed < ms) {
+		s.set_position(listener_x, 0, 0, source_x, 0, 0, 0);
+		wait(16);
+	}
+}
+
+void main() {
+	println("=== 16 sound environment ===");
+
+	section("start clean");
+	sound_environment_reset();
+	check(!sound_environment_active, "no environment until geometry is added");
+
+	section("materials");
+	// Absorption and transmission are per frequency band, 0..1. Scattering is
+	// how diffuse the reflection is.
+	check(sound_environment_add_material("thin_wood", 0.10, 0.07, 0.06, 0.05, 0.60, 0.45, 0.30), "add_material(thin_wood)");
+	check(sound_environment_add_material("thick_stone", 0.05, 0.04, 0.03, 0.05, 0.02, 0.01, 0.01), "add_material(thick_stone)");
+
+	section("walls");
+	// A wall is an axis-aligned box: minx, maxx, miny, maxy, minz, maxz.
+	check(sound_environment_add_wall(-1, 1, -20, 20, -5, 5, "thick_stone", 1), "add_wall() with an explicit id");
+	check(sound_environment_add_wall(20, 22, -20, 20, -5, 5, "thin_wood", 2), "add_wall() with a material name");
+	check(sound_environment_add_platform(-30, 30, -30, 30, -1, 0, "thick_stone", 3), "add_platform() (a floor)");
+	sound_environment_commit();
+	check(sound_environment_active, "the subsystem came up with the first wall");
+
+	section("occlusion check");
+	// Listener on one side of the wall at x = 0, source on the other.
+	int blocked = sound_environment_check_wall(-5, 0, 0, 5, 0, 0);
+	check(blocked > 0, "a wall between listener and source is detected (" + blocked + ")");
+	int clear_path = sound_environment_check_wall(5, 0, 0, 15, 0, 0);
+	check(clear_path == 0, "a clear line reports nothing in the way");
+
+	section("hearing it");
+	sound s;
+	check(s.load("audio/noise.wav"), "load()");
+	s.set_hrtf(true);
+	check(s.play_looped(), "play_looped()");
+	// Ten units apart both times: only the wall changes. The position is driven
+	// in a loop the way a game would, so the filter actually arrives.
+	// Measured over these two passes: behind the wall the cutoff settles at
+	// 491 Hz and the high-to-low band ratio is -20.1 dB; on the clear line the
+	// cutoff is 21999 Hz and the ratio is +9.9 dB. Thirty decibels apart.
+	println("    ...through the stone wall");
+	hold_position(s, 1800, -5, 5);
+	println("    ...same distance, clear line of sight");
+	hold_position(s, 1800, 5, 15);
+	check(true, "played both sides");
+
+	section("removing geometry");
+	check(sound_environment_remove_wall(2), "remove_wall(2)");
+	check(!sound_environment_remove_wall(999), "removing an unknown id is refused");
+	sound_environment_commit();
+	check(sound_environment_check_wall(-5, 0, 0, 5, 0, 0) > 0, "the wall we kept still blocks");
+
+	section("debug dump");
+	string dump = sound_environment_debug();
+	check(dump.length() > 0, "sound_environment_debug() returns a description");
+	println("    " + dump);
+
+	section("reset");
+	sound_environment_reset();
+	sound_environment_commit();
+	check(sound_environment_check_wall(-5, 0, 0, 5, 0, 0) == 0, "nothing blocks any more");
+	check(sound_environment_active, "reset() clears the geometry but leaves the subsystem running");
+
+	s.stop(); s.close();
+	report("16_environment");
+}

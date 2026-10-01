@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// 05 - Volume, pan and pitch: units, ranges, and what does and does not read back.
+//
+// Units, all verified against the engine here:
+//   volume  decibels, clamped to -100 .. 0. 0 is unattenuated.
+//   pan     -100 (hard left) .. 100 (hard right). Needs a channel.
+//   pitch   percent, 100 = original speed. Needs a channel.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "_harness.nvgt"
+
+void main() {
+	println("=== 05 volume, pan and pitch ===");
+
+	sound s;
+	check(s.load("audio/tone440.wav"), "load()");
+
+	section("volume is in decibels and reads back");
+	check_near(s.volume, 0.0, 0.01, "a freshly loaded sound is at 0 dB");
+	s.volume = -12;
+	check_near(s.volume, -12.0, 0.01, "set and read back -12 dB");
+	s.volume = -100;
+	check_near(s.volume, -100.0, 0.01, "-100 dB is silence");
+	s.volume = 50;      // above the range
+	check_near(s.volume, 0.0, 0.01, "values above 0 dB clamp to 0");
+	s.volume = -500;    // below the range
+	check_near(s.volume, -100.0, 0.01, "values below -100 dB clamp to -100");
+	s.volume = -6;
+
+	section("pitch needs a channel");
+	// Before play() the sound has no FMOD channel, and pitch is a channel
+	// property. Writing it then is a no-op and it reads back as 100.
+	s.pitch = 150;
+	check_near(s.pitch, 100.0, 0.01, "writing pitch before play() does nothing");
+	check(s.play(), "play()");
+	wait(60);
+	s.pitch = 150;
+	check_near(s.pitch, 150.0, 0.5, "after play() pitch sets and reads back");
+	s.pitch = 50;
+	check_near(s.pitch, 50.0, 0.5, "half speed");
+	s.pitch = 100;
+	check_near(s.pitch_lower_limit, 1.0, 0.01, "pitch_lower_limit is 1 percent");
+
+	section("pan");
+	// FMOD Core has setPan but no getPan -- panning is a mix matrix, not a
+	// readable scalar -- so the engine remembers the last value you set and
+	// hands that back. That matters beyond convenience: slide_pan starts from
+	// get_pan(), so without the stored value every slide would begin at centre.
+	s.pan = -100;
+	check_near(s.pan, -100.0, 0.01, "pan = -100 (hard left) reads back");
+	s.pan = 100;
+	check_near(s.pan, 100.0, 0.01, "pan = 100 (hard right) reads back");
+	s.pan = 250;
+	check_near(s.pan, 100.0, 0.01, "out-of-range values clamp to 100");
+	s.pan = -250;
+	check_near(s.pan, -100.0, 0.01, "and to -100");
+	s.pan = 0;
+	check_near(s.pan, 0.0, 0.01, "back to centre");
+	check(!s.pan_sliding, "pan_sliding is false");
+
+	// A pan set before play() is remembered too, and applied when the sound
+	// gets its channel.
+	sound p2;
+	check(p2.load("audio/blip.wav"), "load a second sound");
+	p2.pan = -75;
+	check_near(p2.pan, -75.0, 0.01, "pan set before play() reads back");
+	p2.close();
+
+	section("a volume change while playing reaches the output");
+	// This section is for the ear, and it guards a bug that was silent in every
+	// other sense. set_volume only used to write base_volume_db, and the value
+	// only reached FMOD from apply_position -- which runs on set_position and on
+	// play, and nowhere else. So on a sound that never called set_position,
+	// changing volume while it played did NOTHING, and neither did slide_volume.
+	// Measured on a steady source before the fix: 0 dB, then volume = -40, then
+	// slide_volume(-80): the recorded level stayed at -13.4 dBFS for the whole
+	// two seconds. After the fix the same run measures -13.4, then -53.4 (exactly
+	// 40 dB down), then a ramp to -98.
+	//
+	// If this ever regresses, the three steps below stop being audible while
+	// every assertion in this file still passes. Listen to them.
+	sound v;
+	check(v.load("audio/noise.wav"), "load a steady source");
+	v.volume = 0;
+	check(v.play_looped(), "play_looped()");
+	println("    ...full level");
+	wait(700);
+	v.volume = -20;
+	println("    ...volume = -20, should drop clearly");
+	wait(700);
+	check(v.slide_volume(-80, 600), "slide_volume(-80 dB, 600 ms)");
+	println("    ...fading to silence");
+	timer fade;
+	while (v.volume_sliding and fade.elapsed < 1200) wait(20);
+	check_near(v.volume, -80.0, 0.5, "the slide landed on the target");
+	wait(200);
+	v.stop();
+	v.close();
+
+	s.stop();
+	s.close();
+
+	section("master volume is a separate, global control");
+	float saved = sound_master_volume;
+	sound_master_volume = 50;
+	check_near(sound_master_volume, 50.0, 0.5, "sound_master_volume set and read back");
+	sound_master_volume = saved;
+	check_near(sound_master_volume, saved, 0.5, "restored");
+
+	report("05_volume_pan_pitch");
+}

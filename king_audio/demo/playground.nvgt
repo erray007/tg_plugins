@@ -1,0 +1,307 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// king_audio_engine -- interactive playground.
+//
+//   nvgt.exe playground.nvgt          walk around and listen
+//   nvgt.exe playground.nvgt demo     run a scripted tour and exit (this is how
+//                                     the playground itself gets tested)
+//
+// You stand in a world with one looping source ten units north of you. Move,
+// turn, put a wall in the way, change the room, and hear what each setting in
+// the engine actually does. Everything is announced with speech, because that
+// is how the games this engine is for are played.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#include "sound_pool.nvgt"
+
+sound_pool pool;
+mixer bus;
+int src = -1;
+
+float me_x = 0, me_y = 0, me_z = 0;
+float facing = 0;
+
+const float SRC_X = 0, SRC_Y = 10, SRC_Z = 0;
+
+bool hrtf_on = true;
+bool wall_on = false;
+int reverb_idx = 0;
+int ir_idx = 0;
+int near_idx = 0;
+float src_volume = 0;
+float src_pitch = 100;
+
+string[] REVERBS  = {"off", "room", "hall", "cave", "bathroom", "arena", "hangar", "forest", "tunnel", "underwater"};
+string[] IRS      = {"off", "ir_small_room.wav", "ir_cave.wav", "ir_bathroom.wav", "ir_large_hall.wav"};
+string[] IR_NAMES = {"off", "small room", "cave", "bathroom", "large hall"};
+
+// Blend distance and near radius move together here; index 0 is the engine
+// default. Cycling these is the quickest way to hear what section 9 of the
+// guide is talking about.
+float[] NEAR_BLEND  = {3.0, 0.0, 3.0, 6.0};
+float[] NEAR_RADIUS = {1.5, 0.0, 0.0, 3.0};
+string[] NEAR_NAMES = {"default, blend 3 near 1.5", "both off, raw geometry",
+                       "blend 3 only", "blend 6 near 3, very soft"};
+
+tts_voice tts;
+void say(const string&in text) { tts.speak(text, true); }
+
+void reposition() {
+	pool.update_listener_3d(me_x, me_y, me_z, facing);
+}
+
+string bearing() {
+	float dx = SRC_X - me_x;
+	float dy = SRC_Y - me_y;
+	float dist = sqrt(dx * dx + dy * dy);
+	string side = "ahead";
+	if (dx > 0.5) side = "right";
+	else if (dx < -0.5) side = "left";
+	return "distance " + int(dist + 0.5) + ", " + side;
+}
+
+void announce_state() {
+	say("at " + int(me_x) + ", " + int(me_y) + ", facing " + int(facing) + " degrees. " +
+		bearing() + ". H R T F " + (hrtf_on ? "on" : "off") +
+		", wall " + (wall_on ? "in the way" : "clear") +
+		", reverb " + REVERBS[reverb_idx] +
+		", impulse response " + IR_NAMES[ir_idx] +
+		", near field " + NEAR_NAMES[near_idx] +
+		", volume " + int(src_volume) + " decibels, pitch " + int(src_pitch));
+}
+
+void set_wall(bool on) {
+	wall_on = on;
+	sound_environment_reset();
+	if (on) {
+		// A slab across the world at y = 5, between you and the source.
+		sound_environment_add_material("stone", 0.05, 0.04, 0.03, 0.05, 0.02, 0.01, 0.01);
+		sound_environment_add_wall(-40, 40, 4, 6, -10, 10, "stone", 1);
+	}
+	sound_environment_commit();
+}
+
+void set_reverb(int idx) {
+	reverb_idx = idx;
+	if (idx == 0) bus.remove_reverb();
+	else { bus.set_reverb_preset(REVERBS[idx], -4, -6); ir_idx = 0; }
+}
+
+void set_ir(int idx) {
+	ir_idx = idx;
+	if (idx == 0) bus.remove_reverb();
+	else { bus.set_convolution(IRS[idx], -4, -6); reverb_idx = 0; }
+}
+
+void set_near(int idx) {
+	near_idx = idx;
+	king_hrtf_blend_distance = NEAR_BLEND[idx];
+	king_hrtf_near_radius = NEAR_RADIUS[idx];
+}
+
+void start_source() {
+	@pool.mixer = @bus;
+	pool.max_distance = 0;
+	king_global_hrtf = hrtf_on;
+	src = pool.play_extended_3d("noise.wav", me_x, me_y, me_z, SRC_X, SRC_Y, SRC_Z, facing,
+		0, 0, 0, 0, 0, 0, true, 0.0, 0.0, src_volume, src_pitch, false, null, null, true, 0);
+	reposition();
+}
+
+void restart_source() {
+	pool.destroy_sound(src);
+	start_source();
+}
+
+void help() {
+	say("Arrow keys move, shift with left or right turns. " +
+		"H toggles H R T F. W puts a wall between you and the source. " +
+		"R cycles reverb presets, C cycles impulse responses, N cycles near field settings. " +
+		"Minus and equals change volume, O and P change pitch. " +
+		"Space repeats the state, F1 repeats this help, escape quits.");
+}
+
+// Holds the current state for a while, keeping the listener updated the way a
+// game loop would. The occlusion filter advances per set_position call, so a
+// plain wait() would leave a wall barely audible.
+void hold(int ms) {
+	timer t;
+	while (t.elapsed < ms) {
+		reposition();
+		king_system_update();
+		wait(16);
+	}
+}
+
+void walk_past(int from_x, int to_x, int step_ms) {
+	int dir = to_x >= from_x ? 1 : -1;
+	for (int x = from_x; dir > 0 ? x <= to_x : x >= to_x; x += dir) {
+		me_x = x;
+		timer t;
+		while (t.elapsed < step_ms) { reposition(); king_system_update(); wait(8); }
+	}
+	me_x = 0;
+	reposition();
+}
+
+// A fixed tour, so the playground can be checked without a person at the
+// keyboard. It touches every control and then exits.
+void run_demo() {
+	say("Playground demo. One source ten units north.");
+	wait(2600);
+	start_source();
+	hold(1200);
+
+	say("Walking past it, left to right.");
+	wait(1900);
+	walk_past(-8, 8, 170);
+	hold(600);
+
+	say("H R T F off. The same walk.");
+	wait(2000);
+	hrtf_on = false;
+	restart_source();
+	walk_past(-8, 8, 130);
+	say("H R T F on again.");
+	wait(1400);
+	hrtf_on = true;
+	restart_source();
+	hold(800);
+
+	say("A stone wall between you and the source.");
+	wait(2200);
+	set_wall(true);
+	hold(2600);
+	say("Wall removed.");
+	wait(1400);
+	set_wall(false);
+	hold(1800);
+
+	say("Reverb presets.");
+	wait(1500);
+	for (int i = 1; i < 5; i++) {
+		set_reverb(i);
+		say(REVERBS[i]);
+		hold(2300);
+	}
+	set_reverb(0);
+
+	say("Impulse responses.");
+	wait(1600);
+	for (int i = 1; i < 5; i++) {
+		set_ir(i);
+		say(IR_NAMES[i]);
+		hold(2300);
+	}
+	set_ir(0);
+
+	say("Near field settings. Walking straight through the source each time.");
+	wait(3000);
+	for (int i = 0; i < 4; i++) {
+		set_near(i);
+		say(NEAR_NAMES[i]);
+		wait(2400);
+		walk_past(-3, 3, 230);
+		hold(500);
+	}
+	set_near(0);
+
+	say("Volume down forty decibels, then back.");
+	wait(2500);
+	pool.update_sound_start_values(src, 0, -40, src_pitch);
+	hold(1600);
+	pool.update_sound_start_values(src, 0, 0, src_pitch);
+	hold(1200);
+
+	say("Pitch down, then up, then back.");
+	wait(2100);
+	pool.update_sound_start_values(src, 0, 0, 60);
+	hold(1500);
+	pool.update_sound_start_values(src, 0, 0, 160);
+	hold(1500);
+	pool.update_sound_start_values(src, 0, 0, 100);
+	hold(900);
+
+	pool.destroy_all();
+	say("Demo finished.");
+	wait(2200);
+}
+
+void main() {
+	bool demo = false;
+	// ARGS[0] is the program slot, so real arguments start at 1.
+	for (uint i = 1; i < ARGS.length(); i++) if (ARGS[i] == "demo") demo = true;
+
+	show_window("king_audio_engine playground");
+	set_near(0);
+
+	if (demo) { run_demo(); return; }
+
+	start_source();
+	help();
+
+	while (true) {
+		if (key_pressed(KEY_ESCAPE)) break;
+
+		bool shift = key_down(KEY_LSHIFT) or key_down(KEY_RSHIFT);
+		if (shift and key_pressed(KEY_LEFT)) {
+			facing -= 45; if (facing < 0) facing += 360;
+			say("facing " + int(facing));
+		} else if (shift and key_pressed(KEY_RIGHT)) {
+			facing += 45; if (facing >= 360) facing -= 360;
+			say("facing " + int(facing));
+		} else if (key_repeating(KEY_LEFT))  { me_x -= 1; say(bearing()); }
+		else if (key_repeating(KEY_RIGHT))   { me_x += 1; say(bearing()); }
+		else if (key_repeating(KEY_UP))      { me_y += 1; say(bearing()); }
+		else if (key_repeating(KEY_DOWN))    { me_y -= 1; say(bearing()); }
+
+		if (key_pressed(KEY_H)) {
+			hrtf_on = !hrtf_on;
+			// HRTF is chosen when a sound is created, so the source restarts.
+			restart_source();
+			say("H R T F " + (hrtf_on ? "on" : "off"));
+		}
+		if (key_pressed(KEY_W)) {
+			set_wall(!wall_on);
+			say(wall_on ? "wall in the way" : "wall clear");
+		}
+		if (key_pressed(KEY_R)) {
+			set_reverb((reverb_idx + 1) % REVERBS.length());
+			say("reverb " + REVERBS[reverb_idx]);
+		}
+		if (key_pressed(KEY_C)) {
+			set_ir((ir_idx + 1) % IRS.length());
+			say("impulse response " + IR_NAMES[ir_idx]);
+		}
+		if (key_pressed(KEY_N)) {
+			set_near((near_idx + 1) % NEAR_NAMES.length());
+			say(NEAR_NAMES[near_idx]);
+		}
+		if (key_pressed(KEY_MINUS)) {
+			src_volume -= 5; if (src_volume < -60) src_volume = -60;
+			pool.update_sound_start_values(src, 0, src_volume, src_pitch);
+			say(int(src_volume) + " decibels");
+		}
+		if (key_pressed(KEY_EQUALS)) {
+			src_volume += 5; if (src_volume > 0) src_volume = 0;
+			pool.update_sound_start_values(src, 0, src_volume, src_pitch);
+			say(int(src_volume) + " decibels");
+		}
+		if (key_pressed(KEY_O)) {
+			src_pitch -= 10; if (src_pitch < 20) src_pitch = 20;
+			pool.update_sound_start_values(src, 0, src_volume, src_pitch);
+			say("pitch " + int(src_pitch));
+		}
+		if (key_pressed(KEY_P)) {
+			src_pitch += 10; if (src_pitch > 200) src_pitch = 200;
+			pool.update_sound_start_values(src, 0, src_volume, src_pitch);
+			say("pitch " + int(src_pitch));
+		}
+		if (key_pressed(KEY_SPACE)) announce_state();
+		if (key_pressed(KEY_F1)) help();
+
+		reposition();
+		king_system_update();
+		wait(16);
+	}
+	pool.destroy_all();
+}

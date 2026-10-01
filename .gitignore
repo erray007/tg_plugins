@@ -1,0 +1,21 @@
+# Derleme ciktilari
+*.obj
+*.o
+*.os
+*.exp
+*.ilk
+*.pdb
+.sconsign.dblite
+.sconf_temp/
+config.log
+
+# Derlenen eklentiler: release/lib ve build/lib icine NVGT yaziyor
+release/
+build/
+
+# Yedek artiklari
+*.bak
+*.bak_*
+*.probe_backup
+*.session_baseline
+*.orijinal

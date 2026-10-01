@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// Shared settings for the little voice-chat server and client in this folder.
+//
+// The point of this pair is to show the whole path end to end -- microphone,
+// Opus, network, positioned playback -- in about two hundred lines, and to be
+// runnable so you can actually hear it and count packets.
+
+const uint16 VOICE_PORT = 34567;
+
+// One ENet channel per kind of traffic. Channels are independent ordering
+// domains, so a burst of chat text can never delay a voice packet.
+const uint8 CH_CONTROL = 0;   // reliable: join, leave, position
+const uint8 CH_VOICE   = 1;   // unreliable: opus packets
+
+const int VOICE_RATE = 48000;      // Opus native; also 8000/12000/16000/24000
+const int VOICE_CHANNELS = 1;
+const int VOICE_FRAME_MS = 20;
+const int VOICE_BITRATE = 24000;
+const uint VOICE_FRAME_BYTES = 1920;   // 20 ms of 48 kHz mono PCM16
+
+// Only relay a talker to listeners within this many units. Doing this on the
+// SERVER is the point: without it every packet goes to every player, the
+// clients throw away almost all of it, and the wasted bandwidth is what makes
+// voice break up when the server gets busy.
+const float AUDIBLE_RANGE = 40.0;
+
+// Voice packets are relayed as a fixed-width sender id followed by the raw
+// Opus bytes, so the payload stays binary-clean.
+const uint ID_WIDTH = 8;
+
+string pad_id(uint64 id) {
+	string s = "" + id;
+	while (s.length() < ID_WIDTH) s = "0" + s;
+	return s;
+}

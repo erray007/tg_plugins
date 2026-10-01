@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// 03 - The king_pack archive: one .dat file holding many assets, encrypted.
+//
+// Covers: open/create, add_file, add_from_memory, listing, sizes, extraction,
+// removal, wasted-space accounting, compaction, and batch mode.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "_harness.nvgt"
+
+const string KEY = "kae-demo-2026";
+const string PACK = "out/assets.dat";
+
+string read_all(const string&in path) {
+	file f;
+	if (!f.open(path, "rb")) return "";
+	string d = f.read();
+	f.close();
+	return d;
+}
+
+void main() {
+	println("=== 03 king_pack archive ===");
+	if (!directory_exists("out")) directory_create("out");
+	// Start from a clean archive so repeated runs are identical.
+	if (file_exists(PACK)) file_delete(PACK);
+
+	section("create and add");
+	king_pack p;
+	check(p.open(PACK, KEY), "open() creates the archive when it does not exist");
+	check(p.get_file_count() == 0, "a new archive is empty");
+	check(p.add_file("audio/tone440.wav", "sfx/tone.wav"), "add_file() with a nested internal name");
+	check(p.add_file("audio/blip.wav", "sfx/blip.wav"), "add_file() a second entry");
+	check(p.add_from_memory("hello from memory", "notes/readme.txt"), "add_from_memory()");
+	check(p.get_file_count() == 3, "get_file_count() is 3");
+
+	section("read back");
+	check(p.file_exists("sfx/tone.wav"), "file_exists() for a stored name");
+	check(!p.file_exists("sfx/nope.wav"), "file_exists() is false for an unknown name");
+	string original = read_all("audio/tone440.wav");
+	check(p.get_file_size("sfx/tone.wav") == original.length(), "get_file_size() matches the source");
+	check(p.get_file_content("sfx/tone.wav") == original, "get_file_content() returns the original bytes");
+	check(p.get_file_content("notes/readme.txt") == "hello from memory", "add_from_memory() round trip");
+
+	string[]@ names = p.get_file_list();
+	check(names.length() == 3, "get_file_list() returns every entry");
+	bool found = false;
+	for (uint i = 0; i < names.length(); i++) if (names[i] == "notes/readme.txt") found = true;
+	check(found, "get_file_list() contains the memory entry");
+	check(p.get_file_name_at(0).length() > 0, "get_file_name_at(0) returns a name");
+
+	section("the archive on disk is encrypted");
+	string raw = read_all(PACK);
+	check(raw.length() > original.length(), "the .dat is at least as large as its contents");
+	check(raw.find(original.substr(64, 64)) < 0, "a chunk of the source audio is not findable in the .dat");
+
+	section("extract");
+	check(p.extract_file("sfx/tone.wav", "out/extracted.wav"), "extract_file()");
+	check(read_all("out/extracted.wav") == original, "the extracted file matches the original");
+
+	section("remove, wasted space and compaction");
+	check(p.remove_file("sfx/blip.wav"), "remove_file()");
+	check(!p.file_exists("sfx/blip.wav"), "the entry is gone");
+	check(p.get_file_count() == 2, "count dropped to 2");
+	check(p.get_wasted_bytes() > 0, "removing leaves wasted bytes behind (" + p.get_wasted_bytes() + ")");
+	check(p.compact(), "compact() reclaims them");
+	check(p.get_wasted_bytes() == 0, "no wasted bytes after compact()");
+	check(p.get_file_content("sfx/tone.wav") == original, "surviving entries still read correctly after compaction");
+
+	section("batch mode");
+	check(!p.is_batching(), "not batching by default");
+	p.begin_batch();
+	check(p.is_batching(), "begin_batch()");
+	for (int i = 0; i < 5; i++) p.add_from_memory("payload " + i, "batch/item" + i + ".txt");
+	check(p.end_batch(), "end_batch() flushes");
+	check(!p.is_batching(), "not batching after end_batch()");
+	check(p.get_file_count() == 7, "all five batched entries landed");
+	check(p.get_file_content("batch/item3.txt") == "payload 3", "a batched entry reads back correctly");
+
+	section("reopen");
+	p.close();
+	king_pack again;
+	check(again.open(PACK, KEY), "reopen an existing archive");
+	check(again.get_file_count() == 7, "the entries survived the close/reopen");
+	check(again.get_file_content("sfx/tone.wav") == original, "content survived too");
+
+	report("03_pack_file");
+}

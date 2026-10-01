@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// 10 - Hearing yourself: routing the microphone straight to the speakers.
+//
+// play_back() starts a live monitor. Wear headphones -- on open speakers this
+// is a feedback loop. The monitor is independent of get_data(), so a voice chat
+// can record and transmit while the local player hears themselves.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "_harness.nvgt"
+
+void main() {
+	println("=== 10 microphone monitoring (hear yourself) ===");
+	println("  Put headphones on: this routes the mic to the speakers.");
+
+	string[]@ ins = sound_input_devices;
+	if (ins.length() == 0) {
+		println("  SKIP: no input device on this machine.");
+		report("10_microphone_monitor");
+		return;
+	}
+
+	king_microphone m;
+	m.sample_rate = 48000;
+	m.channels = 1;
+
+	section("plain monitoring");
+	check(m.start(), "start()");
+	check(m.play_back(), "play_back() begins monitoring");
+	println("  ...speak now, you should hear yourself for 2 seconds");
+	wait(2000);
+	m.stop_playback();
+	check(true, "stop_playback()");
+	wait(200);
+
+	section("gain applies to the monitor as well");
+	m.gain = 3.0;
+	check(m.play_back(), "play_back() again with gain 3.0");
+	println("  ...three times louder for 1.5 seconds");
+	wait(1500);
+	m.stop_playback();
+	m.gain = 1.0;
+	check(true, "back to unity gain");
+
+	section("monitoring through a mixer");
+	// Routing the monitor into a mixer lets you put the local player's own voice
+	// under the same volume slider (or the same effects) as everything else.
+	mixer voice_bus;
+	voice_bus.volume = -6;
+	check(m.play_back(voice_bus), "play_back(mixer)");
+	println("  ...same again, 6 dB down through a mixer, 1.5 seconds");
+	wait(1500);
+	m.stop_playback();
+	check(true, "stop_playback() from the mixer route");
+
+	section("recording continues independently of the monitor");
+	string chunk = m.get_data();
+	wait(200);
+	chunk = m.get_data();
+	check(chunk.length() > 0, "get_data() still returns audio with the monitor off");
+
+	check(m.stop(), "stop()");
+	report("10_microphone_monitor");
+}

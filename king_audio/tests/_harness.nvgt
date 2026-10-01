@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// Shared test harness for the king_audio_engine test suite.
+//
+// Every test in this folder is a standalone console script: it prints one line
+// per assertion and a summary line at the end. Run a single test with
+//     nvgt.exe tests/01_playback_unpacked.nvgt
+// or run them all with run_all.nvgt.
+//
+// The suite deliberately avoids asserting on anything the engine does not
+// actually read back. Two examples, both verified against the engine source:
+//   * sound.get_pan() returns 0 unless a pan slide is running -- it is not a
+//     read-back of the last set_pan value.
+//   * sound.pitch cannot be written before the sound has a channel (that is,
+//     before play()), and reads back as 100 until then.
+
+int g_pass = 0, g_fail = 0;
+
+void check(bool condition, const string&in label) {
+	if (condition) { g_pass++; println("  PASS  " + label); }
+	else { g_fail++; println("  FAIL  " + label); }
+}
+
+// Float comparison with an explicit tolerance, so a test never fails on the
+// last bit of a float round trip.
+void check_near(float got, float want, float tolerance, const string&in label) {
+	float d = got - want;
+	if (d < 0) d = -d;
+	check(d <= tolerance, label + " (got " + got + ", want " + want + " +/- " + tolerance + ")");
+}
+
+void section(const string&in title) {
+	println("");
+	println("--- " + title + " ---");
+}
+
+void report(const string&in test_name) {
+	println("");
+	println("RESULT " + test_name + ": " + g_pass + " passed, " + g_fail + " failed");
+}
+
+// Waits until the sound stops or the timeout expires, whichever comes first.
+// Never blocks forever, so a broken engine fails the test instead of hanging
+// the suite.
+void wait_until_done(sound@ s, uint timeout_ms) {
+	timer t;
+	while (s.playing and t.elapsed < timeout_ms) wait(10);
+}

@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// 09 - Recording from a microphone.
+//
+// king_microphone wraps FMOD's recording API. Set sample_rate, channels and
+// buffer_length BEFORE start() -- they size the capture buffer and are read
+// once, when recording begins.
+//
+// get_data() is incremental: each call returns only the PCM16 bytes captured
+// since the previous call, which is what you feed to an encoder frame by frame.
+// If the caller stalls long enough for the record cursor to lap the read
+// cursor, the backlog is dropped rather than handed over spliced.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "_harness.nvgt"
+
+void main() {
+	println("=== 09 microphone recording ===");
+
+	section("input devices");
+	string[]@ ins = sound_input_devices;
+	println("  " + ins.length() + " input device(s):");
+	for (uint i = 0; i < ins.length(); i++) println("    " + i + ": " + ins[i]);
+	if (ins.length() == 0) {
+		println("");
+		println("  SKIP: no input device on this machine, nothing to record.");
+		report("09_microphone_record");
+		return;
+	}
+	check(sound_input_device_count == ins.length(), "sound_input_device_count matches the list");
+
+	section("configuration before start()");
+	king_microphone m;
+	m.sample_rate = 48000;
+	m.channels = 1;
+	m.buffer_length = 2.0;
+	m.gain = 1.0;
+	check(m.sample_rate == 48000, "sample_rate");
+	check(m.channels == 1, "channels");
+	check_near(m.buffer_length, 2.0, 0.01, "buffer_length in seconds");
+	check_near(m.gain, 1.0, 0.01, "gain (a linear multiplier applied to captured samples)");
+	check(m.device == -1, "device -1 means 'use the system default'");
+
+	section("capture");
+	check(!m.active, "not active before start()");
+	check(m.start(), "start()");
+	check(m.active, "active");
+	check(m.is_recording(), "is_recording()");
+
+	// Give the device a moment, then read incrementally the way a voice chat
+	// would: one read per frame.
+	wait(120);
+	uint total = 0;
+	for (int i = 0; i < 20; i++) {
+		string chunk = m.get_data();
+		total += chunk.length();
+		wait(20);
+	}
+	check(total > 0, "get_data() returned captured audio (" + total + " bytes over ~400 ms)");
+	// 48 kHz mono PCM16 is 96 bytes per millisecond; 400 ms is about 38 KB. Be
+	// generous: the first read after start() can be short.
+	check(total > 10000, "the amount captured is in the right order of magnitude");
+
+	string empty_now = m.get_data();
+	check(empty_now.length() < 4000, "an immediate second read returns little or nothing (it is incremental)");
+
+	section("save to a wav");
+	if (!directory_exists("out")) directory_create("out");
+	check(m.save("out/mic_capture.wav"), "save()");
+	check(file_exists("out/mic_capture.wav"), "the file exists");
+	check(file_get_size("out/mic_capture.wav") > 1000, "and it has content");
+
+	section("gain");
+	m.gain = 2.0;
+	check_near(m.gain, 2.0, 0.01, "gain can be changed while recording");
+	m.gain = 1.0;
+
+	section("stop");
+	check(m.stop(), "stop()");
+	check(!m.active, "not active after stop()");
+	check(!m.is_recording(), "not recording after stop()");
+
+	report("09_microphone_record");
+}

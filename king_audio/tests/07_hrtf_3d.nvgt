@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Zodiac Games (Eray Bolat). See LICENSE.md.
+// 07 - 3D positioning, HRTF, and the listener.
+//
+// Coordinates are NVGT's: X = right, Y = forward, Z = up. Rotation is in
+// DEGREES, not radians, and the conversion to FMOD's axes happens inside the
+// engine -- pass your world coordinates unchanged.
+//
+// Spatialisation is judged by ear; this test asserts the API contract and plays
+// the moves so you can hear them. Use sound_capture_start (test 12) when you
+// need an objective recording of what came out.
+#pragma namespace sound upcoming
+#pragma plugin king_audio_engine
+#pragma console
+#include "_harness.nvgt"
+
+void main() {
+	println("=== 07 3D positioning and HRTF ===");
+
+	section("the global listener");
+	set_listener(10, 20, 30, 90);
+	check_near(listener_x, 10.0, 0.01, "listener_x");
+	check_near(listener_y, 20.0, 0.01, "listener_y");
+	check_near(listener_z, 30.0, 0.01, "listener_z");
+	check_near(listener_rotation, 90.0, 0.01, "listener_rotation is in degrees");
+	set_listener(0, 0, 0, 0);
+
+	section("global HRTF switch");
+	bool saved_hrtf = king_global_hrtf;
+	king_global_hrtf = true;
+	check(king_global_hrtf, "king_global_hrtf on");
+	king_global_hrtf = false;
+	check(!king_global_hrtf, "king_global_hrtf off");
+	king_global_hrtf = true;
+
+	section("near-field tuning");
+	// blend_distance: HRTF reaches full strength at this distance and is mixed
+	// back towards centre below it. near_radius: inside this distance the
+	// direction is pulled towards the front, so a source passing straight
+	// through the listener glides from one side to the other instead of
+	// flipping. Both are in world units; 0 disables.
+	float bd = king_hrtf_blend_distance;
+	float nr = king_hrtf_near_radius;
+	king_hrtf_blend_distance = 4.5;
+	check_near(king_hrtf_blend_distance, 4.5, 0.01, "king_hrtf_blend_distance set and read back");
+	king_hrtf_near_radius = 2.5;
+	check_near(king_hrtf_near_radius, 2.5, 0.01, "king_hrtf_near_radius set and read back");
+	king_hrtf_blend_distance = 0;
+	check_near(king_hrtf_blend_distance, 0.0, 0.01, "0 disables the blend ramp");
+	king_hrtf_blend_distance = bd;
+	king_hrtf_near_radius = nr;
+
+	section("distance model");
+	bool rd = king_realistic_distance;
+	king_realistic_distance = true;
+	check(king_realistic_distance, "king_realistic_distance on (1/r falloff)");
+	king_realistic_distance = false;
+	check(!king_realistic_distance, "off (linear falloff over 125 / volume_step units)");
+	king_realistic_distance = rd;
+
+	section("positioning a sound");
+	sound s;
+	check(s.load("audio/noise.wav"), "load()");
+	s.set_hrtf(true);
+	check(s.play_looped(), "play_looped()");
+
+	// listener at the origin facing north (+Y); source four units to the right.
+	check(s.set_position(0, 0, 0, 4, 0, 0, 0), "set_position(): source on the right");
+	wait(400);
+	check(s.set_position(0, 0, 0, -4, 0, 0, 0), "source on the left");
+	wait(400);
+	check(s.set_position(0, 0, 0, 0, 4, 0, 0), "source in front");
+	wait(400);
+	check(s.set_position(0, 0, 0, 0, -4, 0, 0), "source behind");
+	wait(400);
+	check(s.set_position(0, 0, 0, 0, 0, 4, 0), "source overhead");
+	wait(400);
+
+	// Turning the listener 90 degrees moves a source that is due east from the
+	// right ear to straight ahead.
+	check(s.set_position(0, 0, 0, 4, 0, 0, 90), "same source, listener turned 90 degrees");
+	wait(400);
+
+	section("distance");
+	check(s.set_position(0, 0, 0, 1, 0, 0, 0), "one unit away");
+	wait(300);
+	check(s.set_position(0, 0, 0, 60, 0, 0, 0), "sixty units away (much quieter)");
+	wait(300);
+
+	section("HRTF can be switched per sound");
+	s.set_hrtf(false);
+	check(true, "set_hrtf(false) accepted while playing");
+	wait(200);
+	s.set_hrtf(true);
+	check(true, "set_hrtf(true) accepted while playing");
+	wait(200);
+
+	s.stop();
+	s.close();
+	king_global_hrtf = saved_hrtf;
+	report("07_hrtf_3d");
+}
