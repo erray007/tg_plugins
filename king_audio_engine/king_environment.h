@@ -354,6 +354,14 @@ struct king_env_sound {
 	float current_vol_factor; // smoothed volume factor
 	float target_vol_factor;
 	bool lowpass_active;
+	/*
+	Bu sesin okluzyon suzgeci ESKI rezonansli FMOD_DSP_TYPE_LOWPASS mi, yoksa
+	kararli MULTIBAND_EQ mi? Parametre INDEKSLERI farkli (eski: 0=cutoff,
+	1=resonance; yeni: 0=A_FILTER, 1=A_FREQUENCY, 2=A_Q), o yuzden tip SESIN
+	OMRU BOYUNCA sabit kalmali. Anahtar kosarken degisirse yalniz yeni sesler
+	yeni tipi alir; var olan sesin indeksleri bozulmaz.
+	*/
+	bool lowpass_resonant;
 
 	// Three-band shaping. This DSP is only ever created if a wall on this
 	// sound's path actually carries per-band transmission; a game that
@@ -365,6 +373,7 @@ struct king_env_sound {
 	king_env_sound() : lowpass_dsp(nullptr), attached_channel(nullptr),
 	                   current_cutoff(22000.0f), target_cutoff(22000.0f),
 	                   current_vol_factor(1.0f), target_vol_factor(1.0f), lowpass_active(false),
+	                   lowpass_resonant(false),
 	                   eq_dsp(nullptr), cur_gl(0.0f), cur_gm(0.0f), cur_gh(0.0f) {}
 };
 
@@ -420,13 +429,55 @@ static void env_apply_occlusion(void* key, FMOD_CHANNEL* channel,
 	// DSPs mid-play clicks, and an instant cutoff jump (22 kHz <-> a few
 	// hundred Hz) at a wall boundary is itself an audible burst while moving.
 	if (!es->lowpass_dsp) {
-		if (FMOD_System_CreateDSPByType(g_system, FMOD_DSP_TYPE_LOWPASS, &es->lowpass_dsp) != FMOD_OK) {
+		/*
+		!!! REZONANSLI FMOD_DSP_TYPE_LOWPASS KENDI KENDINE SALINIYOR !!! (2026-10-05)
+
+		Eskiden burada FMOD_DSP_TYPE_LOWPASS yaratiliyordu (resonance=1.0) ve
+		kesim frekansi her konum guncellemesinde oynatiliyordu (asagidaki
+		glide). Bu tip FMOD tarafindan KULLANIMDAN KALDIRILMIS, cunku rezonansli
+		iki kutuplu bir IIR: durumu dolu bir IIR'in katsayilarini hizla
+		oynatmak gecici KARARSIZLIK uretir ve suzgec rezonansinda tam genlikte
+		calmaya baslar.
+
+		OLCULDU (kullanicinin isaretledigi ornek, client/parca_B_40_48.wav --
+		kullanici "citirtinin aynisi bu" dedi, digerleri carpma ve adim sesi):
+		    SOL kanal: -32000 -388 32000 32000 4004 -31056 -32000 2280 32000 ...
+		    SAG kanal:   3120  4112  1112 -3468 -5624 -3848    200  3004 ...
+		Sol kanal ~6 ornek periyotlu (≈8 kHz) kare dalgaya yakin, TAM OLCEKTE;
+		sag kanal normal. Olcumler:
+		    L/R korelasyon   icerik 0.82-0.87   ARTEFAKT 0.10
+		    zarf dusme       icerik 42-57 ms    ARTEFAKT 6 ms
+		    spektral duzluk  icerik 0.03-0.05   ARTEFAKT 0.095
+		Tek kanalda olmasi da bunu dogruluyor: kanal basina ayri DURUM tutan
+		tek sey suzgectir, biri patlarken obüru saglam kalir.
+
+		Ayrica okluzyon YOKKEN kesim 22000 Hz'e kuruluyordu ve 48 kHz'de
+		Nyquist 24000 -- rezonansli bir suzgec icin tam kararsizlik bolgesi.
+
+		YERINE: MULTIBAND_EQ'nun LOWPASS_12DB bandi. FMOD'un belgelenmis yerine
+		geceni, ayni iki kutuplu egim, ama Q=0.707 (Butterworth) ile rezonans
+		tepesi YOK -- ne salinabilir ne de kesimde islik calar.
+		Parametreler: 0=A_FILTER, 1=A_FREQUENCY, 2=A_Q.
+
+		Eski tip g_occlusion_resonant ile geri aciliyor: kulakla kiyaslamak
+		bu projede isleyen yontem oldu ve karari olcum degil kullanici veriyor.
+		*/
+		es->lowpass_resonant = g_occlusion_resonant;
+		FMOD_DSP_TYPE tip = es->lowpass_resonant ? FMOD_DSP_TYPE_LOWPASS : FMOD_DSP_TYPE_MULTIBAND_EQ;
+		if (FMOD_System_CreateDSPByType(g_system, tip, &es->lowpass_dsp) != FMOD_OK) {
 			es->lowpass_dsp = nullptr;
 			return;
 		}
-		FMOD_DSP_SetParameterFloat(es->lowpass_dsp, 1, 1.0f); // resonance, set once
 		es->current_cutoff = occ.wall_count > 0 ? occ.lowpass_cutoff : 22000.0f;
-		FMOD_DSP_SetParameterFloat(es->lowpass_dsp, 0, es->current_cutoff);
+		if (es->lowpass_resonant) {
+			FMOD_DSP_SetParameterFloat(es->lowpass_dsp, 1, 1.0f); // resonance, set once
+			FMOD_DSP_SetParameterFloat(es->lowpass_dsp, 0, es->current_cutoff);
+		} else {
+			FMOD_DSP_SetParameterInt(es->lowpass_dsp, FMOD_DSP_MULTIBAND_EQ_A_FILTER,
+				FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_12DB);
+			FMOD_DSP_SetParameterFloat(es->lowpass_dsp, FMOD_DSP_MULTIBAND_EQ_A_Q, 0.707f);
+			FMOD_DSP_SetParameterFloat(es->lowpass_dsp, FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, es->current_cutoff);
+		}
 		FMOD_Channel_AddDSP(channel, 1, es->lowpass_dsp);
 		es->attached_channel = channel;
 	} else if (es->attached_channel != channel) {
@@ -445,7 +496,12 @@ static void env_apply_occlusion(void* key, FMOD_CHANNEL* channel,
 	float diff = es->target_cutoff - es->current_cutoff;
 	if (fabsf(diff) > 1.0f) {
 		es->current_cutoff += diff * 0.25f;
-		FMOD_DSP_SetParameterFloat(es->lowpass_dsp, 0, es->current_cutoff);
+		/* Parametre indeksi tipe gore: eski LOWPASS'ta 0=cutoff, MULTIBAND_EQ'da
+		1=A_FREQUENCY. Sabit 0 yazmak yeni tipte A_FILTER'i ezerdi ve suzgeci
+		sessizce devre disi birakirdi. */
+		FMOD_DSP_SetParameterFloat(es->lowpass_dsp,
+			es->lowpass_resonant ? 0 : FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY,
+			es->current_cutoff);
 	}
 
 	// Three-band shaping. The EQ is created lazily, the first time a wall on

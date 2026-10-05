@@ -954,6 +954,12 @@ static unsigned int g_mix_block = 1024;
 Varsayilan kapali: acmak mesafe cozunurlugunu kabalastiriyor. */
 static bool g_distance_quantize = false;
 
+/* Okluzyon suzgeci ESKI rezonansli FMOD_DSP_TYPE_LOWPASS mi kullansin?
+Varsayilan HAYIR -- o tip kendi kendine saliniyor ve olculdu
+(king_environment.h env_apply_occlusion icindeki nota bak). Anahtar yalnizca
+kulakla kiyaslamak icin duruyor. */
+static bool g_occlusion_resonant = false;
+
 /*
 HRTF BLOK TESHIS SAYACLARI (2026-10-05). Okunur, hicbir seyi degistirmez.
 

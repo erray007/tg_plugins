@@ -179,6 +179,8 @@ static bool get_realistic_distance() { return g_realistic_distance; }
 static void set_realistic_distance(bool enable) { g_realistic_distance = enable; }
 /* Yayilimi Steam Audio'ya devretme anahtari. Varsayilan KAPALI: elle yazilan
 yol aynen duruyor ve iki yol kulakla/olcumle karsilastirilabiliyor. */
+static bool get_occlusion_resonant() { return g_occlusion_resonant; }
+static void set_occlusion_resonant(bool v) { g_occlusion_resonant = v; }
 static bool get_distance_quantize() { return g_distance_quantize; }
 static void set_distance_quantize(bool v) { g_distance_quantize = v; }
 static bool get_phonon_propagation() { return g_phonon_propagation; }
@@ -404,6 +406,8 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("void set_king_global_hrtf(bool) property", asFUNCTION(set_global_hrtf), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_realistic_distance() property", asFUNCTION(get_realistic_distance), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_realistic_distance(bool) property", asFUNCTION(set_realistic_distance), asCALL_CDECL);
+	engine->RegisterGlobalFunction("bool get_king_occlusion_resonant() property", asFUNCTION(get_occlusion_resonant), asCALL_CDECL);
+	engine->RegisterGlobalFunction("void set_king_occlusion_resonant(bool) property", asFUNCTION(set_occlusion_resonant), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_distance_quantize() property", asFUNCTION(get_distance_quantize), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_distance_quantize(bool) property", asFUNCTION(set_distance_quantize), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_phonon_propagation() property", asFUNCTION(get_phonon_propagation), asCALL_CDECL);
