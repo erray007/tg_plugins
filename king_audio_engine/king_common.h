@@ -961,6 +961,19 @@ kulakla kiyaslamak icin duruyor. */
 static bool g_occlusion_resonant = false;
 
 /*
+TEK BIR SESIN HRTF CIKIS TEPESI (kosan maksimum, script'ten sifirlanabilir).
+
+NEDEN: master zincirinin girisinde (DSP_TAIL) olculen tepe 54.7'ye cikti ama
+sahnede ~70 eszamanli kaynak var ve 12 birimdeki bir kaynak mesafe modeline
+gore ~0.33'te olmali -- 70 tanesi TAM FAZDA bile ~12 verir, yani 54.7 dort bes
+kat fazla. Iki olasilik var ve ayirmak sart:
+  * TOPLAM: hicbir kaynak tek basina 0.5'i gecmez, sorun kaynak SAYISI
+  * TEK KAYNAK PATLAMASI: bir sesin kendi cikisi 10'lari gorur
+Bu sayac ikisini ayiriyor. Olculmeden hangisine gore cozum uretmek kumardir.
+*/
+static std::atomic<float> g_hrtf_out_peak(0.0f);
+
+/*
 HRTF BLOK TESHIS SAYACLARI (2026-10-05). Okunur, hicbir seyi degistirmez.
 
 NEDEN: esikli bypass duzeltildikten sonra kalan sureksizliklerin hepsi blok

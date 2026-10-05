@@ -645,6 +645,27 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 	}
 	inst->bypass_w = bypass_tgt;
 
+	/* TEK KAYNAK TEPESI (king_common.h'deki nota bak): bu DSP'nin kendi
+	ciktisinin en buyuk genligi. Master girisinde 54.7 gorulurken burada
+	0.5'i gecen bir sey yoksa sorun kaynak SAYISIDIR, varsa tek bir ses
+	patliyor demektir. Yalniz kosan maksimum, dallanma yok.
+
+	KONUM: kuru karisimdan SONRA. Ilk surumde binaural dongusunun hemen
+	ardindaydi ve capraz gecisle eklenen kuru sinyali hic gormuyordu, yani
+	DSP'nin GERCEK ciktisini olcmuyordu. */
+	{
+		float en = 0.0f;
+		const unsigned int n = length * (unsigned int)outchannels;
+		for (unsigned int i = 0; i < n; i++) {
+			const float a2 = outbuffer[i] < 0.0f ? -outbuffer[i] : outbuffer[i];
+			if (a2 > en) en = a2;
+		}
+		if (en > g_hrtf_out_peak.load(std::memory_order_relaxed))
+			g_hrtf_out_peak.store(en, std::memory_order_relaxed);
+	}
+
+
+
 	// There is deliberately NO tone or level correction after the HRTF.
 	//
 	// Two corrections used to live here and both have been removed on the
