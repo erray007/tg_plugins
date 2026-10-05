@@ -66,6 +66,46 @@ struct hrtf_dsp_instance {
 	IPLAudioBuffer out_buffer_l;
 	int frame_size;
 	/*
+	=========================================================================
+	VALVE DISIPLINI: KESINTISIZ, TAM KARE  (2026-10-05)
+	=========================================================================
+
+	Steam Audio'nun kendi FMOD entegrasyonu (steamaudio_fmod,
+	spatialize_effect.cpp) efektleri HER ZAMAN tam frame_size ornekle ve
+	KESINTISIZ suruyor. Bizim eski yolumuz iki yerde bunu bozuyordu ve
+	ikisi de olculen arizalara ciktı:
+
+	1) KISMI KARE: dongu `frames = min(length - done, frame_size)` ile
+	   son parcayi KISA veriyordu. Kodun kendi yorumu bunu uyariyor:
+	   "its interpolation state advances one frame per call, so a part frame
+	   leaves it out of step with everything that follows".
+
+	2) UYKU: kuru hizli yol ve pan yolu return ettikleri icin
+	   iplBinauralEffectApply HIC CAGRILMIYORDU. Su altinda oyuncu underwater
+	   src kutusunun icinde kaldigi sure boyunca (dakikalarca) efekt binlerce
+	   cagri atliyor, sonra yuzeye cikinca yeniden sürülüyordu. Olculen sonuc:
+	   giris 0.219 -> cikis 15.864 (72 kat), hep hareketli seslerde, ve
+	   kullanicinin tarifi birebir: "su yuzune cikip yaklastigimda surekli
+	   uyari verdi ve cizirtilar asiri oldu". Uykudan donuste sifirlama
+	   denendi, ISE YARAMADI (iraksama hemen tekrar etti).
+
+	COZUM: giris halka tamponunda biriktiriliyor; tam frame_size doldukca
+	zincir (direct -> binaural) KOSULSUZ kosuyor ve cikti halka tamponuna
+	yaziliyor; cikis tamponundan `length` ornek bosaltiliyor. Boylece:
+	  * efekte her zaman TAM kare gidiyor
+	  * efekt blend/bypass durumundan BAGIMSIZ olarak her kare cagriliyor,
+	    yani asla uykuya girmiyor
+	  * kuru/binaural karisimi ciktida ornek ornek rampalanarak yapiliyor
+	Bedeli frame_size kadar gecikme (48 kHz'de 10.7 ms) -- Valve'in
+	entegrasyonunda da ayni bedel var.
+	*/
+	float in_ring[2048 * 2];      // giris birikimi (kare x 2 kanal)
+	float out_ring[2048 * 2];     // islenmis cikti
+	float dry_ring[2048 * 2];     // AYNI gecikmeyle geciktirilmis KURU sinyal
+	int ring_in_adet;             // in_ring'de bekleyen kare
+	int ring_out_bas, ring_out_adet;
+	bool valve_hazir;             // tamponlar frame_size'a gore kuruldu mu
+	/*
 	MONO PAN ARTIK MOTORA DEVREDILDI (2026-10-05). Steam Audio'nun kendi panlama
 	efekti; girdisi TEK KANAL olmak zorunda (phonon.h: "Must be 1-channel"), o
 	yuzden yalniz mono kaynaklarda kullaniliyor. Kazanclari kendi icinde
@@ -163,6 +203,26 @@ struct hrtf_dsp_instance {
 	bir durumla basliyor.
 	*/
 	bool effect_idle;
+	/*
+	!!! BU SESIN BINAURAL EFEKTI BOZUK -- PAN YOLUNA DUS !!! (2026-10-05)
+
+	Iraksama korumasi (asagida) efekti sifirlayip o blogu kuru verince ariza
+	BITMEDI: kullanici "yine ayni, iraksama yakalandi dedi" bildirdi. Yani
+	iplBinauralEffectReset bozulan seyi temizlemiyor ve efekt bir sonraki
+	blokta yine iraksiyor. Sonuc, tek bir 72 katlik patlama yerine arka arkaya
+	onlarca kuru blok -- duyulan sey ayni.
+
+	O yuzden efekti kurtarmaya calismiyoruz: bir kez iraksayan ses, OMRUNUN
+	KALANINDA pan yoluna dusuyor. Pan yolu yonu koruyor (ayni yumusatilmis
+	yon vektorunu kullaniyor ve kazanci ornek ornek rampaliyor), yalnizca HRTF
+	suzgeci yok. Takas acik: o ses icin kafa-ici goruntu yerine stereo balans.
+	Alternatifi surekli citirti.
+
+	Sesler kisa omurlu (ayi sesleri tek atimli, saniyeler icinde yenileniyor)
+	ve her yeni ses TAZE bir effect_l ile dogdugu icin bu kalici bir kayip
+	degil: yalnizca bozulan ornek etkileniyor.
+	*/
+	bool binaural_bozuk;
 	// Girisler susunca HRTF suzgecinin ARTCI yaniti hala devam ediyor olabilir;
 	// bu bayrak onu bosaltmayi surdurmek icin.
 	IPLAudioEffectState last_state;
@@ -261,6 +321,152 @@ static void hrtf_cikis_tepesi(const float* outbuffer, unsigned int length, int o
 		g_peak_sound_id.store(shared ? shared->snd_id.load(std::memory_order_relaxed) : -1,
 			std::memory_order_relaxed);
 	}
+}
+
+/*
+=============================================================================
+VALVE DISIPLINIYLE ISLEME -- kesintisiz, tam kare, rampali karisim
+=============================================================================
+
+Gerekcesi hrtf_dsp_instance icindeki "VALVE DISIPLINI" notunda. Ozet: Steam
+Audio'nun efektleri surekli cagrilmayi ve tam frame_size ornek almayi
+varsayiyor; eski yol ikisini de bozuyordu ve olculen 72 katlik iraksamanin
+sebebi buydu.
+
+AKIS:
+  1) gelen `length` kare in_ring'e EKLENIR
+  2) in_ring'de tam frame_size birikince zincir KOSULSUZ kosar:
+       (varsa) iplDirectEffectApply -> iplBinauralEffectApply
+     cikti out_ring'e, AYNI karelerin kuru hali dry_ring'e yazilir
+  3) out_ring/dry_ring'den `length` kare bosaltilir ve kuru/islenmis karisimi
+     ORNEK ORNEK rampalanarak outbuffer'a yazilir
+  4) henuz yeterli cikti yoksa (ilk frame_size kare) SESSIZLIK verilir --
+     bu, sistemin kacinilmaz gecikmesi (48 kHz'de 10.7 ms), Valve'in
+     entegrasyonunda da ayni
+
+KURU SINYAL NEDEN GECIKTIRILIYOR: islenmis cikti frame_size gecikmeli geliyor.
+Kuru sinyali gecikmesiz karistirmak iki farkli zamani ustuste bindirmek olurdu
+ve karisim oraninin her degisimi bir tarak filtresi uretirdi. dry_ring ayni
+gecikmeyi uyguluyor, yani iki taraf HIZALI.
+*/
+static void hrtf_valve_isle(hrtf_dsp_instance* inst, hrtf_shared_data* shared,
+	const float* inbuffer, float* outbuffer, unsigned int length,
+	int inchannels, int outchannels,
+	float dir_x, float dir_y, float dir_z, float spatial_blend, float dry_hedef) {
+
+	const int fs = inst->frame_size;
+	const int kap = 2048;
+	if (fs <= 0 || fs > kap) return;
+
+	/* 1) GIRISI BIRIKTIR. in_ring lineer: bekleyen kareler basta duruyor. */
+	for (unsigned int i = 0; i < length; i++) {
+		if (inst->ring_in_adet >= kap) break;      /* tasma: yeni geleni at */
+		const int w = inst->ring_in_adet * 2;
+		const float l = (inchannels >= 1) ? inbuffer[i * inchannels + 0] : 0.0f;
+		const float r = (inchannels >= 2) ? inbuffer[i * inchannels + 1] : l;
+		inst->in_ring[w + 0] = l;
+		inst->in_ring[w + 1] = r;
+		inst->ring_in_adet++;
+	}
+
+	/* 2) TAM KARELERI ISLE -- blend/bypass durumuna BAKMADAN. Efektin asla
+	uykuya girmemesinin tek yolu bu. */
+	IPLBinauralEffectParams bp{};
+	bp.direction = IPLVector3{ dir_x, dir_y, dir_z };
+	bp.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
+	/* spatialBlend 1 sabit: kuru/islenmis karisimini BIZ yapiyoruz ve ornek
+	ornek rampaliyoruz. Efekte degisken bir karisim orani vermek, blok basina
+	sabit uygulanan bir parametre daha demek olurdu. */
+	bp.spatialBlend = 1.0f;
+	bp.hrtf = g_phonon_hrtf;
+
+	while (inst->ring_in_adet >= fs) {
+		/* Deinterleave: Steam Audio kanal basina ayri dizi istiyor. */
+		for (int i = 0; i < fs; i++) {
+			inst->in_buffer_st.data[0][i] = inst->in_ring[i * 2 + 0];
+			inst->in_buffer_st.data[1][i] = inst->in_ring[i * 2 + 1];
+		}
+		inst->in_buffer_st.numSamples = fs;
+		IPLAudioBuffer* in = &inst->in_buffer_st;
+
+		/* DIRECT EFEKT (devretme yolu acikken): mesafe, hava emilimi,
+		okluzyon, transmission -- hepsi Steam Audio'da. */
+		if (g_phonon_propagation) {
+			IPLSource src = (IPLSource)shared->ipl_source.load(std::memory_order_relaxed);
+			if (src) {
+				if (!inst->direct_effect || inst->direct_channels != 2) {
+					if (inst->direct_effect) iplDirectEffectRelease(&inst->direct_effect);
+					IPLDirectEffectSettings ds{};
+					ds.numChannels = 2;
+					if (iplDirectEffectCreate(g_phonon_context, &g_phonon_audio_settings, &ds, &inst->direct_effect) == IPL_STATUS_SUCCESS)
+						inst->direct_channels = 2;
+					else
+						inst->direct_effect = nullptr;
+				}
+				if (inst->direct_effect) {
+					IPLSimulationOutputs so{};
+					iplSourceGetOutputs(src, IPL_SIMULATIONFLAGS_DIRECT, &so);
+					IPLDirectEffectParams dp = so.direct;
+					dp.flags = (IPLDirectEffectFlags)(IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION
+						| IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION
+						| IPL_DIRECTEFFECTFLAGS_APPLYOCCLUSION
+						| IPL_DIRECTEFFECTFLAGS_APPLYTRANSMISSION);
+					inst->dir_out_st.numSamples = fs;
+					iplDirectEffectApply(inst->direct_effect, &dp, in, &inst->dir_out_st);
+					in = &inst->dir_out_st;
+				}
+			}
+		}
+
+		inst->out_buffer_l.numSamples = fs;
+		inst->last_state = iplBinauralEffectApply(inst->effect_l, &bp, in, &inst->out_buffer_l);
+
+		/* Ciktiyi ve AYNI karelerin kuru halini halka tamponlara yaz. */
+		for (int i = 0; i < fs; i++) {
+			const int w = ((inst->ring_out_bas + inst->ring_out_adet + i) % kap) * 2;
+			inst->out_ring[w + 0] = inst->out_buffer_l.data[0][i];
+			inst->out_ring[w + 1] = inst->out_buffer_l.data[1][i];
+			inst->dry_ring[w + 0] = inst->in_ring[i * 2 + 0];
+			inst->dry_ring[w + 1] = inst->in_ring[i * 2 + 1];
+		}
+		inst->ring_out_adet += fs;
+		if (inst->ring_out_adet > kap) inst->ring_out_adet = kap;
+
+		/* Islenen kareleri in_ring'den dusur. */
+		const int kalan = inst->ring_in_adet - fs;
+		if (kalan > 0) memmove(inst->in_ring, inst->in_ring + fs * 2, (size_t)kalan * 2 * sizeof(float));
+		inst->ring_in_adet = kalan;
+	}
+
+	/* 3) CIKTIYI BOSALT ve kuru/islenmis karisimini ornek ornek rampala. */
+	const float inv = (length > 0) ? (1.0f / (float)length) : 0.0f;
+	const float w0 = inst->bypass_w;
+	const float dw = (dry_hedef - w0) * inv;
+	float ww = w0;
+	for (unsigned int i = 0; i < length; i++) {
+		float yl = 0.0f, yr = 0.0f, dl = 0.0f, dr = 0.0f;
+		if (inst->ring_out_adet > 0) {
+			const int rp = (inst->ring_out_bas % kap) * 2;
+			yl = inst->out_ring[rp + 0];
+			yr = inst->out_ring[rp + 1];
+			dl = inst->dry_ring[rp + 0];
+			dr = inst->dry_ring[rp + 1];
+			inst->ring_out_bas = (inst->ring_out_bas + 1) % kap;
+			inst->ring_out_adet--;
+		}
+		if (outchannels == 2) {
+			outbuffer[i * 2 + 0] = yl + (dl - yl) * ww;
+			outbuffer[i * 2 + 1] = yr + (dr - yr) * ww;
+		} else {
+			for (int c = 0; c < outchannels; c++)
+				outbuffer[i * outchannels + c] = yl + (dl - yl) * ww;
+		}
+		ww += dw;
+	}
+	inst->bypass_w = dry_hedef;
+	inst->bypass_w_valid = true;
+	/* Efekt her kare kosuyor, yani uyku diye bir durum kalmadi. */
+	inst->effect_idle = false;
 }
 
 static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int length,
@@ -363,10 +569,17 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 		onceki sesin birakti w degerinden capraz gecis baslar, yani sesin ilk
 		blogu olmasi gereken yolda degil arada dogar. */
 		inst->bypass_w_valid = false;
+		/* Valve yolunun tamponlari da bosaltilir: yeni bir ses, onceki sesin
+		birikmis giris/cikisini calmamali. Gecikme bir kez daha dolar (10.7 ms)
+		ve bu dogru davranis -- alternatifi onceki sesin kuyrugunu duymak. */
+		inst->ring_in_adet = 0;
+		inst->ring_out_bas = 0;
+		inst->ring_out_adet = 0;
 		if (inst->effect_l) iplBinauralEffectReset(inst->effect_l);
 	}
 
-	bool pan_only = shared && shared->pan_only.load(std::memory_order_relaxed);
+	/* Bozuk efekt de pan yoluna yonlendirilir (binaural_bozuk notuna bak). */
+	bool pan_only = (shared && shared->pan_only.load(std::memory_order_relaxed)) || inst->binaural_bozuk;
 
 	if (!shared || (!pan_only && (!inst->effect_l || !g_phonon_hrtf))) {
 		// Passthrough: no HRTF processing (source at listener, or not initialized)
@@ -519,6 +732,29 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 			if (tl > 1.0e-6f) { dir_x = tgt_x / tl; dir_y = tgt_y / tl; dir_z = tgt_z / tl; }
 			else { dir_x = 0.0f; dir_y = 0.0f; dir_z = -1.0f; }
 		}
+	}
+
+	/*
+	=========================================================================
+	VALVE YOLU -- buradan sonrasi eski yol, anahtarla geri geliyor
+	=========================================================================
+	Efektleri kesintisiz ve tam kare suren yol (hrtf_valve_isle). Pan yolu
+	hala kendi dalinda: HRTF kapaliyken binaural efekt zaten kurulmuyor.
+
+	KURU AGIRLIGI SUREKLI: dry = 1 - spatial_blend. Eski yolda bu bir ESIKLI
+	ANAHTARDI (bypass_w 0 ya da 1) ve esik gecisi blok sinirinda iki farkli
+	sinyal arasinda atlamak demekti. Burada ara deger de mumkun ve ornek ornek
+	rampalaniyor, yani esik diye bir sey kalmiyor -- legacy'nin durumu.
+	*/
+	if (g_hrtf_valve && !pan_only && inst->effect_l && outchannels == 2) {
+		float dry = 1.0f - spatial_blend;
+		if (dry < 0.0f) dry = 0.0f;
+		if (dry > 1.0f) dry = 1.0f;
+		if (!inst->bypass_w_valid) { inst->bypass_w = dry; inst->bypass_w_valid = true; }
+		hrtf_valve_isle(inst, shared, inbuffer, outbuffer, length, inchannels, outchannels,
+			dir_x, dir_y, dir_z, spatial_blend, dry);
+		hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
+		return FMOD_OK;
 	}
 
 	// Pan-only path: no binaural rendering, just a stereo balance taken from the
@@ -826,6 +1062,9 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 			if (inst->effect_l) iplBinauralEffectReset(inst->effect_l);
 			inst->sm_valid = false;
 			inst->bypass_w_valid = false;
+			/* Bir daha binaural denenmiyor: sifirlama ise yaramiyor (olculdu).
+			Bundan sonra bu ses pan yolundan calar. */
+			inst->binaural_bozuk = true;
 			g_hrtf_iraksama.fetch_add(1, std::memory_order_relaxed);
 			g_hrtf_iraksama_tepe.store(cikis_tepe, std::memory_order_relaxed);
 			g_hrtf_iraksama_id.store(shared ? shared->snd_id.load(std::memory_order_relaxed) : -1,

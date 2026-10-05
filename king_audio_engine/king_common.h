@@ -1014,6 +1014,14 @@ cikis bunu tetikler; sayinin yuksek olmasi beklenir ve zararsizdir -- onemli
 olan iraksama sayacinin SIFIR kalmasi. */
 static std::atomic<unsigned long long> g_hrtf_uyanma(0);
 
+/*
+VALVE DISIPLINI ANAHTARI (king_hrtf.h hrtf_valve_isle). Varsayilan ACIK:
+dort saatlik olcumun sonunda kalan ariza tam olarak bu disiplinin eksikliginden
+cikti (efektin uykuya girmesi ve kismi kare). Eski yol anahtarla geri geliyor
+ki kulakla kiyaslanabilsin.
+*/
+static bool g_hrtf_valve = true;
+
 static int king_ad_kaydet(const std::string& ad) {
 	int i = g_sound_name_next.fetch_add(1, std::memory_order_relaxed) % KING_AD_SAYISI;
 	size_t n = ad.size();
