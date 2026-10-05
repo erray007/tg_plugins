@@ -972,6 +972,11 @@ kat fazla. Iki olasilik var ve ayirmak sart:
 Bu sayac ikisini ayiriyor. Olculmeden hangisine gore cozum uretmek kumardir.
 */
 static std::atomic<float> g_hrtf_out_peak(0.0f);
+/* HRTF DSP'nin GIRIS tepesi. out_peak ile birlikte son ayrimi yapiyor:
+giris de 28-31 ise devasa deger DSP'ye zaten boyle GELIYOR (yani kanal
+zincirinde ondan ONCE kosan bir sey patliyor -- okluzyon alcak gecireni gibi);
+giris normal ama cikis 28-31 ise patlayan sey HRTF yolunun KENDISI. */
+static std::atomic<float> g_hrtf_in_peak(0.0f);
 
 /*
 HRTF BLOK TESHIS SAYACLARI (2026-10-05). Okunur, hicbir seyi degistirmez.

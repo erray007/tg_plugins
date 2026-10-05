@@ -245,6 +245,19 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 	}
 
 	float* inbuffer = inbufferarray->buffers[0];
+	/* GIRIS TEPESI (king_common.h'deki nota bak): devasa deger buraya zaten
+	boyle mi geliyor, yoksa burada mi doguyor? Son ayrim bu. */
+	{
+		float en = 0.0f;
+		const int ic = inbufferarray->buffernumchannels[0];
+		const unsigned int n = length * (unsigned int)(ic > 0 ? ic : 1);
+		for (unsigned int i = 0; i < n; i++) {
+			const float a2 = inbuffer[i] < 0.0f ? -inbuffer[i] : inbuffer[i];
+			if (a2 > en) en = a2;
+		}
+		if (en > g_hrtf_in_peak.load(std::memory_order_relaxed))
+			g_hrtf_in_peak.store(en, std::memory_order_relaxed);
+	}
 	float* outbuffer = outbufferarray->buffers[0];
 	int inchannels = inbufferarray->buffernumchannels[0];
 

@@ -170,6 +170,24 @@ struct env_occlusion_result {
 static float g_env_strength_base = 0.0f;   // <= 0 disables the model entirely
 static float g_env_strength_floor = 1200.0f;
 
+/*
+GUVENLI KESIM FREKANSI. Biquad katsayilari normalize frekans Nyquist'e
+yaklasinca bozulur, o yuzden kesim ornekleme hizinin %40'ina kirpiliyor
+(48 kHz'de 19200 Hz). Ustunde zaten duyulur bir sey yok -- bu oyunun butun
+sesleri 44.1 kHz dosyalar, yani icerik 22 kHz'de bitiyor ve 19.2 kHz'in
+ustunu kesmek hicbir sey eksiltmiyor. Alt sinir 20 Hz: FMOD'un kendi
+parametre araligi.
+*/
+static float env_guvenli_kesim(float hz) {
+	int rate = 48000;
+	if (g_system) FMOD_System_GetSoftwareFormat(g_system, &rate, nullptr, nullptr);
+	if (rate <= 0) rate = 48000;
+	const float ust = (float)rate * 0.40f;
+	if (hz > ust) hz = ust;
+	if (hz < 20.0f) hz = 20.0f;
+	return hz;
+}
+
 static env_occlusion_result env_query_occlusion(float lx, float ly, float lz, float sx, float sy, float sz) {
 	env_occlusion_result result;
 	result.lowpass_cutoff = 22000.0f;
@@ -362,6 +380,10 @@ struct king_env_sound {
 	yeni tipi alir; var olan sesin indeksleri bozulmaz.
 	*/
 	bool lowpass_resonant;
+	/* MULTIBAND_EQ A_FILTER in o anki degeri. Her karede SetParameterInt
+	cagirmamak icin: parametre degismediyse dokunmamak gerekiyor, yoksa DSP
+	katsayilarini her blokta yeniden hesaplar. -1 = henuz yazilmadi. */
+	int lowpass_filter_mode;
 
 	// Three-band shaping. This DSP is only ever created if a wall on this
 	// sound's path actually carries per-band transmission; a game that
@@ -374,6 +396,7 @@ struct king_env_sound {
 	                   current_cutoff(22000.0f), target_cutoff(22000.0f),
 	                   current_vol_factor(1.0f), target_vol_factor(1.0f), lowpass_active(false),
 	                   lowpass_resonant(false),
+	                   lowpass_filter_mode(-1),
 	                   eq_dsp(nullptr), cur_gl(0.0f), cur_gm(0.0f), cur_gh(0.0f) {}
 };
 
@@ -476,7 +499,7 @@ static void env_apply_occlusion(void* key, FMOD_CHANNEL* channel,
 			FMOD_DSP_SetParameterInt(es->lowpass_dsp, FMOD_DSP_MULTIBAND_EQ_A_FILTER,
 				FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_12DB);
 			FMOD_DSP_SetParameterFloat(es->lowpass_dsp, FMOD_DSP_MULTIBAND_EQ_A_Q, 0.707f);
-			FMOD_DSP_SetParameterFloat(es->lowpass_dsp, FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, es->current_cutoff);
+			FMOD_DSP_SetParameterFloat(es->lowpass_dsp, FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, env_guvenli_kesim(es->current_cutoff));
 		}
 		FMOD_Channel_AddDSP(channel, 1, es->lowpass_dsp);
 		es->attached_channel = channel;
@@ -501,7 +524,41 @@ static void env_apply_occlusion(void* key, FMOD_CHANNEL* channel,
 		sessizce devre disi birakirdi. */
 		FMOD_DSP_SetParameterFloat(es->lowpass_dsp,
 			es->lowpass_resonant ? 0 : FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY,
-			es->current_cutoff);
+			env_guvenli_kesim(es->current_cutoff));
+	}
+
+	/*
+	!!! OKLUZYON YOKKEN SUZGEC KAPATILIR, NYQUIST'E AYARLANMAZ !!! (2026-10-05)
+
+	Eskiden okluzyon olmadiginda kesim 22000 Hz'e kuruluyordu, yani "hemen hemen
+	hicbir sey kesme" niyetiyle. 48 kHz'de Nyquist 24000 ve 22000/48000 = 0.458
+	-- normalize frekans Nyquist'in dibinde. Bir biquad'in katsayilari orada
+	sayisal olarak bozulur ve suzgec kendi rezonansinda calmaya baslar; Q=0.707
+	(Butterworth) bile bunu garanti etmez.
+
+	OLCULDU (kullanicinin oyun ici gozcusu, ses_uyari.txt):
+	    kare=17093  TEK_KAYNAK=28.457   master tepe 28.51
+	    kare=17094  TEK_KAYNAK=31.518   master tepe 31.699
+	Tek bir sesin HRTF cikisi tam olcegin 28-31 KATINA ulasmis ve master
+	toplami neredeyse ayni sayi -- yani 70 kaynagin toplami DEGIL, tek kaynak
+	patlamasi. 415 ve 147 ornek (8.6 ve 3 ms). Ve parca_B'deki imza da buydu:
+	tek kanalda ~8 kHz'de tam olcekte salinim, yani suzgec cinlamasi.
+
+	Dogru davranis: okluzyon yoksa bandi DISABLED yapmak. Gercek bir bypass --
+	ne hesap ne kararsizlik. Okluzyon varken de kesim guvenli bir orana
+	kirpiliyor (env_guvenli_kesim).
+
+	Eski rezonansli tipte bu dal atlanir: orada DISABLED diye bir secenek yok ve
+	o tip zaten yalnizca kiyas icin duruyor.
+	*/
+	if (!es->lowpass_resonant) {
+		const int istenen = (occ.wall_count > 0)
+			? FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_12DB
+			: FMOD_DSP_MULTIBAND_EQ_FILTER_DISABLED;
+		if (es->lowpass_filter_mode != istenen) {
+			es->lowpass_filter_mode = istenen;
+			FMOD_DSP_SetParameterInt(es->lowpass_dsp, FMOD_DSP_MULTIBAND_EQ_A_FILTER, istenen);
+		}
 	}
 
 	// Three-band shaping. The EQ is created lazily, the first time a wall on

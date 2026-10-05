@@ -57,6 +57,17 @@ static std::atomic<float> g_peak_seen(0.0f);
 2.0'i asmasi icin bir sey patlamis olmali. Gereksiz kesme yaptigi olculurse
 script'ten yukari cekilebilir. */
 static float g_sanitize_ceiling = 2.0f;
+/*
+RAPORLAMA ESIGI KESME ESIGINDEN AYRI (1.0 = tam olcek).
+
+Kullanici "bazi yuksek seviyeli citirtilarda uyari gelmedi" dedi ve hakli:
+kesme 2.0'da oldugu icin 1.5'te patlayan bir olay hic raporlanmiyordu.
+Ama kesme esigini dusurmek mesru bir yuksek miksi bozar -- limiter tam bunun
+icin var. Cozum iki esigi AYIRMAK: 1.0 ustu her ornek SAYILIYOR (ama
+dokunulmuyor), 2.0 ustu ayrica KESILIYOR.
+*/
+static float g_report_ceiling = 1.0f;
+static std::atomic<unsigned long long> g_over_count(0);
 
 static FMOD_RESULT F_CALL sanitize_dsp_process(FMOD_DSP_STATE* state, unsigned int length,
 	const FMOD_DSP_BUFFER_ARRAY* inbufferarray, FMOD_DSP_BUFFER_ARRAY* outbufferarray,
@@ -118,8 +129,9 @@ static FMOD_RESULT F_CALL sanitize_dsp_process(FMOD_DSP_STATE* state, unsigned i
 	olayda buyuklugu bilmek "10 kat kazanc" ile "1000 kat iraksama" arasini
 	ayirir -- yani kaynagi daraltir.
 	*/
-	unsigned int bozuk = 0, kesik = 0;
+	unsigned int bozuk = 0, kesik = 0, asan = 0;
 	const float tavan = g_sanitize_ceiling;
+	const float rapor = g_report_ceiling;
 	float en_buyuk = 0.0f;
 	for (unsigned int i = 0; i < samples; i++) {
 		float v = in[i];
@@ -127,6 +139,7 @@ static FMOD_RESULT F_CALL sanitize_dsp_process(FMOD_DSP_STATE* state, unsigned i
 		else {
 			const float a = (v < 0.0f) ? -v : v;
 			if (a > en_buyuk) en_buyuk = a;
+			if (a > rapor) asan++;
 			if (a > tavan) { v = (v < 0.0f) ? -tavan : tavan; kesik++; }
 		}
 		out[i] = v;
@@ -139,6 +152,7 @@ static FMOD_RESULT F_CALL sanitize_dsp_process(FMOD_DSP_STATE* state, unsigned i
 		g_clamped_count.fetch_add(kesik, std::memory_order_relaxed);
 		g_clamped_last_block.store(blok, std::memory_order_relaxed);
 	}
+	if (asan) g_over_count.fetch_add(asan, std::memory_order_relaxed);
 	/* Tepe her blokta DEGIL, yalnizca rekor kirildiginda guncelleniyor: oyun
 	ipligi onu nadiren okuyor ve "en kotu ne gordun" sorusunun cevabi lazim. */
 	{
