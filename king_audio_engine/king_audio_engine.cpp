@@ -191,6 +191,22 @@ yol aynen duruyor ve iki yol kulakla/olcumle karsilastirilabiliyor. */
 static double get_clamped_count() { return (double)g_clamped_count.load(std::memory_order_relaxed); }
 static double get_clamped_last() { return (double)g_clamped_last_block.load(std::memory_order_relaxed); }
 static double get_over_count() { return (double)g_over_count.load(std::memory_order_relaxed); }
+/*
+CALAN KANAL SAYISI -- "toplam mi, tek kaynak mi" celiskisini cozer.
+
+Olculen celiski: master girisinde (DSP_TAIL) tepe 23.034 iken en gurultulu tek
+HRTF cikisi 0.15, ve o anda msound=47. 47 kaynagin TAM FAZDA toplami 7 eder,
+23 etmez. Yani master'a sayilandan cok daha fazla sey giriyor olmali: oyunda
+on bir havuz var (p, sourcepool, musicpool, play_pool, distpool, itempool,
+mpool, custompool, vp, ambpool, firepool) ve msound sayisi yalnizca birini
+sayiyor. FMOD'un kendi sayaci hepsini birden soyler.
+*/
+static int get_playing_channels() {
+	if (!g_system) return 0;
+	int n = 0;
+	FMOD_System_GetChannelsPlaying(g_system, &n, nullptr);
+	return n;
+}
 static std::string get_peak_sound_name() {
 	int i = g_peak_sound_id.load(std::memory_order_relaxed);
 	if (i < 0 || i >= KING_AD_SAYISI) return std::string("-");
@@ -438,6 +454,7 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("double get_king_clamped_count() property", asFUNCTION(get_clamped_count), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_clamped_last() property", asFUNCTION(get_clamped_last), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_over_count() property", asFUNCTION(get_over_count), asCALL_CDECL);
+	engine->RegisterGlobalFunction("int get_king_playing_channels() property", asFUNCTION(get_playing_channels), asCALL_CDECL);
 	engine->RegisterGlobalFunction("string get_king_peak_sound_name() property", asFUNCTION(get_peak_sound_name), asCALL_CDECL);
 	engine->RegisterGlobalFunction("float get_king_hrtf_raw_peak() property", asFUNCTION(get_hrtf_raw_peak), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_hrtf_raw_peak(float) property", asFUNCTION(set_hrtf_raw_peak), asCALL_CDECL);
