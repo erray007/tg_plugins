@@ -18,6 +18,7 @@
 #include "king_slide.h"
 #include "king_fx.h"
 #include "king_environment.h"
+#include "king_sanitize.h"
 #include "king_init.h"
 #include "king_capture.h"
 #include "king_mixer.h"
@@ -179,6 +180,12 @@ static bool get_realistic_distance() { return g_realistic_distance; }
 static void set_realistic_distance(bool enable) { g_realistic_distance = enable; }
 /* Yayilimi Steam Audio'ya devretme anahtari. Varsayilan KAPALI: elle yazilan
 yol aynen duruyor ve iki yol kulakla/olcumle karsilastirilabiliyor. */
+/* NaN/Inf sayaclari, SALT OKUNUR (king_sanitize.h). NaN'in gercekten olup
+ olmadigini TAHMIN etmek yerine olcmek icin: sifirdan buyukse mikse gecersiz
+ ornek girdi ve temizlendi. last_block kacinci miks blogunda oldugunu soyler,
+ yani olayi kayitta bulmaya yarar. */
+static double get_nonfinite_count() { return (double)g_nonfinite_count.load(std::memory_order_relaxed); }
+static double get_nonfinite_last() { return (double)g_nonfinite_last_block.load(std::memory_order_relaxed); }
 static bool get_occlusion_resonant() { return g_occlusion_resonant; }
 static void set_occlusion_resonant(bool v) { g_occlusion_resonant = v; }
 static bool get_distance_quantize() { return g_distance_quantize; }
@@ -406,6 +413,8 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("void set_king_global_hrtf(bool) property", asFUNCTION(set_global_hrtf), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_realistic_distance() property", asFUNCTION(get_realistic_distance), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_realistic_distance(bool) property", asFUNCTION(set_realistic_distance), asCALL_CDECL);
+	engine->RegisterGlobalFunction("double get_king_nonfinite_count() property", asFUNCTION(get_nonfinite_count), asCALL_CDECL);
+	engine->RegisterGlobalFunction("double get_king_nonfinite_last() property", asFUNCTION(get_nonfinite_last), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_occlusion_resonant() property", asFUNCTION(get_occlusion_resonant), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_occlusion_resonant(bool) property", asFUNCTION(set_occlusion_resonant), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_distance_quantize() property", asFUNCTION(get_distance_quantize), asCALL_CDECL);

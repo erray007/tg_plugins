@@ -181,6 +181,12 @@ static bool king_init() {
 		}
 	}
 
+	/* NaN/Inf temizleyici EN SON eklenir, cunku DSP_HEAD her cagriligda en basa
+	koyuyor -- yani en son eklenen EN ONDE kosar. EQ ve limiter'dan once kosmasi
+	sart: ikisi de IIR ve durumuna bir NaN girerse sonsuza kadar NaN uretir,
+	yani kalici sessizlik. Gerekcesi ve olculen belirtiler king_sanitize.h'de. */
+	king_sanitize_attach();
+
 	g_initialized = true;
 	// std::atexit(king_atexit); // Loader Lock Deadlock on exit!
 	return true;
