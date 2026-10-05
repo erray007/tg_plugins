@@ -38,6 +38,37 @@ struct hrtf_shared_data {
 	// used to, gives it the raw jump and one block to ramp it.
 	std::atomic<bool> pan_only{false};
 	/*
+	MESAFE KAZANCI -- oyun ipligi yazar, DSP ornek ornek yurutur.
+
+	Eskiden bu kazanc FMOD_Channel_SetVolume ile kanala yaziliyordu
+	(king_sound.h push_channel_volume). Sorun kazancin kendisi degil, NE ZAMAN
+	degistigi: oyun her set_position cagrisinda yeni bir hedef yaziyor ve
+	kanalin fader'i onu BIR MIKS BLOGU boyunca rampaliyor, yani kazanc blok
+	cozunurlugunde (10.7 ms, ~93 Hz) kirilan parcali-dogrusal bir zarf
+	oluyor.
+
+	Bunun neden duyuldugu olculdu: havuz bir adimda ~636 kez tikliyor ama
+	motora adim basina bir cagri ulasiyor (asagidaki pan_only notu); ARDINDAN
+	havuzun konum yumusatmasi (sound_pool.nvgt, sm_sx += (sound_x-sm_sx)*0.35)
+	~10 kare boyunca yakinsiyor ve onbellek kapisi o kareler boyunca acik
+	kaliyor. Yani her adimda 60 Hz'de ~10 basamakli bir merdiven. 15-80 Hz
+	puruzluluk bandinin tam ortasi ve zincirdeki EN BUYUK kazanc bu.
+
+	legacy'de ayni havuz kullaniliyor ama iki sey farkli:
+	  * sound.cpp:219 kazanci floorf(mesafe) ile kuantalıyor, yani 10 basamak
+	    1-2'ye dusuyor
+	  * sound_environment kuruluyken (tg'de HER ZAMAN) kazanci hic kendisi
+	    uygulamiyor; iplDirectEffect uyguluyor ve o kazancini efektin ICINDE
+	    ornek ornek interpolе ediyor
+	Yani legacy'de merdiven ya cok seyrek ya hic yok.
+
+	Cozum kuantalamak DEGIL -- o mesafe duyusunu kabalastirir. Kazanc DSP'nin
+	icine alindi ve blok boyunca ornek ornek rampalaniyor: hedef ne sikliste
+	degisirse degissin cikan zarf SUREKLI. Valve'in entegrasyonundaki
+	applyVolumeRamp ile ayni sey.
+	*/
+	std::atomic<float> dist_amp{1.0f};
+	/*
 	STEAM AUDIO KAYNAGI (devretme yolu, king_phonon_scene.h). Oyun ipligi
 	kurar ve buraya yazar; DSP onu iplSourceGetOutputs ile OKUR.
 
@@ -104,7 +135,11 @@ struct hrtf_dsp_instance {
 	float dry_ring[2048 * 2];     // AYNI gecikmeyle geciktirilmis KURU sinyal
 	int ring_in_adet;             // in_ring'de bekleyen kare
 	int ring_out_bas, ring_out_adet;
-	bool valve_hazir;             // tamponlar frame_size'a gore kuruldu mu
+	bool valve_hazir;
+	/* Mesafe kazancinin SON ornekteki degeri. Blok basinda hedefe dogru
+	rampalanmaya buradan devam ediliyor, yani bloklar arasinda da sureklilik var. */
+	float dist_w;
+	bool dist_w_valid;             // tamponlar frame_size'a gore kuruldu mu
 	/*
 	MONO PAN ARTIK MOTORA DEVREDILDI (2026-10-05). Steam Audio'nun kendi panlama
 	efekti; girdisi TEK KANAL olmak zorunda (phonon.h: "Must be 1-channel"), o
@@ -223,6 +258,11 @@ struct hrtf_dsp_instance {
 	degil: yalnizca bozulan ornek etkileniyor.
 	*/
 	bool binaural_bozuk;
+	/* Valve yolunda iraksama ust uste kac kez yakalandi. Tek olay kurtarilir
+	(o kare kuru calar); ust uste 8 olay "sifirlama ise yaramiyor" demek ve ses
+	kalici olarak pan yoluna dusuyor. Boylece Valve disiplini once SANS buluyor,
+	ama kalici kuru ses asla sevk edilmiyor. */
+	int iraksama_strike;
 	// Girisler susunca HRTF suzgecinin ARTCI yaniti hala devam ediyor olabilir;
 	// bu bayrak onu bosaltmayi surdurmek icin.
 	IPLAudioEffectState last_state;
@@ -308,8 +348,33 @@ arayuz) dist=0 oldugu icin blend=0 ile kuru yola dusuyor ve olcum deligine
 giriyordu. Yani "hicbir kaynak patlamiyor" sonucu, patlayanin GORULMEDIGI
 anlamina geliyordu.
 */
-static void hrtf_cikis_tepesi(const float* outbuffer, unsigned int length, int outchannels,
-	hrtf_shared_data* shared) {
+static void hrtf_cikis_bitir(hrtf_dsp_instance* inst, float* outbuffer, unsigned int length,
+	int outchannels, hrtf_shared_data* shared) {
+
+	/*
+	MESAFE KAZANCI -- ORNEK ORNEK. Gerekcesi hrtf_shared_data::dist_amp
+	notunda. Burada oldugunun sebebi KAPSAM: bu fonksiyon zaten her cikis
+	yolunda cagriliyor (yukaridaki nota bak, olcum deligi tam bunu atlayarak
+	olusmustu). Kazanci da buraya koymak, kuru hizli yolun, pan yolunun,
+	artci yolun ve binaural yolun AYNI kazanci almasini yapisal olarak
+	garanti ediyor -- dort yere ayri ayri yazip birini atlamak degil.
+	*/
+	const float hedef = shared ? shared->dist_amp.load(std::memory_order_relaxed) : 1.0f;
+	if (inst) {
+		if (!inst->dist_w_valid) { inst->dist_w = hedef; inst->dist_w_valid = true; }
+		if (inst->dist_w != hedef || hedef != 1.0f) {
+			const float inv = (length > 0) ? (1.0f / (float)length) : 0.0f;
+			const float dw = (hedef - inst->dist_w) * inv;
+			float w = inst->dist_w;
+			const int kn = (outchannels > 0 ? outchannels : 1);
+			for (unsigned int i = 0; i < length; i++) {
+				for (int c = 0; c < kn; c++) outbuffer[i * kn + c] *= w;
+				w += dw;
+			}
+			inst->dist_w = hedef;
+		}
+	}
+
 	float en = 0.0f;
 	const unsigned int n = length * (unsigned int)(outchannels > 0 ? outchannels : 1);
 	for (unsigned int i = 0; i < n; i++) {
@@ -420,6 +485,41 @@ static void hrtf_valve_isle(hrtf_dsp_instance* inst, hrtf_shared_data* shared,
 
 		inst->out_buffer_l.numSamples = fs;
 		inst->last_state = iplBinauralEffectApply(inst->effect_l, &bp, in, &inst->out_buffer_l);
+
+		/* IRAKSAMA KORUMASI -- KARE BASINA. Eski yolda blok basina yapiliyordu
+		ve Valve yoluna gecerken kaybolmamasi gerekiyor: olculen 72 katlik
+		patlamayi tek kurtaran sey bu. Sinir giris tepesinin 4 kati (mutlak
+		taban 1.5); gerekcesi iraksama notunda. */
+		float g_tepe = 0.0f, c_tepe = 0.0f;
+		for (int i = 0; i < fs; i++) {
+			float a = in->data[0][i]; if (a < 0.0f) a = -a;
+			if (a > g_tepe) g_tepe = a;
+			if (in->numChannels >= 2) { a = in->data[1][i]; if (a < 0.0f) a = -a; if (a > g_tepe) g_tepe = a; }
+			float l = inst->out_buffer_l.data[0][i]; if (l < 0.0f) l = -l;
+			float r = inst->out_buffer_l.data[1][i]; if (r < 0.0f) r = -r;
+			if (l > c_tepe) c_tepe = l;
+			if (r > c_tepe) c_tepe = r;
+		}
+		float snr = g_tepe * 4.0f;
+		if (snr < 1.5f) snr = 1.5f;
+		const bool irak = !(c_tepe <= snr);   /* NaN de yakalanir: her karsilastirma false */
+		if (irak) {
+			/* Bu karenin ciktisi atilir; yerine KURU sinyal konur (asagidaki
+			yazma dongusu dry_ring'i zaten yaziyor, burada islenmis tarafi da
+			kuruya esitliyoruz). */
+			for (int i = 0; i < fs; i++) {
+				inst->out_buffer_l.data[0][i] = inst->in_ring[i * 2 + 0];
+				inst->out_buffer_l.data[1][i] = inst->in_ring[i * 2 + 1];
+			}
+			if (inst->effect_l) iplBinauralEffectReset(inst->effect_l);
+			inst->sm_valid = false;
+			g_hrtf_iraksama.fetch_add(1, std::memory_order_relaxed);
+			g_hrtf_iraksama_tepe.store(c_tepe, std::memory_order_relaxed);
+			g_hrtf_iraksama_id.store(shared ? shared->snd_id.load(std::memory_order_relaxed) : -1,
+				std::memory_order_relaxed);
+			if (++inst->iraksama_strike >= 8) inst->binaural_bozuk = true;
+		}
+		else if (inst->iraksama_strike > 0) inst->iraksama_strike = 0;
 
 		/* Ciktiyi ve AYNI karelerin kuru halini halka tamponlara yaz. */
 		for (int i = 0; i < fs; i++) {
@@ -573,6 +673,9 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 		birikmis giris/cikisini calmamali. Gecikme bir kez daha dolar (10.7 ms)
 		ve bu dogru davranis -- alternatifi onceki sesin kuyrugunu duymak. */
 		inst->ring_in_adet = 0;
+		inst->iraksama_strike = 0;
+		/* Yeni ses: kazanc rampasi onceki sesin kazancindan baslamasin. */
+		inst->dist_w_valid = false;
 		inst->ring_out_bas = 0;
 		inst->ring_out_adet = 0;
 		if (inst->effect_l) iplBinauralEffectReset(inst->effect_l);
@@ -653,7 +756,7 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 		Gerekcesi hrtf_dsp_instance::effect_idle notunda: su altinda bu dal
 		dakikalarca kosuyor ve efekt binlerce cagri atliyor. */
 		inst->effect_idle = true;
-		hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
+		hrtf_cikis_bitir(inst, outbuffer, length, outchannels, shared);
 		return FMOD_OK;
 	}
 
@@ -753,7 +856,7 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 		if (!inst->bypass_w_valid) { inst->bypass_w = dry; inst->bypass_w_valid = true; }
 		hrtf_valve_isle(inst, shared, inbuffer, outbuffer, length, inchannels, outchannels,
 			dir_x, dir_y, dir_z, spatial_blend, dry);
-		hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
+		hrtf_cikis_bitir(inst, outbuffer, length, outchannels, shared);
 		return FMOD_OK;
 	}
 
@@ -836,7 +939,7 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 		uykudan donmus olacak ve sifirlanmasi gerekecek (effect_idle notuna
 		bak). Kullanici HRTF'i oyun ici ayardan acip kapatabiliyor. */
 		inst->effect_idle = true;
-		hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
+		hrtf_cikis_bitir(inst, outbuffer, length, outchannels, shared);
 		return FMOD_OK;
 	}
 
@@ -1070,7 +1173,7 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 			g_hrtf_iraksama_id.store(shared ? shared->snd_id.load(std::memory_order_relaxed) : -1,
 				std::memory_order_relaxed);
 			inst->bypass_w = bypass_tgt;
-			hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
+			hrtf_cikis_bitir(inst, outbuffer, length, outchannels, shared);
 			return FMOD_OK;
 		}
 	}
@@ -1090,7 +1193,7 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 	inst->bypass_w = bypass_tgt;
 
 	/* Binaural yolun cikis tepesi (yardimciya tasindi). */
-	hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
+	hrtf_cikis_bitir(inst, outbuffer, length, outchannels, shared);
 
 
 

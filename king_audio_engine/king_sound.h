@@ -267,7 +267,17 @@ class king_sound {
 	// set_position it is inaudible for good.
 	void push_channel_volume() {
 		if (!channel) return;
-		FMOD_Channel_SetVolume(channel, db_to_linear(base_volume_db) * last_dist_amp);
+		/*
+		MESAFE KAZANCI ARTIK DSP'DE. Kanala yazilan sey yalnizca sesin kendi
+		seviyesi; mesafe carpani hrtf_direction->dist_amp uzerinden DSP'ye
+		gidiyor ve orada ornek ornek rampalaniyor (gerekcesi
+		king_hrtf.h hrtf_shared_data::dist_amp notunda).
+
+		DSP TAKILAMAMISSA kanala yaziliyor: yoksa uzaktaki bir ses tam
+		seviyede calardi. Bir kurtarma yolunun sessizce ses seviyesi hatasina
+		donusmesi, kurtarmanin kendisinden daha kotu olurdu.
+		*/
+		FMOD_Channel_SetVolume(channel, db_to_linear(base_volume_db) * (hrtf_dsp ? 1.0f : last_dist_amp));
 	}
 
 	void update_slides() {
@@ -656,6 +666,7 @@ public:
 		pan_slide.active.store(false);
 		current_pan = 0.0f;
 		last_dist_amp = 1.0f;
+		if (hrtf_direction) hrtf_direction->dist_amp.store(1.0f, std::memory_order_relaxed);
 		return true;
 	}
 
@@ -1449,6 +1460,7 @@ private:
 			// Duzgun cozumu, kanalin anlik carpanini bilmeyi ya da seviyeyi blok
 			// basina yurutmeyi gerektirir; fade point'lerle yapilamaz.
 			last_dist_amp = dist_amp;
+			if (hrtf_direction) hrtf_direction->dist_amp.store(dist_amp, std::memory_order_relaxed);
 			push_channel_volume();
 
 			// One path for everything positioned: the DSP does the work and the
