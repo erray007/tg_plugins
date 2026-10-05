@@ -891,6 +891,24 @@ static bool g_realistic_distance = false;
 // tam HRTF). legacy_sound bunu (|x|+|y|+|z|)*pan_step/3 ile yapiyordu, yani
 // pratikte 3 kare; bizim eski sabit degerimiz 0.5 kareydi ve oyun tam sayi
 // koordinatlarda hareket ettigi icin bu pencereye HIC girilmiyordu.
+/*
+YON YUMUSATMA MIKTARI (blok basina). 0 = YUMUSATMA YOK, yani yon dogrudan
+oyunun verdigi deger -- plugin/legacy_sound bunu yapiyor ve kullanici
+legacy de hic citirti/patlama OLMADIGINI bildirdi (2026-10-05).
+
+NEDEN AYARLANABILIR OLDU: king her blokta hedefe 0.35 ile yaklasiyor, ve
+sound_pool da ayrica 0.35 ile yumusatiyor -- IKI KADEMELI. Durgun kaynak icin
+olu bant var (asagida), ama HAREKET EDEN kaynak hic oturmuyor: her 250 ms lik
+konum ziplamasindan sonra ~150 ms boyunca HRTF filtresi durmadan yeniden
+interpolasyon yapiyor. legacy de yumusatma HIC yok ve filtre saniyede 4-5 kez
+degisip arada sabit kaliyor.
+
+Bu degisken o farki KULAKLA A/B yapmak icin var: oyunda king_hrtf_direction_ease
+degerini 0 yapip citirti gidiyor mu diye dinlemek, teoriyi yeniden derlemeden
+sinar. Varsayilan DEGISMEDI (0.35), yani bu satir tek basina davranisi
+degistirmiyor.
+*/
+static float g_hrtf_direction_ease = 0.35f;
 static float g_hrtf_blend_distance = 3.0f;  // olculdu + kulakla secildi (2026-08-25)
 // Kaynak bu mesafeden daha yakinsa yon ONE dogru cekilir. Amaci sudur:
 // dinleyicinin tam yanindan gecen bir kaynak (ayni satirda yuruyen bir
@@ -931,6 +949,29 @@ static inline float linear_to_db(float linear) {
 // measured as the same sound coming out anywhere between 0.036 and 0.292 peak,
 // a 17.7 dB spread, on nothing but mixer timing.
 static unsigned int g_mix_block = 1024;
+
+/* legacy gibi mesafeyi tamsayiya yuvarla (king_sound.h icindeki nota bak).
+Varsayilan kapali: acmak mesafe cozunurlugunu kabalastiriyor. */
+static bool g_distance_quantize = false;
+
+/*
+HRTF BLOK TESHIS SAYACLARI (2026-10-05). Okunur, hicbir seyi degistirmez.
+
+NEDEN: esikli bypass duzeltildikten sonra kalan sureksizliklerin hepsi blok
+ICINDE TAM 132. ORNEKTE oturuyor (k%512: 132,132,132,132,132,396=132*3,...).
+Yani 512'lik FMOD blogu daha kucuk parcalara bolunuyor ve bolme sinirinda
+kopuyor. king_hrtf.h'nin kendi yorumu bu tuzagi tarif ediyor: binaural efekt
+frame_size icin kurulmustur, ondan KISA bir tampon verilince "interpolation
+state advances one frame per call" ve efekt gerisiyle uyumsuz kalir.
+
+frame_size = FMOD'un DSP blok boyu (init_phonon), ama DSP geri cagrisinin
+GERCEKTE aldigi `length` ayni olmak zorunda degil. Ikisini tahmin etmek yerine
+olcuyoruz: script'ten king_hrtf_frame_size / king_hrtf_block_min /
+king_hrtf_block_max okunabiliyor.
+*/
+static std::atomic<unsigned int> g_hrtf_dbg_frame(0);
+static std::atomic<unsigned int> g_hrtf_dbg_len_min(0);
+static std::atomic<unsigned int> g_hrtf_dbg_len_max(0);
 
 // Sounds whose channel is still ramping down.
 //

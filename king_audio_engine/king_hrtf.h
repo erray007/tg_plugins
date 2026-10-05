@@ -37,6 +37,20 @@ struct hrtf_shared_data {
 	// 5 ms. Handing the position straight to FMOD's own 3D panner, as this path
 	// used to, gives it the raw jump and one block to ramp it.
 	std::atomic<bool> pan_only{false};
+	/*
+	STEAM AUDIO KAYNAGI (devretme yolu, king_phonon_scene.h). Oyun ipligi
+	kurar ve buraya yazar; DSP onu iplSourceGetOutputs ile OKUR.
+
+	NEDEN DSP ICINDE OKUNUYOR: boluşum legacy ile ayni (sound.cpp:228).
+	Simulasyon adimi (iplSourceSetInputs + iplSimulatorRunDirect) oyun
+	ipliginde kosar, cikti okumasi ses ipliginde. Araya kendi anlik
+	goruntumuzu koymak bir katman daha parametre demek olurdu ve bu dosyanin
+	butun gerekcesi o katmanlardan kurtulmak.
+
+	Ham pointer, cunku IPLSource'un omru sesin omrune bagli ve release
+	king_sound tarafinda yapiliyor; DSP onu yalniz okuyor.
+	*/
+	std::atomic<void*> ipl_source{nullptr};
 };
 
 struct hrtf_dsp_instance {
@@ -48,9 +62,81 @@ struct hrtf_dsp_instance {
 	IPLAudioBuffer in_buffer_st;
 	IPLAudioBuffer out_buffer_l;
 	int frame_size;
+	/*
+	MONO PAN ARTIK MOTORA DEVREDILDI (2026-10-05). Steam Audio'nun kendi panlama
+	efekti; girdisi TEK KANAL olmak zorunda (phonon.h: "Must be 1-channel"), o
+	yuzden yalniz mono kaynaklarda kullaniliyor. Kazanclari kendi icinde
+	interpole ediyor, yani blok sinirinda basamak URETMIYOR.
+	*/
+	/*
+	STEAM AUDIO DIRECT EFEKTI (devretme yolu). Mesafe sonumlemesi, hava emilimi,
+	okluzyon ve transmission -- dordu de king_environment.h icinde ELLE yaziliydi
+	ve her biri blok basina ziplayabilen bir parametreydi. Burasi onlari Steam
+	Audio'ya devreden yer.
+	
+	KANAL SAYISI KAYNAGIN KENDISI: legacy bu efekti mono tamponla suruyor
+	(sound.cpp mono_inbuffer) ama bu oyunun stereo dosyalari gercek stereo
+	kayitlar ve mono'ya toplamak OLCULDU: yone gore degisen %53 kayip
+	(gerekce asagida, binaural cagrisinin ustundeki notta). numChannels kaynagin
+	kanal sayisi olarak kuruluyor, yani downmix hic olmuyor.
+	*/
+	IPLDirectEffect direct_effect;
+	int direct_channels;
+	IPLAudioBuffer dir_out_l;
+	IPLAudioBuffer dir_out_st;
+	IPLPanningEffect pan_effect;
+	/*
+	STEREO PAN icin SON KAZANC. Stereo devredilemiyor: iplPanningEffect mono
+	istiyor ve stereo'yu mono'ya indirmek asagida gerekcesi yazili olan DENGE
+	karanini bozar (her stereo ortam sesinden 3 dB alir). O yuzden stereo yolu
+	bizde kaliyor ama kazanc artik blok BOYUNCA rampalaniyor -- Steam Audio'nun
+	resmi FMOD entegrasyonundaki applyVolumeRamp deseninin aynisi
+	(steamaudio_fmod_src/spatialize_effect.cpp:1215).
+
+	OLCULDU (2026-10-05, tests/zz_citirti_olcum.nvgt + citirti_analiz.py):
+	rampa yokken saf ton kaydinda sureksizlikler TAM 512 ORNEKTE kumeleniyordu
+	(4.5 sn'de 103-106 olay, 44-47'si 512 adimli; tepe artik 0.231, gurultu
+	tabani 0.000017). 512 = mikserin blok boyu, yani sebep sinyal degil BLOK
+	SINIRIYDI.
+	*/
+	float last_gl, last_gr;
+	bool last_g_valid;
 	// Yonun blok basina yumusatilmis hali (asagidaki nota bak).
 	float sm_x, sm_y, sm_z;
 	bool sm_valid;
+	/*
+	BYPASS AGIRLIGI: 1 = kuru passthrough, 0 = binaural. Esikli SERT bypass
+	yerine bu agirlik blok boyunca ORNEK ORNEK rampalaniyor.
+
+	NEDEN (2026-10-05, OLCULDU): asagidaki bypass bir ESIK ustundeydi
+	(spatial_blend < 0.01) ve spatial_blend'in kendisi GECIKMELI bir deger
+	(king_sound.h:514 hrtf_blend_smooth += (target-smooth)*0.3, ve bu adim
+	set_position cagrisi basina ilerliyor). Gecikmeli bir degere esik koymak
+	onu esigin ETRAFINDA SALINDIRIR, ve bypass ile binaural AYNI SINYAL DEGIL
+	(binaural tarafi HRIR kadar gecikmeli ve artci yanitli). Iki sinyal
+	arasinda blok sinirinda atlamak sert bir sureksizlik uretiyordu.
+
+	OLCUM (client/tools/zz_ikiz_king.nvgt, dinleyici su alti src kutusunun
+	ICINDE -- yani mesafe ~0, esigin tam ustunde -- dikey hareket + kare
+	basina yon degisimi, blok hizali basamak sayisi):
+	    king_hrtf_blend_distance=3 (varsayilan)   29 / 27   <- esik bolgesi
+	    =0   (blend kalici 1, hep binaural)        3 /  2
+	    =400 (blend kalici ~0, hep bypass)         1 /  2
+	Iki ucta da cokuyor, ortada 30 kat: suclu esik GECISININ kendisi.
+	Ayrica HRTF kapaliyken (pan yolu, zaten ornek ornek rampali) 1 / 2 cikti
+	ve king_hrtf_direction_ease'in HICBIR etkisi olmadi (0.35/0.05/0 -> 33/33/28),
+	yani sebep yon yumusatmasi DEGILDI.
+
+	Kullanicinin gercek oyun kaydindaki imza da ayni: sureksizlikler FMOD'un
+	512 ornekli blok sinirlarina tam oturuyor (98304=192*512, 124928=244*512,
+	147968=289*512, ...).
+
+	legacy_sound AYNI ISI yapiyor ama ne gecikme ne esik var: blend konumun
+	ANLIK fonksiyonu ve bypass kosulu TAM (0,0,0) (legacy sound.cpp:197,238).
+	Kullanici legacy'de hic citirti olmadigini bildiriyor -- bu fark tam da o.
+	*/
+	float bypass_w;
+	bool bypass_w_valid;
 	// Girisler susunca HRTF suzgecinin ARTCI yaniti hala devam ediyor olabilir;
 	// bu bayrak onu bosaltmayi surdurmek icin.
 	IPLAudioEffectState last_state;
@@ -75,6 +161,17 @@ static FMOD_RESULT F_CALL hrtf_dsp_create(FMOD_DSP_STATE* state) {
 		iplAudioBufferAllocate(g_phonon_context, 1, inst->frame_size, &inst->in_buffer_l);
 		iplAudioBufferAllocate(g_phonon_context, 2, inst->frame_size, &inst->in_buffer_st);
 		iplAudioBufferAllocate(g_phonon_context, 2, inst->frame_size, &inst->out_buffer_l);
+		/* Direct efektin ciktisi icin ayri tampon: efekt yerinde calismaz,
+		girdiyi ve ciktiyi ayri tampon ister. Ikisi de burada ayriliyor cunku
+		ses ipliginde ayirma yapmak kaydin ve miksin kendisini bozar. */
+		iplAudioBufferAllocate(g_phonon_context, 1, inst->frame_size, &inst->dir_out_l);
+		iplAudioBufferAllocate(g_phonon_context, 2, inst->frame_size, &inst->dir_out_st);
+		/* Mono pan efekti: cikis duzeni STEREO, cunku bu motor stereo cikisa
+		miksliyor. Girdisi in_buffer_l (1 kanal), cikisi out_buffer_l (2 kanal)
+		-- ikisi de yukarida ayrilmis durumda, ek tampon gerekmiyor. */
+		IPLPanningEffectSettings ps{};
+		ps.speakerLayout.type = IPL_SPEAKERLAYOUTTYPE_STEREO;
+		iplPanningEffectCreate(g_phonon_context, &g_phonon_audio_settings, &ps, &inst->pan_effect);
 	}
 
 	// Prime the binaural effects with a silent buffer so the first real audio
@@ -100,9 +197,13 @@ static FMOD_RESULT F_CALL hrtf_dsp_release(FMOD_DSP_STATE* state) {
 	auto* inst = (hrtf_dsp_instance*)state->plugindata;
 	if (inst) {
 		if (inst->effect_l) iplBinauralEffectRelease(&inst->effect_l);
+		if (inst->pan_effect) iplPanningEffectRelease(&inst->pan_effect);
 		if (inst->in_buffer_l.data) iplAudioBufferFree(g_phonon_context, &inst->in_buffer_l);
 		if (inst->in_buffer_st.data) iplAudioBufferFree(g_phonon_context, &inst->in_buffer_st);
 		if (inst->out_buffer_l.data) iplAudioBufferFree(g_phonon_context, &inst->out_buffer_l);
+		if (inst->direct_effect) iplDirectEffectRelease(&inst->direct_effect);
+		if (inst->dir_out_l.data) iplAudioBufferFree(g_phonon_context, &inst->dir_out_l);
+		if (inst->dir_out_st.data) iplAudioBufferFree(g_phonon_context, &inst->dir_out_st);
 		delete inst;
 	}
 	return FMOD_OK;
@@ -132,6 +233,16 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 
 	auto* inst = (hrtf_dsp_instance*)state->plugindata;
 	if (!inst || !inbufferarray->buffers || !outbufferarray->buffers || length == 0) return FMOD_OK;
+
+	/* Teshis sayaclari (king_common.h'deki nota bak): frame_size ile geri
+	cagrinin GERCEKTE aldigi length ayni mi? Ayni degilse her cagri bir part
+	frame ve efekt gerisiyle uyumsuz kalir. Yalniz yazim, dallanma yok. */
+	g_hrtf_dbg_frame.store((unsigned int)inst->frame_size, std::memory_order_relaxed);
+	{
+		unsigned int mn = g_hrtf_dbg_len_min.load(std::memory_order_relaxed);
+		if (mn == 0 || length < mn) g_hrtf_dbg_len_min.store(length, std::memory_order_relaxed);
+		if (length > g_hrtf_dbg_len_max.load(std::memory_order_relaxed)) g_hrtf_dbg_len_max.store(length, std::memory_order_relaxed);
+	}
 
 	float* inbuffer = inbufferarray->buffers[0];
 	float* outbuffer = outbufferarray->buffers[0];
@@ -181,6 +292,10 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 	// using it.
 	if (shared && shared->want_reset.exchange(false, std::memory_order_relaxed)) {
 		inst->sm_valid = false;
+		/* Yeni bir ses dogru tarafa ANINDA oturmali. Gecersiz kilinmazsa
+		onceki sesin birakti w degerinden capraz gecis baslar, yani sesin ilk
+		blogu olmasi gereken yolda degil arada dogar. */
+		inst->bypass_w_valid = false;
 		if (inst->effect_l) iplBinauralEffectReset(inst->effect_l);
 	}
 
@@ -203,8 +318,48 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 
 	float spatial_blend = shared->blend.load(std::memory_order_relaxed);
 
-	// spatialBlend=0: source at listener, bypass HRTF and pass stereo through directly
-	if (!pan_only && spatial_blend < 0.01f) {
+	/*
+	KURU/BINAURAL KARISIMI -- ESIK YOK, KARISIM BIZDE VE ORNEK ORNEK RAMPALI.
+
+	ONCE esikli SERT bir dal vardi (spatial_blend < 0.01 -> kuru passthrough) ve
+	kuru/binaural arasinda blok sinirinda atliyordu; capraz gecise cevirmek
+	izole senaryoda 33 basamagi 5'e indirdi. AMA KALAN 5 de ayni sinifdandi:
+	hepsi blok icinde TAM 132. ORNEKTE oturuyordu (k%512 = 132,132,132,396).
+	132 ornek ~2.75 ms, yani Steam Audio'nun HRIR grup gecikmesi: kopma yine
+	blok SINIRINDA doguyor, biz onu HRTF'in gecikmesi kadar sonra goruyoruz.
+
+	OLCUMLE ELENENLER:
+	  * part frame: frame_size=512 ve geri cagri length min=max=512 (teshis
+	    sayaclari, king_common.h). Yani blok hep tam bir kare, parca kare YOK.
+	  * yon degisimi: king_hrtf_direction_ease 0.35/0.05/0 -> 33/33/28, etkisiz.
+
+	SPATIALBLEND SUCLU DEGIL -- DENENDI VE CURUTULDU: "degeri blok basina sabit
+	Steam Audio'ya vermek" diye bir hipotez kurdum, ama legacy de AYNI SEYI
+	yapiyor (sound.cpp:242, blend her blokta konumdan yeniden hesaplaniyor) ve
+	legacy ayni senaryoda 0 basamak olcuyor. Hipotezi kullanici curuttu
+	("legacy ve su oyundaki eklenti vermiyor mu"). Degisiklik yazilmadi.
+
+	GERCEK FARK legacy ile: legacy HAVUZU konum yumusatmasi yapmiyor, yani
+	dinleyici kutunun icindeyken kirpma kaynagi dinleyiciye TAM oturtuyor
+	(x=y=z=0) ve legacy'nin bypass kosulu tam sifir oldugu icin her blokta ayni
+	dalda kaliyor -- hic anahtarlama yok. King havuzu yumusattigi icin kaynak
+	asla tam oturmuyor, hayalet bir kayma kaliyor. Ama bunu kapatmak (olculdu,
+	ureten senaryoda: 3/2 ile 2/2) artik fark etmiyor; asagidaki capraz gecis
+	zaten anahtarlamayi zararsiz kildi.
+
+	HISTEREZIS: kuruya 0.01 ALTINDA girilir, kurudan 0.02 USTUNDE cikilir.
+	Tek esik, degeri tam esikte duran bir kaynakta her karede yon degistirir;
+	bant gecisi seyreltir. Asil duzeltme asagidaki capraz gecis.
+
+	TAM KURU durumda binaural hic kosmuyor (eski hizli yol korunuyor).
+	*/
+	float bypass_tgt;
+	if (pan_only) bypass_tgt = 0.0f;
+	else if (inst->bypass_w >= 0.5f) bypass_tgt = (spatial_blend > 0.02f) ? 0.0f : 1.0f;
+	else bypass_tgt = (spatial_blend < 0.01f) ? 1.0f : 0.0f;
+	if (!inst->bypass_w_valid) { inst->bypass_w = bypass_tgt; inst->bypass_w_valid = true; }
+
+	if (!pan_only && inst->bypass_w >= 1.0f && bypass_tgt >= 1.0f) {
 		for (unsigned int i = 0; i < length; i++) {
 			if (outchannels == 2) {
 				outbuffer[i * 2 + 0] = (inchannels >= 1) ? inbuffer[i * inchannels + 0] : 0.0f;
@@ -241,10 +396,13 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 		inst->sm_x = tgt_x; inst->sm_y = tgt_y; inst->sm_z = tgt_z;
 		inst->sm_valid = true;
 	} else {
-		const float ease = 0.35f; // 512 orneklik blokta ~3-4 blok = ~35 ms
-		inst->sm_x += (tgt_x - inst->sm_x) * ease;
+		const float ease = g_hrtf_direction_ease; // ayarlanabilir; 0 = legacy gibi yumusatma YOK
+		if (ease <= 0.0f) { inst->sm_x = tgt_x; inst->sm_y = tgt_y; inst->sm_z = tgt_z; }
+else {
+inst->sm_x += (tgt_x - inst->sm_x) * ease;
 		inst->sm_y += (tgt_y - inst->sm_y) * ease;
 		inst->sm_z += (tgt_z - inst->sm_z) * ease;
+}
 		float ex = tgt_x - inst->sm_x, ey = tgt_y - inst->sm_y, ez = tgt_z - inst->sm_z;
 		if (ex * ex + ey * ey + ez * ez < 1.0e-6f) {
 			inst->sm_x = tgt_x; inst->sm_y = tgt_y; inst->sm_z = tgt_z;
@@ -289,12 +447,43 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 			gr += (1.0f - gr) * centre;
 		}
 		if (outchannels == 2) {
+			/*
+			!!! KAZANC BLOK BOYUNCA RAMPALANIYOR, SABIT DEGIL !!! (2026-10-05)
+
+			Eski hali `outbuffer[i] = l * gl` idi: gl/gr blok basina BIR kez
+			hesaplanip butun tampona sabit uygulaniyordu. Kaynak hareket edince
+			kazanc her blok sinirinda sicriyor ve dalga biciminde basamak
+			olusuyordu.
+
+			OLCULDU (tests/zz_citirti_olcum.nvgt + citirti_analiz.py, saf 440 Hz
+			ton, tamsayi adimlar): 4.5 saniyede 103-106 sureksizlik olayi ve
+			bunlarin 44-47'si TAM 512 ORNEK arayla. 512 mikserin blok boyu;
+			yani sebep sinyalin kendisi degil BLOK SINIRIYDI. Tepe artik 0.231,
+			gurultu tabani 0.000017 -- on dort bin kat.
+
+			Desen Steam Audio'nun resmi FMOD entegrasyonundan alindi
+			(steamaudio_fmod_src/spatialize_effect.cpp:1215 applyVolumeRamp):
+			onceki blogun kazancini sakla, yenisine ornek basina lineer sur.
+
+			last_g_valid: ILK blokta rampalanacak bir "onceki" yok. Sifirdan
+			rampalamak sesi her baslangicta fade-in yapardi; o yuzden ilk blok
+			hedef kazanci dogrudan kullaniyor.
+			*/
+			if (!inst->last_g_valid) { inst->last_gl = gl; inst->last_gr = gr; inst->last_g_valid = true; }
+			const float inv = (length > 0) ? (1.0f / (float)length) : 0.0f;
+			const float dgl = (gl - inst->last_gl) * inv;
+			const float dgr = (gr - inst->last_gr) * inv;
+			float cgl = inst->last_gl, cgr = inst->last_gr;
 			for (unsigned int i = 0; i < length; i++) {
 				float l = (inchannels >= 1) ? inbuffer[i * inchannels + 0] : 0.0f;
 				float r = (inchannels >= 2) ? inbuffer[i * inchannels + 1] : l;
-				outbuffer[i * 2 + 0] = l * gl;
-				outbuffer[i * 2 + 1] = r * gr;
+				outbuffer[i * 2 + 0] = l * cgl;
+				outbuffer[i * 2 + 1] = r * cgr;
+				cgl += dgl;
+				cgr += dgr;
 			}
+			inst->last_gl = gl;
+			inst->last_gr = gr;
 		} else {
 			for (unsigned int i = 0; i < length * (unsigned int)outchannels; i++) outbuffer[i] = 0.0f;
 		}
@@ -371,6 +560,45 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 				inst->in_buffer_l.numSamples = frames;
 				in = &inst->in_buffer_l;
 			}
+			/*
+			DIRECT EFEKT (devretme yolu) -- BINAURAL'DEN ONCE.
+
+			Sira legacy ile ayni (sound.cpp: iplDirectEffectApply, sonra
+			iplBinauralEffectApply): mesafe sonumlemesi, hava emilimi ve
+			okluzyon sinyale once uygulanir, sonra kafaya yerlestirilir.
+			Tersi olsaydi okluzyon HRTF'in kendi suzgecinden gecerdi.
+
+			Anahtar kapaliyken ya da kaynak yoksa bu blok hic kosmuyor ve eski
+			yol aynen devam ediyor -- bu dosyanin gerekcesinde yazildigi gibi
+			regresyon riski olmasin diye.
+			*/
+			if (g_phonon_propagation) {
+				IPLSource src = (IPLSource)shared->ipl_source.load(std::memory_order_relaxed);
+				if (src) {
+					if (!inst->direct_effect || inst->direct_channels != (int)in->numChannels) {
+						if (inst->direct_effect) iplDirectEffectRelease(&inst->direct_effect);
+						IPLDirectEffectSettings ds{};
+						ds.numChannels = in->numChannels;
+						if (iplDirectEffectCreate(g_phonon_context, &g_phonon_audio_settings, &ds, &inst->direct_effect) == IPL_STATUS_SUCCESS)
+							inst->direct_channels = (int)in->numChannels;
+						else
+							inst->direct_effect = nullptr;
+					}
+					if (inst->direct_effect) {
+						IPLSimulationOutputs so{};
+						iplSourceGetOutputs(src, IPL_SIMULATIONFLAGS_DIRECT, &so);
+						IPLDirectEffectParams dp = so.direct;
+						dp.flags = (IPLDirectEffectFlags)(IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION
+							| IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION
+							| IPL_DIRECTEFFECTFLAGS_APPLYOCCLUSION
+							| IPL_DIRECTEFFECTFLAGS_APPLYTRANSMISSION);
+						IPLAudioBuffer* dout = (in->numChannels >= 2) ? &inst->dir_out_st : &inst->dir_out_l;
+						dout->numSamples = frames;
+						iplDirectEffectApply(inst->direct_effect, &dp, in, dout);
+						in = dout;
+					}
+				}
+			}
 			inst->out_buffer_l.numSamples = frames;
 			// Donen durum kuyrugun surup surmedigini soyler; idle olunca onu bosaltiyoruz.
 			inst->last_state = iplBinauralEffectApply(inst->effect_l, &params_l, in, &inst->out_buffer_l);
@@ -386,6 +614,36 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 		// happen; leaving the buffer untouched would pass whatever it held on.
 		for (unsigned int i = 0; i < length * (unsigned int)outchannels; i++) outbuffer[i] = 0.0f;
 	}
+
+	/*
+	!!! KURU KARISIMI BLOK BOYUNCA RAMPALANIYOR, SABIT DEGIL !!! (2026-10-05)
+
+	Yukaridaki esik eskiden SERT bir dalti: blok ya tamamen kuru ya tamamen
+	binaural cikiyordu ve iki sinyal arasinda atlamak blok sinirinda sureksizlik
+	uretiyordu (olcum hrtf_dsp_instance::bypass_w notunda). Artik gecis blogu
+	iki cikisi ornek ornek capraz gecisle birlestiriyor, yani w hicbir yerde
+	sicramiyor.
+
+	Binaural cikti outbuffer'da hazir, kuru sinyal ise inbuffer'da hala duruyor
+	-- bu yuzden ikinci bir tampon gerekmiyor ve gecis olmayan bloklarda
+	(w ve hedef ayni ve 0) bu dongu hic kosmuyor.
+
+	Ayni desen pan yolunda zaten var (asagidaki kazanc rampasi) ve orada
+	olculmustu: blok basina sabit kazanc 103 olay, ornek ornek rampa 17.
+	*/
+	if (outchannels == 2 && (inst->bypass_w != 0.0f || bypass_tgt != 0.0f)) {
+		const float inv = (length > 0) ? (1.0f / (float)length) : 0.0f;
+		const float dw = (bypass_tgt - inst->bypass_w) * inv;
+		float w = inst->bypass_w;
+		for (unsigned int i = 0; i < length; i++) {
+			const float dl = (inchannels >= 1) ? inbuffer[i * inchannels + 0] : 0.0f;
+			const float dr = (inchannels >= 2) ? inbuffer[i * inchannels + 1] : dl;
+			outbuffer[i * 2 + 0] += (dl - outbuffer[i * 2 + 0]) * w;
+			outbuffer[i * 2 + 1] += (dr - outbuffer[i * 2 + 1]) * w;
+			w += dw;
+		}
+	}
+	inst->bypass_w = bypass_tgt;
 
 	// There is deliberately NO tone or level correction after the HRTF.
 	//

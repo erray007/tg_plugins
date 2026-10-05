@@ -193,6 +193,10 @@ class king_sound {
 	// running through its fade-out reads this block from the mixer thread, so it
 	// must not die with the sound object or be reused by the next channel.
 	std::shared_ptr<hrtf_shared_data> hrtf_direction;
+	/* Steam Audio kaynagi (devretme yolu, king_phonon_scene.h). Omru sesin
+	omru: ilk konum guncellemesinde kuruluyor, close()'da birakiliyor. DSP onu
+	hrtf_direction->ipl_source uzerinden yalniz OKUYOR. */
+	IPLSource ipl_src = nullptr;
 	king_mixer* output_mixer;
 	bool paused;
 	bool looping;
@@ -389,6 +393,27 @@ class king_sound {
 		hrtf_direction->dir_x.store(dir.x, std::memory_order_relaxed);
 		hrtf_direction->dir_y.store(dir.y, std::memory_order_relaxed);
 		hrtf_direction->dir_z.store(dir.z, std::memory_order_relaxed);
+
+		/*
+		DEVRETME YOLU: kaynagin DUNYA konumu cozucuye verilir. Burasi dogru yer
+		cunku bu fonksiyon her konum guncellemesinde kosuyor; kare basina bir
+		kez kosan simulasyon adimi ise king_system_update icinde.
+
+		Dikkat: buraya yazilan konum HAM dunya konumu (snd_x/y/z), yukarida
+		hesaplanan yon degil. Yonu Steam Audio kendisi dinleyiciye gore
+		turetiyor; ona zaten turetilmis bir yon vermek iki kez donusturmek olurdu.
+		*/
+		if (g_phonon_propagation) {
+			if (ipl_source_ensure(ipl_src)) {
+				ipl_source_set_inputs(ipl_src, snd_x, snd_y, snd_z);
+				hrtf_direction->ipl_source.store((void*)ipl_src, std::memory_order_relaxed);
+			}
+		} else if (ipl_src) {
+			/* Anahtar kosarken kapatildi: DSP'nin elinden kaynagi ONCE al, sonra
+			birak. Ters sirada ses ipligi serbest birakilmis bir kaynagi okur. */
+			hrtf_direction->ipl_source.store(nullptr, std::memory_order_relaxed);
+			ipl_source_drop(ipl_src);
+		}
 	}
 
 	void detach_hrtf() {
@@ -557,7 +582,15 @@ public:
 		paused_position_ms(0.0f),
 		is_stream(false), positioned(false) {}
 
-	~king_sound() { close(); }
+	~king_sound() {
+		/* Kaynak DSP'den ONCE koparilir: close() kanali ve DSP'yi yikiyor ama
+		ses ipligi o anda hala son bloklari isliyor olabilir ve serbest
+		birakilmis bir IPLSource okumak cokmek demek. Sira: paylasilan isaretciyi
+		sifirla, sonra birak. */
+		if (hrtf_direction) hrtf_direction->ipl_source.store(nullptr, std::memory_order_relaxed);
+		ipl_source_drop(ipl_src);
+		close();
+	}
 
 	void AddRef() { asAtomicInc(refcount); }
 	void Release() { if (asAtomicDec(refcount) < 1) delete this; }
@@ -1346,6 +1379,30 @@ private:
 			float dy = snd_y - lst_y;
 			float dz = snd_z - lst_z;
 			float dist = sqrtf(dx*dx + dy*dy + dz*dz);
+			/*
+			MESAFE KUANTALAMASI -- legacy'nin yaptigi, king'in yapmadigi sey.
+
+			legacy (sound.cpp:219):
+			    volume = 1.0 - floorf(sqrt(x*x+y*y+z*z)) / (125.0/volume_step)
+			floorf yuzunden kazanc ancak TAM BIR BIRIM mesafe gecilince degisir,
+			yani yururken saniyede birkac kez. King'de ise dist HAM float ve
+			HER KARE degisiyor: havuzun konum yumusatmasi (sound_pool.nvgt:221,
+			sm_sx += (sound_x-sm_sx)*0.35) kaynagi gecikmeli surukluyor ve
+			dinleyici DONERKEN havuzun onbellek kapisi her kare aciliyor, yani
+			set_position atlanmiyor. Sonuc: kazanc kare hizinda (~60 Hz)
+			salinan bir deger -- tam puruzluluk bandinin (15-80 Hz) icinde.
+
+			Bu, bu projede daha once de suphelenilmis bir fark
+			(sound_pool.nvgt:212 notu: "legacy'de de olmamasinin sebebi
+			muhtemelen kuantalama"). Anahtar oldugu icin kulakla sinanabiliyor:
+			citirti kapaninca giderse sebep budur.
+
+			VARSAYILAN KAPALI: acmak mesafe duyusunu KABALASTIRIR (kazanc birim
+			birim ziplar) ve bu oyun tamamen kulakla oynaniyor, yani ses
+			kalitesiyle mesafe cozunurlugu arasinda gercek bir takas var.
+			Karari olcum degil kullanici verecek.
+			*/
+			if (g_distance_quantize) dist = floorf(dist);
 			float dist_amp = 0.0f;
 			if (g_realistic_distance) {
 				float ref = (volume_step > 0.0f) ? (15.0f / volume_step) : 15.0f;

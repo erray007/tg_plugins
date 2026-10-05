@@ -13,6 +13,7 @@
  */
 
 #include "king_common.h"
+#include "king_phonon_scene.h"
 #include "king_hrtf.h"
 #include "king_slide.h"
 #include "king_fx.h"
@@ -154,6 +155,14 @@ static void king_system_update() {
 	FMOD_System_Update(g_system);
 	// Free anything whose fade-out has finished; see king_pending_release.
 	king_flush_pending_releases(false);
+	/* DEVRETME YOLU: geometri degistiyse sahneyi isle, sonra kare basina BIR
+	kez yayilimi cozdur. Burasi dogru yer cunku oyun bu fonksiyonu her kare
+	cagiriyor (sound_pool.update_listener_3d sonunda) ve dinleyici konumu
+	artik tazedir. */
+	if (g_phonon_propagation) {
+		ipl_scene_commit();
+		ipl_run_direct(g_listener_x, g_listener_y, g_listener_z, g_listener_rotation * 0.01745329251f);
+	}
 	g_listener_dirty = false;
 }
 
@@ -168,8 +177,24 @@ static float get_listener_rotation() { return g_listener_rotation; }
 
 static bool get_realistic_distance() { return g_realistic_distance; }
 static void set_realistic_distance(bool enable) { g_realistic_distance = enable; }
+/* Yayilimi Steam Audio'ya devretme anahtari. Varsayilan KAPALI: elle yazilan
+yol aynen duruyor ve iki yol kulakla/olcumle karsilastirilabiliyor. */
+static bool get_distance_quantize() { return g_distance_quantize; }
+static void set_distance_quantize(bool v) { g_distance_quantize = v; }
+static bool get_phonon_propagation() { return g_phonon_propagation; }
+static void set_phonon_propagation(bool v) { g_phonon_propagation = v; }
 static float get_hrtf_blend_distance() { return g_hrtf_blend_distance; }
 static void set_hrtf_blend_distance(float d) { g_hrtf_blend_distance = (d < 0.0f) ? 0.0f : d; }
+/* HRTF blok teshis sayaclari, SALT OKUNUR (king_common.h nota bak). Kalan
+sureksizlikler blok icinde tam 132. ornekte oturuyordu; bu ucu frame_size ile
+gercek geri cagri uzunlugunun ayni OLMADIGINI tahminle degil olcumle soyler. */
+static int get_hrtf_frame_size() { return (int)g_hrtf_dbg_frame.load(std::memory_order_relaxed); }
+static int get_hrtf_block_min() { return (int)g_hrtf_dbg_len_min.load(std::memory_order_relaxed); }
+static int get_hrtf_block_max() { return (int)g_hrtf_dbg_len_max.load(std::memory_order_relaxed); }
+static float get_hrtf_direction_ease() { return g_hrtf_direction_ease; }
+/* 0 = yumusatma YOK (legacy davranisi), 1 = aninda hedefe. Araligin disi kirpilir. */
+static void set_hrtf_direction_ease(float d) { g_hrtf_direction_ease = (d < 0.0f) ? 0.0f : ((d > 1.0f) ? 1.0f : d); }
+
 static float get_hrtf_near_radius() { return g_hrtf_near_radius; }
 static void set_hrtf_near_radius(float d) { g_hrtf_near_radius = (d < 0.0f) ? 0.0f : d; }
 
@@ -379,8 +404,17 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("void set_king_global_hrtf(bool) property", asFUNCTION(set_global_hrtf), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_realistic_distance() property", asFUNCTION(get_realistic_distance), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_realistic_distance(bool) property", asFUNCTION(set_realistic_distance), asCALL_CDECL);
+	engine->RegisterGlobalFunction("bool get_king_distance_quantize() property", asFUNCTION(get_distance_quantize), asCALL_CDECL);
+	engine->RegisterGlobalFunction("void set_king_distance_quantize(bool) property", asFUNCTION(set_distance_quantize), asCALL_CDECL);
+	engine->RegisterGlobalFunction("bool get_king_phonon_propagation() property", asFUNCTION(get_phonon_propagation), asCALL_CDECL);
+	engine->RegisterGlobalFunction("void set_king_phonon_propagation(bool) property", asFUNCTION(set_phonon_propagation), asCALL_CDECL);
 	engine->RegisterGlobalFunction("float get_king_hrtf_blend_distance() property", asFUNCTION(get_hrtf_blend_distance), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_hrtf_blend_distance(float) property", asFUNCTION(set_hrtf_blend_distance), asCALL_CDECL);
+	engine->RegisterGlobalFunction("float get_king_hrtf_direction_ease() property", asFUNCTION(get_hrtf_direction_ease), asCALL_CDECL);
+	engine->RegisterGlobalFunction("void set_king_hrtf_direction_ease(float) property", asFUNCTION(set_hrtf_direction_ease), asCALL_CDECL);
+	engine->RegisterGlobalFunction("int get_king_hrtf_frame_size() property", asFUNCTION(get_hrtf_frame_size), asCALL_CDECL);
+	engine->RegisterGlobalFunction("int get_king_hrtf_block_min() property", asFUNCTION(get_hrtf_block_min), asCALL_CDECL);
+	engine->RegisterGlobalFunction("int get_king_hrtf_block_max() property", asFUNCTION(get_hrtf_block_max), asCALL_CDECL);
 	engine->RegisterGlobalFunction("float get_king_hrtf_near_radius() property", asFUNCTION(get_hrtf_near_radius), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_hrtf_near_radius(float) property", asFUNCTION(set_hrtf_near_radius), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_default_pack(king_pack@)", asFUNCTION(set_default_pack_kp), asCALL_CDECL);

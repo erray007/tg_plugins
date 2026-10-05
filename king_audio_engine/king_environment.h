@@ -545,6 +545,15 @@ static bool script_env_add_wall(float minx, float maxx, float miny, float maxy, 
 	w.mat = env_get_material(type);
 	w.id = id;
 
+	/* DEVRETME YOLU da ayni duvari aliyor. Iki sahne YAN YANA tutuluyor ki
+	anahtar (king_phonon_propagation) tek bir deger degisikligiyle iki yol
+	arasinda gecebilsin; yoksa anahtari acmak icin oyunun butun geometrisini
+	yeniden gondermesi gerekirdi. Ayni kutu, ayni id, ayni malzeme adi.
+	BOYUTLAR YUKARIDA DUZELTILDIKTEN SONRA gonderiliyor (min<max ve en az
+	kalinlik): sifir kalinlikta bir kutu 12 dejenere ucgen demek ve Steam
+	Audio'nun isin-ucgen kesisimi onu hic bulamaz. */
+	ipl_scene_add_wall(id, minx, maxx, miny, maxy, minz, maxz, type);
+
 	std::lock_guard<std::mutex> lock(g_env_mutex);
 	g_env_walls.push_back(w);
 	return true;
@@ -556,6 +565,10 @@ static bool script_env_add_platform(float minx, float maxx, float miny, float ma
 
 static bool script_env_remove_wall(int id) {
 	if (id < 0) return false;
+	/* Devretme yolu KILIDIN DISINDA cagriliyor: ipl_scene_remove_wall kendi
+	kilidini aliyor ve iki kilidi ic ice almak kilitlenme riski demek. Sira
+	da onemli degil, iki sahne birbirinden bagimsiz. */
+	ipl_scene_remove_wall(id);
 	std::lock_guard<std::mutex> lock(g_env_mutex);
 	bool removed = false;
 	for (auto it = g_env_walls.begin(); it != g_env_walls.end();) {
@@ -567,6 +580,14 @@ static bool script_env_remove_wall(int id) {
 
 static bool script_env_add_material(const std::string& name, float abs_low, float abs_mid, float abs_high, float scattering, float trans_low, float trans_mid, float trans_high, float strength) {
 	if (!g_env_active) env_init();
+	/* DEVRETME YOLU: bu imza zaten IPLMaterial'in alan duzeni
+	(absorption[3], scattering, transmission[3]), yani hicbir donusum yok --
+	degerler oldugu gibi gidiyor. `strength` yalnizca elle yazilan yolun
+	lineer modeline ait (g_env_strength_base) ve Steam Audio'da karsiligi yok.
+	Malzeme ONCE eklenmeli: ipl_scene_add_wall taninmayan malzemede duvari
+	REDDEDIYOR, ve oyun zaten malzemeleri geometriden once kuruyor
+	(extra_functions.nvgt env_init_materials_once). */
+	ipl_material_set(name, abs_low, abs_mid, abs_high, scattering, trans_low, trans_mid, trans_high);
 	// Convert 3-band format to simple values
 	float absorption = (abs_low + abs_mid + abs_high) / 3.0f;
 	float transmission = (trans_low + trans_mid + trans_high) / 3.0f;
@@ -600,10 +621,18 @@ static void script_env_reset() {
 		std::lock_guard<std::mutex> lock(g_env_mutex);
 		g_env_walls.clear();
 	}
+	/* Devretme yolunun sahnesi de bosalsin, yoksa reset sonrasi eski geometri
+	orada yasamaya devam eder ve iki yol farkli dunya gorur. */
+	ipl_scene_reset();
 }
 
 static void script_env_commit() {
-	// No-op in simple mode, walls are immediately active
+	// Elle yazilan yolda duvarlar zaten aninda etkin, yapacak is yok.
+	/* Devretme yolunda ise commit GERCEK bir adim: iplSceneCommit sahneyi
+	yeniden insa ediyor. Oyun bu fonksiyonu geometriyi yazdiktan sonra
+	cagiriyor, yani dogru yer burasi. Geometri degismediyse ipl_scene_commit
+	kendisi cikiyor. */
+	ipl_scene_commit();
 }
 
 static bool script_env_is_active() {
