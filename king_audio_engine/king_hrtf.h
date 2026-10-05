@@ -423,8 +423,43 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 	}
 	float dir_x = inst->sm_x, dir_y = inst->sm_y, dir_z = inst->sm_z;
 	{
+		/*
+		!!! SIFIRA YAKIN YON VEKTORU STEAM AUDIO'YA VERILEMEZ !!! (2026-10-05)
+
+		Eskiden `if (len > 1e-6) normalize;` idi ve BASKA DAL YOKTU: len kucukse
+		dir_* oldugu gibi, yani SIFIRA YAKIN bir vektor olarak
+		iplBinauralEffectApply'a gidiyordu. Steam Audio BIRIM vektor bekliyor;
+		sifir vektor tanimsiz ve ciktisi cop olabiliyor.
+
+		NE ZAMAN SIFIRDAN GECER: yumusatilmis yon (sm_*) hedefe dogru
+		surukleniyor ve hedef ISARET DEGISTIRDIGINDE -- kaynak soldan saga ya da
+		onden arkaya gectiginde -- sm_* orijinin ICINDEN gecer. Bu tam olarak
+		HAREKETLI bir kaynagin yaptigi sey: sunucu konumu int(x) olarak yolluyor,
+		yon her guncellemede sertce donuyor ve taraf degistirmesi siradan.
+		Durgun bir kaynak olu banda oturup hic gecmez -- kullanicinin "bunun
+		hareketli sesler ile ilgili oldugundan adim gibi eminim" demesinin
+		olcumdeki karsiligi bu.
+
+		OLCULEN BELIRTI (kullanicinin oyun ici gozcusu, ses_uyari.txt):
+		    HRTF_GIRIS=0.212   TEK_KAYNAK=3.819   -> 18 KAT (+25 dB)
+		    HRTF_GIRIS=0.205   TEK_KAYNAK=1.504
+		Giris sessiz ve normal, cikis patlamis: yani patlama HRTF yolunun
+		ICINDE. Kulak kepcesi rezonansi en fazla +5 dB verir, 18 kat vermez.
+		(Sentetik ikizde 21 ziplayan ayiyla kaynak basina yalniz 1.9 kat cikti,
+		yani normal yolda boyle bir kazanc YOK.)
+
+		COZUM: dejenere durumda HEDEF yone dusulur (o update_hrtf_direction
+		tarafindan normalize edilmis olarak saklaniyor); hedef de dejenere ise
+		Steam Audio'nun ileri yonu {0,0,-1}. Boylece parametre her zaman gecerli
+		bir birim vektor.
+		*/
 		float len = sqrtf(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z);
 		if (len > 1.0e-6f) { dir_x /= len; dir_y /= len; dir_z /= len; }
+		else {
+			float tl = sqrtf(tgt_x * tgt_x + tgt_y * tgt_y + tgt_z * tgt_z);
+			if (tl > 1.0e-6f) { dir_x = tgt_x / tl; dir_y = tgt_y / tl; dir_z = tgt_z / tl; }
+			else { dir_x = 0.0f; dir_y = 0.0f; dir_z = -1.0f; }
+		}
 	}
 
 	// Pan-only path: no binaural rendering, just a stereo balance taken from the
@@ -615,6 +650,19 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 			inst->out_buffer_l.numSamples = frames;
 			// Donen durum kuyrugun surup surmedigini soyler; idle olunca onu bosaltiyoruz.
 			inst->last_state = iplBinauralEffectApply(inst->effect_l, &params_l, in, &inst->out_buffer_l);
+			/* HAM BINAURAL TEPESI (king_common.h nota bak): Steam Audio'nun
+			ciktisi, kuru capraz gecisten ONCE. */
+			{
+				float en = 0.0f;
+				for (unsigned int i = 0; i < frames; i++) {
+					float a1 = inst->out_buffer_l.data[0][i]; if (a1 < 0.0f) a1 = -a1;
+					float a2 = inst->out_buffer_l.data[1][i]; if (a2 < 0.0f) a2 = -a2;
+					if (a1 > en) en = a1;
+					if (a2 > en) en = a2;
+				}
+				if (en > g_hrtf_raw_peak.load(std::memory_order_relaxed))
+					g_hrtf_raw_peak.store(en, std::memory_order_relaxed);
+			}
 			float* dst = outbuffer + (size_t)done * 2;
 			for (unsigned int i = 0; i < frames; i++) {
 				dst[i * 2 + 0] = inst->out_buffer_l.data[0][i];

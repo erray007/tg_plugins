@@ -977,6 +977,10 @@ giris de 28-31 ise devasa deger DSP'ye zaten boyle GELIYOR (yani kanal
 zincirinde ondan ONCE kosan bir sey patliyor -- okluzyon alcak gecireni gibi);
 giris normal ama cikis 28-31 ise patlayan sey HRTF yolunun KENDISI. */
 static std::atomic<float> g_hrtf_in_peak(0.0f);
+/* iplBinauralEffectApply'in HAM ciktisinin tepesi -- kuru capraz gecisten
+ONCE. Son ayrim: raw da buyukse patlamayi STEAM AUDIO uretiyor, raw normal
+ama out buyukse bizim capraz gecis uretiyor. */
+static std::atomic<float> g_hrtf_raw_peak(0.0f);
 
 /*
 HRTF BLOK TESHIS SAYACLARI (2026-10-05). Okunur, hicbir seyi degistirmez.
