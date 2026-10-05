@@ -32,6 +32,10 @@
 
 static bool script_capture_start(const std::string& filename, float seconds) { return king_capture_start(filename, seconds); }
 static bool script_capture_stop() { return king_capture_stop(); }
+/* Tampon doldu mu? Doldugunda kayit kendini durdurur ama DOSYA YAZILMAZ
+(ses ipliginde dosya islemi yapilamaz). Script bunu gorup stop() cagirmali;
+yoksa kullanici dolmayi fark etmez ve bir sonraki Shift+F1 tamponu sifirlar. */
+static bool script_capture_is_full() { return g_capture_full.load(std::memory_order_relaxed); }
 static bool script_capture_is_recording() { return king_capture_is_recording(); }
 static float script_capture_elapsed() { return king_capture_elapsed(); }
 
@@ -479,6 +483,7 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	// so a fault that has to be heard to be provoked can still be measured.
 	engine->RegisterGlobalFunction("bool sound_capture_start(const string &in filename, float seconds = 60)", asFUNCTION(script_capture_start), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool sound_capture_stop()", asFUNCTION(script_capture_stop), asCALL_CDECL);
+	engine->RegisterGlobalFunction("bool sound_capture_full()", asFUNCTION(script_capture_is_full), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool sound_capture_recording()", asFUNCTION(script_capture_is_recording), asCALL_CDECL);
 	engine->RegisterGlobalFunction("float sound_capture_elapsed()", asFUNCTION(script_capture_elapsed), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void sound_environment_commit()", asFUNCTION(script_env_commit), asCALL_CDECL);

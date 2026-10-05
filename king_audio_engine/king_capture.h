@@ -68,6 +68,15 @@ static FMOD_RESULT F_CALL capture_dsp_process(FMOD_DSP_STATE* state, unsigned in
 		} else {
 			// Out of room. Stop recording rather than wrap: a truncated capture
 			// is readable, a wrapped one is a lie about when things happened.
+			//
+			// !!! BURADA DOSYA YAZILAMAZ !!! Bu ses ipligi; fopen/fwrite onu
+			// bloklar ve miksi bozar. Bayragi kaldirmakla yetiniyoruz ve oyun
+			// ipligi onu gorup stop() cagiriyor (sound_capture_full).
+			// stop() zaten "artik kosmuyor ama veri var" durumunu dogru
+			// isliyor, yani veri KAYIP DEGIL -- ama bayrak script tarafindan
+			// okunmazsa kullanici dolmayi ancak baska bir sey "kayit yok"
+			// dediginde anlar, ve o anda Shift+F1 YENI kayit baslatip tamponu
+			// sifirlar. Olculdu: kullanici tam bunu yasadi.
 			g_capture_active.store(false, std::memory_order_relaxed);
 			g_capture_full.store(true, std::memory_order_relaxed);
 		}
