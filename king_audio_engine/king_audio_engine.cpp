@@ -191,6 +191,11 @@ yol aynen duruyor ve iki yol kulakla/olcumle karsilastirilabiliyor. */
 static double get_clamped_count() { return (double)g_clamped_count.load(std::memory_order_relaxed); }
 static double get_clamped_last() { return (double)g_clamped_last_block.load(std::memory_order_relaxed); }
 static double get_over_count() { return (double)g_over_count.load(std::memory_order_relaxed); }
+static std::string get_peak_sound_name() {
+	int i = g_peak_sound_id.load(std::memory_order_relaxed);
+	if (i < 0 || i >= KING_AD_SAYISI) return std::string("-");
+	return std::string(g_sound_names[i]);
+}
 static float get_hrtf_raw_peak() { return g_hrtf_raw_peak.load(std::memory_order_relaxed); }
 static void set_hrtf_raw_peak(float v) { g_hrtf_raw_peak.store(v, std::memory_order_relaxed); }
 static float get_hrtf_in_peak() { return g_hrtf_in_peak.load(std::memory_order_relaxed); }
@@ -433,6 +438,7 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("double get_king_clamped_count() property", asFUNCTION(get_clamped_count), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_clamped_last() property", asFUNCTION(get_clamped_last), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_over_count() property", asFUNCTION(get_over_count), asCALL_CDECL);
+	engine->RegisterGlobalFunction("string get_king_peak_sound_name() property", asFUNCTION(get_peak_sound_name), asCALL_CDECL);
 	engine->RegisterGlobalFunction("float get_king_hrtf_raw_peak() property", asFUNCTION(get_hrtf_raw_peak), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_hrtf_raw_peak(float) property", asFUNCTION(set_hrtf_raw_peak), asCALL_CDECL);
 	engine->RegisterGlobalFunction("float get_king_hrtf_in_peak() property", asFUNCTION(get_hrtf_in_peak), asCALL_CDECL);

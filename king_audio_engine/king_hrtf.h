@@ -51,6 +51,9 @@ struct hrtf_shared_data {
 	king_sound tarafinda yapiliyor; DSP onu yalniz okuyor.
 	*/
 	std::atomic<void*> ipl_source{nullptr};
+	/* Bu sesin ad tablosundaki kimligi (king_common.h). DSP ipligi yalnizca
+	bu INT i okuyup tepe rekoru kirildiginda saklar; string e hic dokunmaz. */
+	std::atomic<int> snd_id{-1};
 };
 
 struct hrtf_dsp_instance {
@@ -721,8 +724,11 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 			const float a2 = outbuffer[i] < 0.0f ? -outbuffer[i] : outbuffer[i];
 			if (a2 > en) en = a2;
 		}
-		if (en > g_hrtf_out_peak.load(std::memory_order_relaxed))
+		if (en > g_hrtf_out_peak.load(std::memory_order_relaxed)) {
 			g_hrtf_out_peak.store(en, std::memory_order_relaxed);
+			/* Rekoru KIM kirdi: sebep genellikle buradan cikiyor. */
+			g_peak_sound_id.store(shared ? shared->snd_id.load(std::memory_order_relaxed) : -1, std::memory_order_relaxed);
+		}
 	}
 
 

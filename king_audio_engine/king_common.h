@@ -983,6 +983,40 @@ ama out buyukse bizim capraz gecis uretiyor. */
 static std::atomic<float> g_hrtf_raw_peak(0.0f);
 
 /*
+TEPEYI KIRAN SESIN ADI -- "hangi ses patliyor" sorusu.
+
+NEDEN: patlamanin YERI kesinlesti (iplBinauralEffectApply, 0.15 -> 9.23, 61
+kat) ama HANGI ses oldugu bilinmiyor, ve sebep genellikle oradan cikar: her
+seferinde ayni dosya ise dosyanin kendisi, hep bear_voice ise msound yolu,
+bir okyanus src'si ise range/kirpma yolu. Bes farkli sim yazdim ve hicbiri
+uretemedi; tahmin etmeyi birakip sormak gerekiyor.
+
+TASARIM: DSP ipligi yalnizca bir INT saklar (ses kimligi). Adlar sabit boyutlu
+bir tabloda ve YALNIZCA oyun ipligi yaziyor (ses yuklenirken), yalnizca oyun
+ipligi okuyor (rapor aninda) -- yani DSP ipliginden string'e hic dokunulmuyor.
+512 giris, FMOD_System_SetSoftwareChannels(512) ile ayni tavan.
+*/
+static const int KING_AD_SAYISI = 512;
+static char g_sound_names[KING_AD_SAYISI][64];
+static std::atomic<int> g_sound_name_next(0);
+static std::atomic<int> g_peak_sound_id(-1);
+
+static int king_ad_kaydet(const std::string& ad) {
+	int i = g_sound_name_next.fetch_add(1, std::memory_order_relaxed) % KING_AD_SAYISI;
+	size_t n = ad.size();
+	if (n > 62) {
+		/* Uzun yollarda SON parca anlamli olan: "sounds/bear_voice12.ogg"
+		kesilince basi degil sonu lazim. */
+		memcpy(g_sound_names[i], ad.c_str() + (n - 62), 62);
+		g_sound_names[i][62] = 0;
+	} else {
+		memcpy(g_sound_names[i], ad.c_str(), n);
+		g_sound_names[i][n] = 0;
+	}
+	return i;
+}
+
+/*
 HRTF BLOK TESHIS SAYACLARI (2026-10-05). Okunur, hicbir seyi degistirmez.
 
 NEDEN: esikli bypass duzeltildikten sonra kalan sureksizliklerin hepsi blok

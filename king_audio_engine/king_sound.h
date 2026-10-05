@@ -697,6 +697,9 @@ public:
 		// returns, so nothing needs to be kept.
 		if (mode & FMOD_CREATESTREAM) stream_info = info;
 		loaded_filename = filename;
+		/* Ad tablosuna kaydet: tepeyi kiran sesin adini bildirmek icin
+		(king_common.h). Yalniz oyun ipligi, yalniz yukleme aninda. */
+		if (hrtf_direction) hrtf_direction->snd_id.store(king_ad_kaydet(filename), std::memory_order_relaxed);
 		return true;
 	}
 
@@ -713,6 +716,9 @@ public:
 			mem_mode | FMOD_LOOP_OFF | FMOD_2D | extra_flags, &exinfo, &fmod_sound);
 		if (result != FMOD_OK) { pack_data_buffer.clear(); return false; }
 		loaded_filename = filename;
+		/* Ad tablosuna kaydet: tepeyi kiran sesin adini bildirmek icin
+		(king_common.h). Yalniz oyun ipligi, yalniz yukleme aninda. */
+		if (hrtf_direction) hrtf_direction->snd_id.store(king_ad_kaydet(filename), std::memory_order_relaxed);
 		return true;
 	}
 
@@ -749,6 +755,9 @@ public:
 			FMOD_CREATESTREAM | FMOD_LOOP_OFF | FMOD_2D, nullptr, &fmod_sound);
 		if (result != FMOD_OK) return false;
 		loaded_filename = filename;
+		/* Ad tablosuna kaydet: tepeyi kiran sesin adini bildirmek icin
+		(king_common.h). Yalniz oyun ipligi, yalniz yukleme aninda. */
+		if (hrtf_direction) hrtf_direction->snd_id.store(king_ad_kaydet(filename), std::memory_order_relaxed);
 		return true;
 	}
 
@@ -765,6 +774,9 @@ public:
 			FMOD_CREATESTREAM | FMOD_LOOP_OFF | FMOD_2D, nullptr, &fmod_sound);
 		if (result != FMOD_OK) return false;
 		loaded_filename = filename;
+		/* Ad tablosuna kaydet: tepeyi kiran sesin adini bildirmek icin
+		(king_common.h). Yalniz oyun ipligi, yalniz yukleme aninda. */
+		if (hrtf_direction) hrtf_direction->snd_id.store(king_ad_kaydet(filename), std::memory_order_relaxed);
 		return true;
 	}
 
@@ -782,6 +794,9 @@ public:
 			FMOD_LOOP_OFF | FMOD_2D, nullptr, &fmod_sound);
 		if (result != FMOD_OK) return false;
 		loaded_filename = filename;
+		/* Ad tablosuna kaydet: tepeyi kiran sesin adini bildirmek icin
+		(king_common.h). Yalniz oyun ipligi, yalniz yukleme aninda. */
+		if (hrtf_direction) hrtf_direction->snd_id.store(king_ad_kaydet(filename), std::memory_order_relaxed);
 		return true;
 	}
 
@@ -799,6 +814,9 @@ public:
 			FMOD_LOOP_OFF | FMOD_2D, nullptr, &fmod_sound);
 		if (result != FMOD_OK) return false;
 		loaded_filename = filename;
+		/* Ad tablosuna kaydet: tepeyi kiran sesin adini bildirmek icin
+		(king_common.h). Yalniz oyun ipligi, yalniz yukleme aninda. */
+		if (hrtf_direction) hrtf_direction->snd_id.store(king_ad_kaydet(filename), std::memory_order_relaxed);
 		return true;
 	}
 
