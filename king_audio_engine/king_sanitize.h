@@ -158,9 +158,28 @@ static void init_sanitize_dsp_desc() {
 	g_sanitize_dsp_desc.process = sanitize_dsp_process;
 }
 
-/* Master zincirinin BASINA takar. Cagiran yer king_init: EQ ve limiter
-eklendikten SONRA cagrilmali, cunku DSP_HEAD her seferinde en basa ekliyor --
-yani en son eklenen en onde kosar ve bizim once kosmamiz gerekiyor. */
+/*
+!!! DSP_TAIL, DSP_HEAD DEGIL !!! (2026-10-05, olculdu ve duzeltildi)
+
+Ilk surum DSP_HEAD kullaniyordu ve yorumunda "en son eklenen en onde kosar"
+yaziyordu. YANLISTI. FMOD'da (fmod_common.h:596-601) zincir su yonde:
+
+    girisler -> DSP_TAIL (-3) -> FADER (-2) -> ... -> DSP_HEAD (-1) -> cikis
+
+yani HEAD zincirin CIKIS ucu ve oraya eklenen sey EN SON kosar. Temizleyici
+boylece LIMITER'DAN SONRA kosuyordu ve zaten kisilmis ciktiyi (<= 0.944)
+goruyordu -- hicbir seyi yakalayamazdi.
+
+BU SESSIZCE YANLIS OLCUM URETTI: kullanici 347 ve 134 saniyelik iki avda
+artefakti duydu, kesme sayaci iki kez de SIFIR dedi ve ben "demek deger 2.0'i
+asmiyor" diye rapor ettim. Oysa ayni kayitta limiter TEK BIR 50 ms adiminda
+42 dB kisiyordu (t=112.20 tepe 0.9440 -> t=112.25 -55.2 dB), yani girisin
+genligi ~119'du. Sayac onu goremiyordu cunku yanlis yerdeydi.
+
+TAIL'e takmak girislerin toplandigi noktaya, fader ve EQ/limiter'dan ONCE
+koyuyor -- yani ham toplami gorur, devasa degeri keser ve limiter o darbeyi
+hic gormez.
+*/
 static void king_sanitize_attach() {
 	if (!g_system || g_sanitize_dsp) return;
 	init_sanitize_dsp_desc();
@@ -175,5 +194,5 @@ static void king_sanitize_attach() {
 		g_sanitize_dsp = nullptr;
 		return;
 	}
-	FMOD_ChannelGroup_AddDSP(master, FMOD_CHANNELCONTROL_DSP_HEAD, g_sanitize_dsp);
+	FMOD_ChannelGroup_AddDSP(master, FMOD_CHANNELCONTROL_DSP_TAIL, g_sanitize_dsp);
 }
