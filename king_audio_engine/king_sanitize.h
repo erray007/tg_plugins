@@ -47,6 +47,16 @@ ipliginden yazilip oyun ipliginden okunuyor, o yuzden atomik. */
 static std::atomic<unsigned long long> g_nonfinite_count(0);
 static std::atomic<unsigned long long> g_nonfinite_last_block(0);
 static std::atomic<unsigned long long> g_sanitize_blocks(0);
+/* Sonlu ama tavani asan ornekler: ayri sayilıyor, cunku NaN ile devasa deger
+AYRI arizalar ve hangisinin oldugunu bilmek kaynagi daraltiyor. */
+static std::atomic<unsigned long long> g_clamped_count(0);
+static std::atomic<unsigned long long> g_clamped_last_block(0);
+/* Gorulen en buyuk genlik (kesilmeden once). "En kotu ne gordun" sorusu. */
+static std::atomic<float> g_peak_seen(0.0f);
+/* Kesme tavani. 2.0 = +6 dBFS. Mesru miks limiter'dan once 1.0'i gecebilir;
+2.0'i asmasi icin bir sey patlamis olmali. Gereksiz kesme yaptigi olculurse
+script'ten yukari cekilebilir. */
+static float g_sanitize_ceiling = 2.0f;
 
 static FMOD_RESULT F_CALL sanitize_dsp_process(FMOD_DSP_STATE* state, unsigned int length,
 	const FMOD_DSP_BUFFER_ARRAY* inbufferarray, FMOD_DSP_BUFFER_ARRAY* outbufferarray,
@@ -76,15 +86,64 @@ static FMOD_RESULT F_CALL sanitize_dsp_process(FMOD_DSP_STATE* state, unsigned i
 		return FMOD_OK;
 	}
 
-	unsigned int bozuk = 0;
+	/*
+	NaN YETMEZ -- SONLU AMA DEVASA DEGERLER DE KESILMELI. (2026-10-05, olculdu)
+
+	Kullanicinin isaretledigi olayda (kayit t=157.61) NaN sayaci SIFIR kaldi ama
+	su oldu:
+	    t=157.6030  SAG kanal 30251/32768 = 0.923'e sicradi
+	    t=157.6130  SOL kanal 30934 = 0.9440'a CIVILENDI, SAG 1572'ye cokdu
+	    t=157.6140  SOL 30934        t=157.6160  SOL 30934
+	    t=157.6290  ikisi birden 300-1300'e dustu
+	0.9440 TAM OLARAK master limiter'in tavani (CEILING -0.5 dB ->
+	10^(-0.5/20) = 0.9441). Yani limiter tavanina dayanmis, sonra kazanci
+	kisip butun miksi 20 dB asagi cekmis ve saniyelerce orada tutmus
+	(RELEASETIME 1000 ms). Kullanicinin iki tarifi de bu: tavana dayanan kisa
+	patlama "CD takilmasi", ardindan gelen kisilma "sesler azaldi".
+
+	Limiter'in 20 dB kismasi icin tavanin ~20 dB ustunde bir tepe gormesi
+	gerekir, yani genligi ~9-10 olan bir ornek. Sonlu oldugu icin isfinite
+	kontrolu onu GECIRIYORDU.
+
+	Mesru bir miks limiter'dan ONCE 1.0'i gecebilir -- limiter tam bunun icin
+	var. Ama 2.0'i (+6 dBFS) asmasi icin ya cok sayida ses ayni fazda toplanmali
+	ya da bir sey patlamis olmali. Tavan script'ten ayarlanabilir
+	(king_sanitize_ceiling) ki gereksiz kesme yaptigi anlasilirsa yukari
+	cekilebilsin.
+
+	Kesmenin bozulmasi, saniyelerce 20 dB kisilmaya gore cok daha iyi bir takas:
+	biri tek bir blogu etkiler, oburu butun miksi saniyelerce.
+
+	AYRICA TEPE OLCULUYOR: kesilen en buyuk genlik kaydediliyor. Bir dahaki
+	olayda buyuklugu bilmek "10 kat kazanc" ile "1000 kat iraksama" arasini
+	ayirir -- yani kaynagi daraltir.
+	*/
+	unsigned int bozuk = 0, kesik = 0;
+	const float tavan = g_sanitize_ceiling;
+	float en_buyuk = 0.0f;
 	for (unsigned int i = 0; i < samples; i++) {
 		float v = in[i];
 		if (!std::isfinite(v)) { v = 0.0f; bozuk++; }
+		else {
+			const float a = (v < 0.0f) ? -v : v;
+			if (a > en_buyuk) en_buyuk = a;
+			if (a > tavan) { v = (v < 0.0f) ? -tavan : tavan; kesik++; }
+		}
 		out[i] = v;
 	}
 	if (bozuk) {
 		g_nonfinite_count.fetch_add(bozuk, std::memory_order_relaxed);
 		g_nonfinite_last_block.store(blok, std::memory_order_relaxed);
+	}
+	if (kesik) {
+		g_clamped_count.fetch_add(kesik, std::memory_order_relaxed);
+		g_clamped_last_block.store(blok, std::memory_order_relaxed);
+	}
+	/* Tepe her blokta DEGIL, yalnizca rekor kirildiginda guncelleniyor: oyun
+	ipligi onu nadiren okuyor ve "en kotu ne gordun" sorusunun cevabi lazim. */
+	{
+		float eski = g_peak_seen.load(std::memory_order_relaxed);
+		if (en_buyuk > eski) g_peak_seen.store(en_buyuk, std::memory_order_relaxed);
 	}
 	return FMOD_OK;
 }

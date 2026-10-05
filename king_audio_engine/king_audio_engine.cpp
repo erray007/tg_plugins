@@ -184,6 +184,12 @@ yol aynen duruyor ve iki yol kulakla/olcumle karsilastirilabiliyor. */
  olmadigini TAHMIN etmek yerine olcmek icin: sifirdan buyukse mikse gecersiz
  ornek girdi ve temizlendi. last_block kacinci miks blogunda oldugunu soyler,
  yani olayi kayitta bulmaya yarar. */
+static double get_clamped_count() { return (double)g_clamped_count.load(std::memory_order_relaxed); }
+static double get_clamped_last() { return (double)g_clamped_last_block.load(std::memory_order_relaxed); }
+static float get_peak_seen() { return g_peak_seen.load(std::memory_order_relaxed); }
+static void set_peak_seen(float v) { g_peak_seen.store(v, std::memory_order_relaxed); }
+static float get_sanitize_ceiling() { return g_sanitize_ceiling; }
+static void set_sanitize_ceiling(float v) { g_sanitize_ceiling = (v < 1.0f) ? 1.0f : v; }
 static double get_nonfinite_count() { return (double)g_nonfinite_count.load(std::memory_order_relaxed); }
 static double get_nonfinite_last() { return (double)g_nonfinite_last_block.load(std::memory_order_relaxed); }
 static bool get_occlusion_resonant() { return g_occlusion_resonant; }
@@ -413,6 +419,12 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("void set_king_global_hrtf(bool) property", asFUNCTION(set_global_hrtf), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_realistic_distance() property", asFUNCTION(get_realistic_distance), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void set_king_realistic_distance(bool) property", asFUNCTION(set_realistic_distance), asCALL_CDECL);
+	engine->RegisterGlobalFunction("double get_king_clamped_count() property", asFUNCTION(get_clamped_count), asCALL_CDECL);
+	engine->RegisterGlobalFunction("double get_king_clamped_last() property", asFUNCTION(get_clamped_last), asCALL_CDECL);
+	engine->RegisterGlobalFunction("float get_king_peak_seen() property", asFUNCTION(get_peak_seen), asCALL_CDECL);
+	engine->RegisterGlobalFunction("void set_king_peak_seen(float) property", asFUNCTION(set_peak_seen), asCALL_CDECL);
+	engine->RegisterGlobalFunction("float get_king_sanitize_ceiling() property", asFUNCTION(get_sanitize_ceiling), asCALL_CDECL);
+	engine->RegisterGlobalFunction("void set_king_sanitize_ceiling(float) property", asFUNCTION(set_sanitize_ceiling), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_nonfinite_count() property", asFUNCTION(get_nonfinite_count), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_nonfinite_last() property", asFUNCTION(get_nonfinite_last), asCALL_CDECL);
 	engine->RegisterGlobalFunction("bool get_king_occlusion_resonant() property", asFUNCTION(get_occlusion_resonant), asCALL_CDECL);
