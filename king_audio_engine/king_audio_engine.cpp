@@ -201,6 +201,7 @@ on bir havuz var (p, sourcepool, musicpool, play_pool, distpool, itempool,
 mpool, custompool, vp, ambpool, firepool) ve msound sayisi yalnizca birini
 sayiyor. FMOD'un kendi sayaci hepsini birden soyler.
 */
+static double get_uyanma_count() { return (double)g_hrtf_uyanma.load(std::memory_order_relaxed); }
 static double get_iraksama_count() { return (double)g_hrtf_iraksama.load(std::memory_order_relaxed); }
 static float get_iraksama_peak() { return g_hrtf_iraksama_tepe.load(std::memory_order_relaxed); }
 static std::string get_iraksama_name() {
@@ -463,6 +464,7 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("double get_king_clamped_count() property", asFUNCTION(get_clamped_count), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_clamped_last() property", asFUNCTION(get_clamped_last), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_over_count() property", asFUNCTION(get_over_count), asCALL_CDECL);
+	engine->RegisterGlobalFunction("double get_king_uyanma_count() property", asFUNCTION(get_uyanma_count), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_iraksama_count() property", asFUNCTION(get_iraksama_count), asCALL_CDECL);
 	engine->RegisterGlobalFunction("float get_king_iraksama_peak() property", asFUNCTION(get_iraksama_peak), asCALL_CDECL);
 	engine->RegisterGlobalFunction("string get_king_iraksama_name() property", asFUNCTION(get_iraksama_name), asCALL_CDECL);

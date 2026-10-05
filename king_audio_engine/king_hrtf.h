@@ -140,6 +140,29 @@ struct hrtf_dsp_instance {
 	*/
 	float bypass_w;
 	bool bypass_w_valid;
+	/*
+	!!! BINAURAL EFEKT UYKUDA MIYDI? !!! (2026-10-05, kullanicinin tarifi
+	mekanizmayi verdi: "su yuzune cikip yaklastigimda surekli uyari verdi ve
+	cizirtilar asiri oldu")
+
+	Su altinda oyuncu underwater src kutusunun ICINDE (z -100..-1). Havuz
+	kaynagi dinleyiciye TAM oturtuyor, yani mesafe 0, yani spatial_blend ~0,
+	yani DSP KURU HIZLI YOLA dusuyor. O yol return ediyor ve
+	iplBinauralEffectApply HIC CAGRILMIYOR -- su altinda kaldigin sure boyunca,
+	dakikalarca.
+
+	Sonra yuzeye cikinca mesafe sifirdan cikiyor, blend yukseliyor ve efekt
+	UZUN BIR ARADAN SONRA yeniden cagriliyor. Steam Audio'nun binaural efekti
+	overlap-add yapiyor ve kodun kendi yorumunun dedigi gibi "interpolation
+	state advances one frame per call" -- yani surekli cagrilmayi varsayiyor.
+	Binlerce cagri atlanmis bir efekti yeniden surmek tam olarak ic durum
+	bozulmasi demek, ve olculen sey de bu: giris 0.219, cikis 15.864 (72 kat).
+
+	Bu bayrak efektin cagrilmadigi her blokta kalkiyor; yeniden cagrilmadan
+	ONCE efekt sifirlanip bayrak indiriliyor. Boylece uykudan her donus temiz
+	bir durumla basliyor.
+	*/
+	bool effect_idle;
 	// Girisler susunca HRTF suzgecinin ARTCI yaniti hala devam ediyor olabilir;
 	// bu bayrak onu bosaltmayi surdurmek icin.
 	IPLAudioEffectState last_state;
@@ -413,6 +436,11 @@ static FMOD_RESULT F_CALL hrtf_dsp_process(FMOD_DSP_STATE* state, unsigned int l
 					outbuffer[i * outchannels + c] = (inchannels > 0) ? inbuffer[i * inchannels + (c % inchannels)] : 0.0f;
 			}
 		}
+		/* Efekt BU BLOKTA cagrilmadi -- uyandiginda sifirlanmasi gerekecek.
+		Gerekcesi hrtf_dsp_instance::effect_idle notunda: su altinda bu dal
+		dakikalarca kosuyor ve efekt binlerce cagri atliyor. */
+		inst->effect_idle = true;
+		hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
 		return FMOD_OK;
 	}
 
@@ -568,6 +596,11 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 		}
 		// Nothing convolutional here, so there is no tail to drain afterwards.
 		inst->last_state = IPL_AUDIOEFFECTSTATE_TAILCOMPLETE;
+		/* Pan yolu da binaural efekti CAGIRMIYOR: HRTF sonradan acilirsa efekt
+		uykudan donmus olacak ve sifirlanmasi gerekecek (effect_idle notuna
+		bak). Kullanici HRTF'i oyun ici ayardan acip kapatabiliyor. */
+		inst->effect_idle = true;
+		hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
 		return FMOD_OK;
 	}
 
@@ -620,6 +653,18 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 	//
 	// The direction was settled once for the whole block above and every piece
 	// reuses it, so splitting changes nothing about the spatialisation.
+	/*
+	UYKUDAN DONUS: efekt bu bloktan once cagrilmadiysa ic durumu bayat; once
+	sifirla. Gerekcesi ve olculen belirti effect_idle notunda (su yuzune cikis,
+	giris 0.219 -> cikis 15.864). Yon yumusatmasi da gecersiz kilinir ki yon
+	bayat bir yerden kayarak gelmesin.
+	*/
+	if (inst->effect_idle) {
+		if (inst->effect_l) iplBinauralEffectReset(inst->effect_l);
+		inst->sm_valid = false;
+		inst->effect_idle = false;
+		g_hrtf_uyanma.fetch_add(1, std::memory_order_relaxed);
+	}
 	if (outchannels == 2) {
 		for (unsigned int done = 0; done < length; ) {
 			unsigned int frames = length - done;
