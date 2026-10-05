@@ -1001,6 +1001,15 @@ static char g_sound_names[KING_AD_SAYISI][64];
 static std::atomic<int> g_sound_name_next(0);
 static std::atomic<int> g_peak_sound_id(-1);
 
+/*
+IRAKSAMA SAYACLARI (king_hrtf.h'deki "IRAKSAMA YAKALA VE KURTAR" notuna bak).
+Kac kez yakalandi, en buyuk hangi degerde ve hangi seste. Bir korumanin kac kez
+devreye girdigini bilmeden "duzeldi" denemez.
+*/
+static std::atomic<unsigned long long> g_hrtf_iraksama(0);
+static std::atomic<float> g_hrtf_iraksama_tepe(0.0f);
+static std::atomic<int> g_hrtf_iraksama_id(-1);
+
 static int king_ad_kaydet(const std::string& ad) {
 	int i = g_sound_name_next.fetch_add(1, std::memory_order_relaxed) % KING_AD_SAYISI;
 	size_t n = ad.size();

@@ -201,6 +201,15 @@ on bir havuz var (p, sourcepool, musicpool, play_pool, distpool, itempool,
 mpool, custompool, vp, ambpool, firepool) ve msound sayisi yalnizca birini
 sayiyor. FMOD'un kendi sayaci hepsini birden soyler.
 */
+static double get_iraksama_count() { return (double)g_hrtf_iraksama.load(std::memory_order_relaxed); }
+static float get_iraksama_peak() { return g_hrtf_iraksama_tepe.load(std::memory_order_relaxed); }
+static std::string get_iraksama_name() {
+	int i = g_hrtf_iraksama_id.load(std::memory_order_relaxed);
+	if (i < 0 || i >= KING_AD_SAYISI) return std::string("-");
+	return std::string(g_sound_names[i]);
+}
+static bool script_anlik_yaz(const std::string& yol) { return king_anlik_yaz(yol); }
+static bool script_anlik_hazir() { return g_anlik_hazir.load(std::memory_order_relaxed); }
 static int get_playing_channels() {
 	if (!g_system) return 0;
 	int n = 0;
@@ -454,6 +463,11 @@ static void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("double get_king_clamped_count() property", asFUNCTION(get_clamped_count), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_clamped_last() property", asFUNCTION(get_clamped_last), asCALL_CDECL);
 	engine->RegisterGlobalFunction("double get_king_over_count() property", asFUNCTION(get_over_count), asCALL_CDECL);
+	engine->RegisterGlobalFunction("double get_king_iraksama_count() property", asFUNCTION(get_iraksama_count), asCALL_CDECL);
+	engine->RegisterGlobalFunction("float get_king_iraksama_peak() property", asFUNCTION(get_iraksama_peak), asCALL_CDECL);
+	engine->RegisterGlobalFunction("string get_king_iraksama_name() property", asFUNCTION(get_iraksama_name), asCALL_CDECL);
+	engine->RegisterGlobalFunction("bool king_anlik_hazir()", asFUNCTION(script_anlik_hazir), asCALL_CDECL);
+	engine->RegisterGlobalFunction("bool king_anlik_yaz(const string &in)", asFUNCTION(script_anlik_yaz), asCALL_CDECL);
 	engine->RegisterGlobalFunction("int get_king_playing_channels() property", asFUNCTION(get_playing_channels), asCALL_CDECL);
 	engine->RegisterGlobalFunction("string get_king_peak_sound_name() property", asFUNCTION(get_peak_sound_name), asCALL_CDECL);
 	engine->RegisterGlobalFunction("float get_king_hrtf_raw_peak() property", asFUNCTION(get_hrtf_raw_peak), asCALL_CDECL);

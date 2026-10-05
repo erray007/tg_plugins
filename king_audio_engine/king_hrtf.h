@@ -723,6 +723,74 @@ inst->sm_x += (tgt_x - inst->sm_x) * ease;
 	Ayni desen pan yolunda zaten var (asagidaki kazanc rampasi) ve orada
 	olculmustu: blok basina sabit kazanc 103 olay, ornek ornek rampa 17.
 	*/
+	/*
+	!!! IRAKSAMA YAKALA VE KURTAR !!! (2026-10-05, OLCULDU)
+
+	iplBinauralEffectApply bazen girisinin ON KATLARINI uretiyor. Kullanicinin
+	oyun ici olcumu, olcum deligi kapatildiktan sonra tartismasiz:
+	    HRTF_GIRIS=0.219  HRTF_HAM=15.864  TEK_KAYNAK=15.864  OLAY_TEPESI=15.875
+	    PATLAYAN_SES=bear_voice14.ogg   KANAL=30   ornek=452, sonra 419
+	Yani 72 KAT, ~19 ms boyunca, ve KANAL=30 oldugu icin toplam DEGIL: tek
+	kaynak miksin tamami (master 15.875 ~= tek kaynak 15.864). Hep HAREKETLI
+	sesler (bear_voice*), hic durgun ambiyans degil -- kullanicinin bastan beri
+	soyledigi sey.
+
+	Bir konvolusyon girisinin 72 katini uretemez; bu IC DURUM bozulmasidir ve
+	bozulan yer bizim kodumuz degil, Steam Audio'nun efektinin ici. Alti sim
+	yazildi (tek kaynak, ziplayan, donen, 50 ayi, gercek msound yolu, tek
+	atimli tetikleme, duraklat/devam, max_distance kapisi) ve HICBIRI uretmedi;
+	blok uzunlugu da hep 512=frame_size cikti, yani kismi kare de degil.
+
+	Kok nedeni bulamadigimiz icin ARIZAYI YAKALIYORUZ: cikis girise gore makul
+	bir siniri asiyorsa efekti sifirla ve O BLOK ICIN kuru sinyale don. Artefakt
+	boylece 72 katlik bir patlama yerine tek bloklik (10 ms) kuru ses oluyor --
+	duyulmayacak kadar kisa, ve efekt kendini onariyor.
+
+	SINIR NEDEN 4x + 1.5: HRTF mesru olarak ~2x kazanc verebilir (kulak kepcesi
+	rezonansi, HRTFNORMTYPE_NONE ile ham HRIR; sentetik olcumde 1.47-1.9x
+	gorulduk). 4x o tavanin iki kati, yani mesru hicbir blogu yakalamaz.
+	Mutlak 1.5 tabani, girisin cok sessiz oldugu durumlar icin: 0.001'lik bir
+	girisin 4 kati 0.004 eder ve orada esik anlamsiz kalirdi.
+	*/
+	if (outchannels == 2) {
+		float giris_tepe = 0.0f, cikis_tepe = 0.0f;
+		for (unsigned int i = 0; i < length; i++) {
+			for (int c = 0; c < inchannels; c++) {
+				float a = inbuffer[i * inchannels + c];
+				if (a < 0.0f) a = -a;
+				if (a > giris_tepe) giris_tepe = a;
+			}
+			float l = outbuffer[i * 2 + 0]; if (l < 0.0f) l = -l;
+			float r = outbuffer[i * 2 + 1]; if (r < 0.0f) r = -r;
+			if (l > cikis_tepe) cikis_tepe = l;
+			if (r > cikis_tepe) cikis_tepe = r;
+		}
+		float sinir = giris_tepe * 4.0f;
+		if (sinir < 1.5f) sinir = 1.5f;
+		if (cikis_tepe > sinir) {
+			/* Kuru sinyale don: bu blok HRTF'siz duyulur, yani yonu bir an
+			kaybeder. Alternatifi 72 katlik bir patlama; takas acik. */
+			for (unsigned int i = 0; i < length; i++) {
+				const float dl = (inchannels >= 1) ? inbuffer[i * inchannels + 0] : 0.0f;
+				const float dr = (inchannels >= 2) ? inbuffer[i * inchannels + 1] : dl;
+				outbuffer[i * 2 + 0] = dl;
+				outbuffer[i * 2 + 1] = dr;
+			}
+			/* Efekti sifirla ve yon yumusatmasini da gecersiz kil: bozuk durum
+			bir sonraki bloga tasinmasin ve yon dogru yerden yeniden baslasin. */
+			if (inst->effect_l) iplBinauralEffectReset(inst->effect_l);
+			inst->sm_valid = false;
+			inst->bypass_w_valid = false;
+			g_hrtf_iraksama.fetch_add(1, std::memory_order_relaxed);
+			g_hrtf_iraksama_tepe.store(cikis_tepe, std::memory_order_relaxed);
+			g_hrtf_iraksama_id.store(shared ? shared->snd_id.load(std::memory_order_relaxed) : -1,
+				std::memory_order_relaxed);
+			inst->bypass_w = bypass_tgt;
+			hrtf_cikis_tepesi(outbuffer, length, outchannels, shared);
+			return FMOD_OK;
+		}
+	}
+
 	if (outchannels == 2 && (inst->bypass_w != 0.0f || bypass_tgt != 0.0f)) {
 		const float inv = (length > 0) ? (1.0f / (float)length) : 0.0f;
 		const float dw = (bypass_tgt - inst->bypass_w) * inv;
