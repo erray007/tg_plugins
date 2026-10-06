@@ -1,0 +1,27 @@
+Import("env")
+
+import os
+
+plugin_env = env.Clone()
+
+# FMOD and Steam Audio headers. phonon.h is already on the default include
+# path; FMOD's SDK is referenced in place rather than copied into the plugin.
+fmod_root = os.path.join(env.Dir("#").abspath, "FMOD Studio API Windows", "api", "core")
+plugin_env.Append(CPPPATH = [os.path.join(fmod_root, "inc")])
+plugin_env.Append(LIBPATH = [os.path.join(fmod_root, "lib", "x64")])
+
+# nvgt_plugin.h lives in src; scriptarray is needed for any string[] return.
+plugin_env.Append(CPPPATH = ['#ASAddon/plugin', '#src'])
+
+scriptarray = plugin_env.SharedObject("tga_scriptarray", "#ASAddon/plugin/scriptarray.cpp")
+
+if plugin_env.get("no_shared_plugins", ARGUMENTS.get("no_shared_plugins", "0")) == "0":
+	libs = ["fmod_vc", "phonon"]
+	if plugin_env["PLATFORM"] == "win32": libs += ["user32"]
+	plugin_env.SharedLibrary("#release/lib/tg_audio", ["tg_audio.cpp", scriptarray], LIBS = libs)
+
+static = plugin_env.Object("tg_audio_static", "tg_audio.cpp",
+	CPPDEFINES = list(plugin_env["CPPDEFINES"]) + [("NVGT_PLUGIN_STATIC", "tg_audio")])
+static = plugin_env.StaticLibrary("#build/lib/tg_audio", [static])
+static = [static, "fmod_vc", "phonon"]
+Return("static")
