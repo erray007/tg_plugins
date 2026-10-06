@@ -48,10 +48,44 @@ struct tga_sound {
 	and released handles from the previous system. */
 	bool olu() const { return !g_tga_system || nesil != g_tga_generation; }
 
-	bool load(const std::string& p) {
+	/* Resolves through a PACK when there is one, and that is what makes the
+	game audible at all: its sounds are encrypted, so a load that only ever
+	looked at the filesystem would leave tg_audio running and silent - and a
+	silent game cannot show the artefact the capture exists to find.
+
+	An explicit pack wins over the default one, matching what the game
+	expects: set_sound_pack installs a default and sound_pool passes an
+	explicit pack for some calls and none for others.
+
+	A name the pack does not hold FALLS BACK to the filesystem rather than
+	failing. The game mixes packed and loose material, and refusing a loose
+	file because a pack happens to be open would break the cases that work
+	today. */
+	bool load_pack(const std::string& p, tga_pack_base* pack) {
 		if (!g_tga_system) return false;
 		close();
 		tga_drain_pending(false);
+		tga_pack_base* etkin = pack ? pack : g_tga_default_pack;
+		if (etkin && etkin->acik() && etkin->var(p)) {
+			std::vector<char> bellek;
+			if (!etkin->oku(p, bellek) || bellek.empty()) return false;
+			FMOD_CREATESOUNDEXINFO ex{};
+			ex.cbsize = sizeof(ex);
+			ex.length = (unsigned int)bellek.size();
+			/* FMOD_OPENMEMORY copies the buffer, so the decrypted bytes do not
+			have to outlive this call - which also means the plaintext is not
+			kept lying around for every loaded sound. A real streaming path
+			would need FMOD_OPENMEMORY_POINT and the buffer held, and that is
+			the next thing to add here. */
+			if (FMOD_System_CreateSound(g_tga_system, bellek.data(),
+				FMOD_LOOP_OFF | FMOD_2D | FMOD_OPENMEMORY, &ex, &snd) != FMOD_OK) {
+				snd = nullptr;
+				return false;
+			}
+			path = p;
+			nesil = g_tga_generation;
+			return true;
+		}
 		if (FMOD_System_CreateSound(g_tga_system, p.c_str(),
 			FMOD_LOOP_OFF | FMOD_2D, nullptr, &snd) != FMOD_OK) {
 			snd = nullptr;
@@ -61,6 +95,8 @@ struct tga_sound {
 		nesil = g_tga_generation;
 		return true;
 	}
+
+	bool load(const std::string& p) { return load_pack(p, nullptr); }
 
 	bool close() {
 		/* FMOD_System_Close invalidates every sound and channel the system

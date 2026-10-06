@@ -110,45 +110,95 @@ struct tga_mixer {
 };
 static tga_mixer* tga_mixer_factory() { return new tga_mixer(); }
 
-/* ---- packs: stub types ----
+/* ---- packs: real, see tga_pack.h ----
  *
- * The game's sounds live in encrypted packs, so until these work the game is
- * SILENT for packed material even though it runs. That matters for what comes
- * next: the point of running the game on tg_audio is to look for the artefact
- * with the capture, and a silent game cannot show it. Pack support is
- * therefore a prerequisite for that test, not an optional extra - a finding
- * from this pass rather than something known in advance.
+ * These were stubs for one commit and are not any more: the game's sounds are
+ * encrypted and the user's call was that pack support with encryption is
+ * mandatory, because testing the real sounds is the whole point of running the
+ * game on tg_audio.
  *
- * open() deliberately returns FALSE. The old engine's virtual pack returned
- * TRUE for a directory that did not exist and created it, which hid a missing
- * path behind a success; a stub that lies the same way would be worse than one
- * that admits it does nothing. */
-struct tga_pack {
-	int ref = 1;
-	void add_ref() { ref++; }
-	void release() { if (--ref <= 0) delete this; }
+ * king_virtual_pack is the one that matters. It is not a container at all - it
+ * opens sounds from a FOLDER of individually encrypted files, and that is the
+ * game's actual sound source (set_sound_pack installs one as the default pack,
+ * after which every load resolves through it). king_pack is the MAPK container
+ * and is supported too, since sound_pool's signatures take it. */
 
-	bool open(const std::string&, const std::string&) {
-		tga_stub_hit("king_pack.open");
-		return false;
+static tga_virtual_pack* tga_virtual_pack_factory() { return new tga_virtual_pack(); }
+static tga_mapk_pack* tga_mapk_pack_factory() { return new tga_mapk_pack(); }
+
+static bool tga_vp_open(tga_virtual_pack* p, const std::string& dizin, const std::string& pwd) {
+	return p ? p->open(dizin, pwd) : false;
+}
+static bool tga_vp_open1(tga_virtual_pack* p, const std::string& dizin) {
+	return p ? p->open(dizin, std::string()) : false;
+}
+static void tga_vp_close(tga_virtual_pack* p) { if (p) p->close(); }
+static bool tga_vp_active(tga_virtual_pack* p) { return p ? p->acik() : false; }
+static bool tga_vp_exists(tga_virtual_pack* p, const std::string& ad) {
+	return p ? p->var(ad) : false;
+}
+
+static bool tga_kp_open(tga_mapk_pack* p, const std::string& dosya, const std::string& pwd) {
+	return p ? p->open(dosya, pwd) : false;
+}
+static bool tga_kp_open1(tga_mapk_pack* p, const std::string& dosya) {
+	return p ? p->open(dosya, std::string()) : false;
+}
+static void tga_kp_close(tga_mapk_pack* p) { if (p) p->close(); }
+static bool tga_kp_active(tga_mapk_pack* p) { return p ? p->acik() : false; }
+static bool tga_kp_exists(tga_mapk_pack* p, const std::string& ad) {
+	return p ? p->var(ad) : false;
+}
+
+/* Writing into a pack is still a stub: the game only does it in pack_tools,
+ * which is a build-time utility rather than part of playing. */
+static bool tga_kp_add(tga_mapk_pack*, const std::string&, const std::string&) {
+	tga_stub_hit("king_pack.add_file");
+	return false;
+}
+static bool tga_kp_extract(tga_mapk_pack*, const std::string&, const std::string&) {
+	tga_stub_hit("king_pack.extract_file");
+	return false;
+}
+
+/* The file list the game asks for through get_active_pack_file_list(). The
+ * array is built through AngelScript's own string[] type, because a plugin
+ * cannot hand back a std::vector and have the script see an array. */
+static CScriptArray* tga_pack_list_array(tga_pack_base* p) {
+	/* The engine pointer is the one handed to plugin_main and kept, rather
+	than fetched through asGetActiveContext(). One unknown fewer on a path
+	that was crashing the host with a bare system exception, and it also works
+	when there is no active context. */
+	asIScriptEngine* e = g_tga_as_engine;
+	if (!e) return nullptr;
+	/* The declaration is array<string>, NOT string[]. GetTypeInfoByDecl
+	returns null for the latter and CScriptArray::Create(nullptr, ...) then
+	crashes the host - which it did, as a bare system exception with no
+	indication of the cause. Guarded as well as corrected, because a null
+	type must never reach Create. */
+	asITypeInfo* ti = e->GetTypeInfoByDecl("array<string>");
+	if (!ti) return nullptr;
+	std::vector<std::string> ad;
+	if (p) p->liste(ad);
+	CScriptArray* a = CScriptArray::Create(ti, (asUINT)ad.size());
+	if (!a) return nullptr;
+	for (asUINT i = 0; i < (asUINT)ad.size(); i++) {
+		*(std::string*)a->At(i) = ad[i];
 	}
-	bool open_one(const std::string&) { tga_stub_hit("king_pack.open"); return false; }
-	void close() { tga_stub_hit("king_pack.close"); }
-	bool active() const { return false; }
-	bool add_file(const std::string&, const std::string&) {
-		tga_stub_hit("king_pack.add_file");
-		return false;
-	}
-	bool extract_file(const std::string&, const std::string&) {
-		tga_stub_hit("king_pack.extract_file");
-		return false;
-	}
-	bool file_exists(const std::string&) {
-		tga_stub_hit("king_pack.file_exists");
-		return false;
-	}
-};
-static tga_pack* tga_pack_factory() { return new tga_pack(); }
+	return a;
+}
+static CScriptArray* tga_vp_list(tga_virtual_pack* p) { return tga_pack_list_array(p); }
+static CScriptArray* tga_kp_list(tga_mapk_pack* p) { return tga_pack_list_array(p); }
+
+static bool tga_oyun_load_vp(tga_sound* s, const std::string& dosya, tga_virtual_pack* p) {
+	return s ? s->load_pack(dosya, p) : false;
+}
+static bool tga_oyun_load_kp(tga_sound* s, const std::string& dosya, tga_mapk_pack* p) {
+	return s ? s->load_pack(dosya, p) : false;
+}
+
+static void tga_set_default_pack_vp(tga_virtual_pack* p) { tga_set_default_pack_base(p); }
+static void tga_set_default_pack_kp(tga_mapk_pack* p) { tga_set_default_pack_base(p); }
 
 /* ---- sound members the game calls ----
  *
@@ -170,13 +220,16 @@ static tga_pack* tga_pack_factory() { return new tga_pack(); }
  * did nothing. Claiming success is how a missing feature turns into a mystery
  * three layers away. */
 
-static bool tga_oyun_stream_pack(tga_sound* s, const std::string& dosya, tga_pack*) {
+/* Loads from the pack. Still counted, because the STREAMING part is not
+ * implemented - the data is decoded from memory rather than streamed from
+ * disk, which costs memory on long music tracks and nothing else. */
+static bool tga_oyun_stream_vp(tga_sound* s, const std::string& dosya, tga_virtual_pack* p) {
 	tga_stub_hit("sound.stream(pack)");
-	/* Not routed to load(): a pack path is not a filesystem path, so loading
-	it would fail in a way that looks like a missing file. */
-	(void)dosya;
-	(void)s;
-	return false;
+	return s ? s->load_pack(dosya, p) : false;
+}
+static bool tga_oyun_stream_kp(tga_sound* s, const std::string& dosya, tga_mapk_pack* p) {
+	tga_stub_hit("sound.stream(pack)");
+	return s ? s->load_pack(dosya, p) : false;
 }
 
 static bool tga_oyun_stream(tga_sound* s, const std::string& dosya) {

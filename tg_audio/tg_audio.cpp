@@ -5,14 +5,23 @@
  * only. See docs/superpowers/specs/2026-10-05-tg-audio-yeni-motor-design.md
  */
 
+#include <cstdlib>
 #include <string>
 #include "../../src/nvgt_plugin.h"
+/* string[] returns (a pack file list) need the script array type. The
+SConscript already compiles ASAddon/plugin/scriptarray.cpp for exactly this. */
+#include "scriptarray.h"
+
+/* The script engine, kept from plugin_main. Needed to build a string array
+ * for a pack's file list; see tga_pack_list_array. */
+static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_stub.h"
 #include "tga_engine.h"
 #include "tga_capture.h"
 #include "tga_render.h"
 #include "tga_space.h"
 #include "tga_dsp.h"
+#include "tga_pack.h"
 #include "tga_sound.h"
 #include "tga_oyun_api.h"
 
@@ -23,6 +32,27 @@ plugin_main(nvgt_plugin_shared* shared) {
 	prepare_plugin(shared);
 	tga_dsp_init_desc();
 	asIScriptEngine* e = shared->script_engine;
+	/* Kept for the one place that needs the engine outside registration:
+	building a string array for a pack file list. */
+	g_tga_as_engine = e;
+
+	/* THE ARRAY ADDON NEEDS ITS ALLOCATOR SET, and without this line any
+	string[] return crashes the host with a bare system exception.
+	
+	In a DLL plugin nvgt_plugin.h declares asAllocMem and asFreeMem as global
+	function POINTERS that prepare_plugin() fills in. scriptarray.cpp then
+	does `static asALLOCFUNC_t userAlloc = asAllocMem;` - a static
+	initialiser, which runs when the DLL loads, long before prepare_plugin.
+	So the addon captures nullptr and CScriptArray::Create calls it.
+	
+	Found by bisection after the crash gave nothing away: a diagnostic showed
+	the engine pointer valid, both array type spellings resolving, and the
+	directory walk returning three files, which left only Create itself. The
+	user then pointed out that the same crash had already been fixed twice in
+	this codebase - king_audio_engine.cpp:599 and map_system.cpp:1299 both
+	carry this exact line. Worth the comment, because nothing about the
+	symptom points at an allocator. */
+	CScriptArray::SetMemoryFunctions(std::malloc, std::free);
 	e->RegisterGlobalFunction("string tg_audio_version()", asFUNCTION(tga_version), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_engine_init()", asFUNCTION(tga_engine_init), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_engine_shutdown()", asFUNCTION(tga_engine_shutdown), asCALL_CDECL);
@@ -168,32 +198,50 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("mixer", "void set_hrtf(bool = true)", asMETHOD(tga_mixer, set_hrtf), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "bool set_position(float, float, float, float, float, float)", asMETHOD(tga_mixer, set_position), asCALL_THISCALL);
 
+	/* ---- packs, real ----
+
+	king_virtual_pack is the one the game leans on: not a container, a FOLDER
+	of individually encrypted files, installed as the default pack by
+	set_sound_pack. king_pack is the MAPK container, needed as well because
+	sound_pool's own signatures take king_pack@ parameters.
+
+	The two are separate C++ types rather than one, because they are genuinely
+	different things and sharing a stub between them was only acceptable while
+	neither did anything. */
 	e->RegisterObjectType("king_pack", 0, asOBJ_REF);
-	e->RegisterObjectBehaviour("king_pack", asBEHAVE_FACTORY, "king_pack@ f()", asFUNCTION(tga_pack_factory), asCALL_CDECL);
-	e->RegisterObjectBehaviour("king_pack", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_pack, add_ref), asCALL_THISCALL);
-	e->RegisterObjectBehaviour("king_pack", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_pack, release), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_pack", "bool open(const string &in, const string &in)", asMETHOD(tga_pack, open), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_pack", "bool open(const string &in)", asMETHOD(tga_pack, open_one), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_pack", "void close()", asMETHOD(tga_pack, close), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_pack", "bool get_active() const property", asMETHOD(tga_pack, active), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_pack", "bool add_file(const string &in, const string &in)", asMETHOD(tga_pack, add_file), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_pack", "bool extract_file(const string &in, const string &in)", asMETHOD(tga_pack, extract_file), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_pack", "bool file_exists(const string &in)", asMETHOD(tga_pack, file_exists), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("king_pack", asBEHAVE_FACTORY, "king_pack@ f()", asFUNCTION(tga_mapk_pack_factory), asCALL_CDECL);
+	e->RegisterObjectBehaviour("king_pack", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_mapk_pack, add_ref), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("king_pack", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_mapk_pack, release), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_pack", "bool open(const string &in, const string &in)", asFUNCTION(tga_kp_open), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool open(const string &in)", asFUNCTION(tga_kp_open1), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "void close()", asFUNCTION(tga_kp_close), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool get_active() const property", asFUNCTION(tga_kp_active), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool file_exists(const string &in)", asFUNCTION(tga_kp_exists), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool add_file(const string &in, const string &in)", asFUNCTION(tga_kp_add), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool extract_file(const string &in, const string &in)", asFUNCTION(tga_kp_extract), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "string[]@ get_file_list()", asFUNCTION(tga_kp_list), asCALL_CDECL_OBJFIRST);
 
-	/* The game uses both names and sound_pool passes whichever it holds, so
-	the virtual pack is the same stub under its other name. */
 	e->RegisterObjectType("king_virtual_pack", 0, asOBJ_REF);
-	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_FACTORY, "king_virtual_pack@ f()", asFUNCTION(tga_pack_factory), asCALL_CDECL);
-	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_pack, add_ref), asCALL_THISCALL);
-	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_pack, release), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_virtual_pack", "bool open(const string &in, const string &in)", asMETHOD(tga_pack, open), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_virtual_pack", "bool open(const string &in)", asMETHOD(tga_pack, open_one), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_virtual_pack", "void close()", asMETHOD(tga_pack, close), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_virtual_pack", "bool get_active() const property", asMETHOD(tga_pack, active), asCALL_THISCALL);
-	e->RegisterObjectMethod("king_virtual_pack", "bool file_exists(const string &in)", asMETHOD(tga_pack, file_exists), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_FACTORY, "king_virtual_pack@ f()", asFUNCTION(tga_virtual_pack_factory), asCALL_CDECL);
+	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_virtual_pack, add_ref), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_virtual_pack, release), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_virtual_pack", "bool open(const string &in, const string &in)", asFUNCTION(tga_vp_open), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "bool open(const string &in)", asFUNCTION(tga_vp_open1), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "void close()", asFUNCTION(tga_vp_close), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "bool get_active() const property", asFUNCTION(tga_vp_active), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "bool file_exists(const string &in)", asFUNCTION(tga_vp_exists), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "string[]@ get_file_list()", asFUNCTION(tga_vp_list), asCALL_CDECL_OBJFIRST);
 
-	e->RegisterObjectMethod("sound", "bool stream(const string &in, king_pack@)", asFUNCTION(tga_oyun_stream_pack), asCALL_CDECL_OBJFIRST);
-	e->RegisterObjectMethod("sound", "bool stream(const string &in, king_virtual_pack@)", asFUNCTION(tga_oyun_stream_pack), asCALL_CDECL_OBJFIRST);
+	/* The single pointer that makes the game audible: set once at startup,
+	and every load with no explicit pack resolves through it. */
+	e->RegisterGlobalFunction("void set_default_pack(king_virtual_pack@)", asFUNCTION(tga_set_default_pack_vp), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_default_pack(king_pack@)", asFUNCTION(tga_set_default_pack_kp), asCALL_CDECL);
+
+	e->RegisterObjectMethod("sound", "bool stream(const string &in, king_pack@)", asFUNCTION(tga_oyun_stream_kp), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool stream(const string &in, king_virtual_pack@)", asFUNCTION(tga_oyun_stream_vp), asCALL_CDECL_OBJFIRST);
+	/* load() with an explicit pack, which the game also uses. */
+	e->RegisterObjectMethod("sound", "bool load(const string &in, king_virtual_pack@)", asFUNCTION(tga_oyun_load_vp), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool load(const string &in, king_pack@)", asFUNCTION(tga_oyun_load_kp), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool stream(const string &in)", asFUNCTION(tga_oyun_stream), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool play_looped()", asFUNCTION(tga_oyun_play_looped), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool seek(float)", asFUNCTION(tga_oyun_seek), asCALL_CDECL_OBJFIRST);

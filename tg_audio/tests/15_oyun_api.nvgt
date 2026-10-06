@@ -65,9 +65,14 @@ check(@p != null, "king_pack olusturuldu");
 /* FALSE on purpose: the old engine's virtual pack returned TRUE for a
 directory that did not exist and created it, hiding a missing path behind a
 success. A stub that lies the same way is worse than one that admits it. */
+/* open() is REAL since the pack commit, so it is no longer counted as a
+stub: a missing file genuinely fails to parse rather than being refused on
+principle. The honest-false behaviour still matters - the old engine created
+a missing directory and returned true - so it stays asserted here, just as
+real behaviour instead of as a stub. */
 check(p.open("yok.pack", "anahtar") == false, "king_pack.open DURUSTCE false");
 check(p.active == false, "king_pack aktif degil");
-check(tga_stub_count("king_pack.open") == 1, "king_pack.open sayildi");
+check(tga_stub_count("king_pack.open") == 0, "king_pack.open ARTIK saplama degil");
 
 section("sound uyeleri");
 sound@ s = sound();
@@ -99,7 +104,10 @@ println("   " + tga_stub_report());
 check(tga_stub_total() > 0, "rapor bos degil");
 /* The pack stub must appear: a pack that silently did nothing would make the
 game mute with no explanation anywhere. */
-check(tga_stub_report().find("king_pack.open") >= 0, "rapor king_pack.open iceriyor");
+/* A stub that is still a stub, so the report keeps being checked against
+something real rather than against whatever happened to be unimplemented on
+the day this was written. set_fx needs effect support and has none. */
+check(tga_stub_report().find("sound.set_fx") >= 0, "rapor sound.set_fx iceriyor");
 
 s.close();
 tga_engine_shutdown();
