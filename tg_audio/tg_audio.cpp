@@ -9,6 +9,7 @@
 #include "../../src/nvgt_plugin.h"
 #include "tga_engine.h"
 #include "tga_render.h"
+#include "tga_sound.h"
 
 static std::string tga_version() { return "tg_audio 0.1"; }
 
@@ -23,5 +24,28 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_block_size()", asFUNCTION(tga_block_size), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_engine_init_offline(const string&in)", asFUNCTION(tga_engine_init_offline), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_render(int)", asFUNCTION(tga_render), asCALL_CDECL);
+	/* The sound type.
+	
+	EVERY script that loads this plugin must open with
+	#pragma namespace sound upcoming. That is not about reaching this type -
+	it is about the plugin loading at all. NVGT registers a built-in sound in
+	the global namespace, so without the pragma the RegisterObjectType below
+	returns asALREADY_REGISTERED and NVGT reports "failed to load plugin"
+	for the whole plugin. Measured: tests without the pragma produced no
+	output at all until it was added. */
+	e->RegisterObjectType("sound", 0, asOBJ_REF);
+	e->RegisterObjectBehaviour("sound", asBEHAVE_FACTORY, "sound@ f()", asFUNCTION(tga_sound_factory), asCALL_CDECL);
+	e->RegisterObjectBehaviour("sound", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_sound, add_ref), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("sound", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_sound, release), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool load(const string&in)", asMETHOD(tga_sound, load), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool close()", asMETHOD(tga_sound, close), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool play()", asMETHOD(tga_sound, play), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool stop()", asMETHOD(tga_sound, stop), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_active() const property", asMETHOD(tga_sound, active), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_playing() const property", asMETHOD(tga_sound, playing), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "double get_length() const property", asMETHOD(tga_sound, length), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "double get_position() const property", asMETHOD(tga_sound, position), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "void set_volume(double) property", asMETHOD(tga_sound, set_volume), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "double get_volume() const property", asMETHOD(tga_sound, get_volume), asCALL_THISCALL);
 	return true;
 }
