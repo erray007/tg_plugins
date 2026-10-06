@@ -147,6 +147,11 @@ struct tga_sound {
 	
 	10 ms spans several cycles of even a low tone, so the amplitude reaches
 	zero gradually, and it is far too short to be felt as latency. */
+	/* True between a pause request and the moment the fade finishes and
+	FMOD is actually told. The accessors answer from intent during that
+	window; see pause() for why. */
+	bool duraklatma_bekliyor = false;
+
 	static const int STOP_FADE_MS = 10;
 
 	/* Diagnostic: which parts of the stop actually run.
@@ -181,6 +186,11 @@ struct tga_sound {
 		/* Non-zero once a fade is pending, so the drain knows to stop the
 		channel rather than release it while it is still sounding. */
 		unsigned long long dur_saati = 0;
+		/* A channel on its way out must not be paused by a stale entry: the
+		drain would put it to sleep instead of letting it finish and be
+		released, and it would hold its voice forever. */
+		tga_pause_iptal(channel);
+		duraklatma_bekliyor = false;
 		if (g_tga_stop_mod == STOP_DUZ) {
 			FMOD_Channel_Stop(channel);
 		} else if (g_tga_rate > 0 &&
@@ -233,6 +243,97 @@ struct tga_sound {
 		return true;
 	}
 
+	/* PAUSE AND RESUME, which is what the game actually does.
+
+	The client's msound class never calls stop for an ordinary transition: it
+	calls mpool.pause_sound when msound_audible turns false or the source
+	leaves the map, and mpool.resume_sound when it becomes audible again
+	(client/includes/moving_sound_client_handler.nvgt). destroy_sound is only
+	for real removal. So pause is the operation a moving source performs
+	constantly - far more often than stop - and whatever it costs is paid on
+	every audibility boundary crossing in the game.
+
+	Written as the plainest possible implementation ON PURPOSE, so it can be
+	measured before it is designed. FMOD_Channel_SetDelay looked just as
+	harmless and turned out to shift every other channel's output by 32
+	samples; assuming SetPaused is clean because it reads clean would be the
+	same mistake twice. The measurement is 14_duraklatma. */
+	/* BOTH EDGES ARE FADED, because SetPaused ramps neither of them.
+
+	MEASURED on a close, loud source - the pause and resume samples either
+	side of each edge:
+	    pause   14335: 6271 -> 14336:    0     step -6271
+	    resume  28671:    0 -> 28672: 6366     step +6366
+	against a legitimate per-sample change of 376 for that signal, so about
+	17x on each edge. The user heard a click on every pause and every resume,
+	and also at 200 of 220 units - out where the game actually pauses, since
+	msound pauses a source when msound_audible turns false. So this fires on
+	every audibility boundary crossing, not in some corner case.
+
+	Fade points are explicit pairs rather than SetFadePointRamp: the ramp
+	helper starts from whatever the current fade value happens to be, and
+	after an interrupted fade that value is not something this code knows.
+	A pair states both ends, so the result does not depend on prior state.
+	Old points are removed first for the same reason. */
+	bool pause() {
+		if (olu() || !channel) return false;
+		if (paused()) return true;
+		unsigned long long parentclock = 0;
+		if (g_tga_rate > 0 &&
+			FMOD_Channel_GetDSPClock(channel, nullptr, &parentclock) == FMOD_OK) {
+			const unsigned long long n =
+				(unsigned long long)g_tga_rate * (unsigned long long)STOP_FADE_MS / 1000ULL;
+			FMOD_Channel_RemoveFadePoints(channel, 0, (unsigned long long)-1);
+			FMOD_Channel_AddFadePoint(channel, parentclock, 1.0f);
+			FMOD_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
+			/* The pause itself waits for the fade. Until then the channel is
+			still running, which is what makes the fade audible at all. */
+			tga_pause_iptal(channel);
+			g_tga_pending_pause.push_back(tga_pending_pause{ channel, parentclock + n });
+			/* The pause is reported as done from here, although FMOD will not
+			be told for another 10 ms. A caller that just asked for a pause
+			means the sound is paused; answering "not yet" would be a detail
+			of our fade leaking into the API. stop() already takes this view -
+			it drops the handle at once so playing() reads false immediately -
+			and the game depends on it: msound calls resume_sound only when
+			sound_is_playing is false, so a pending pause that still reported
+			itself as playing would never be resumed. */
+			duraklatma_bekliyor = true;
+			return true;
+		}
+		if (FMOD_Channel_SetPaused(channel, true) != FMOD_OK) return false;
+		duraklatma_bekliyor = true;
+		return true;
+	}
+
+	bool resume() {
+		if (olu() || !channel) return false;
+		/* A pause that has not happened yet is cancelled rather than waited
+		out: otherwise the channel would fade up and then pause itself when
+		the stale entry came due. */
+		tga_pause_iptal(channel);
+		duraklatma_bekliyor = false;
+		if (FMOD_Channel_SetPaused(channel, false) != FMOD_OK) return false;
+		unsigned long long parentclock = 0;
+		if (g_tga_rate > 0 &&
+			FMOD_Channel_GetDSPClock(channel, nullptr, &parentclock) == FMOD_OK) {
+			const unsigned long long n =
+				(unsigned long long)g_tga_rate * (unsigned long long)STOP_FADE_MS / 1000ULL;
+			FMOD_Channel_RemoveFadePoints(channel, 0, (unsigned long long)-1);
+			FMOD_Channel_AddFadePoint(channel, parentclock, 0.0f);
+			FMOD_Channel_AddFadePoint(channel, parentclock + n, 1.0f);
+		}
+		return true;
+	}
+
+	bool paused() const {
+		if (olu() || !channel) return false;
+		if (duraklatma_bekliyor) return true;
+		FMOD_BOOL p = 0;
+		if (FMOD_Channel_GetPaused(channel, &p) != FMOD_OK) return false;
+		return p != 0;
+	}
+
 	/* Guarded like every other accessor: after a shutdown a sound must not
 	report itself active while holding a dangling handle. */
 	bool active() const { return !olu() && snd != nullptr; }
@@ -241,7 +342,16 @@ struct tga_sound {
 		if (olu() || !channel) return false;
 		FMOD_BOOL p = 0;
 		if (FMOD_Channel_IsPlaying(channel, &p) != FMOD_OK) return false;
-		return p != 0;
+		if (!p) return false;
+		/* A paused channel is still "playing" to FMOD - it holds its voice and
+		its position. To a script it is not, and the game gates on exactly this
+		question: msound calls resume_sound only when sound_is_playing is
+		false. Reporting true for a paused sound would make that gate never
+		open, so a source that went out of range would never come back. */
+		if (duraklatma_bekliyor) return false;
+		FMOD_BOOL d = 0;
+		if (FMOD_Channel_GetPaused(channel, &d) == FMOD_OK && d) return false;
+		return true;
 	}
 
 	double length() const {

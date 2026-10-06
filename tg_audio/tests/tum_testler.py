@@ -52,7 +52,9 @@ def main():
               "08c_stress": ["yuk_kontrol.py"],
               "09_lifetime": ["yasam_kontrol.py"],
               "11_toplu_kapatma": ["toplu_kontrol.py"],
-              "12_akis_surekliligi": ["akis_kontrol.py"]}
+              "12_akis_surekliligi": ["akis_kontrol.py"],
+              "13_yakalama": ["yakalama_kontrol.py"],
+              "14_duraklatma": ["duraklatma_kontrol.py"]}
         """04b renders two files: one without a spatialiser and one with.
         Both are checked, because the two go through different code - the DSP
         sits after the fader, so the fade is convolved with the HRIR."""

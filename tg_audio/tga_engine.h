@@ -115,6 +115,32 @@ struct tga_pending_release {
 };
 static std::vector<tga_pending_release> g_tga_pending;
 
+/* Channels fading out on their way to being PAUSED, with the parent-clock
+ * tick at which the pause may happen.
+ *
+ * Separate from the release list because the outcome is different: these
+ * channels are not finished, they are going to sleep and will be resumed. A
+ * resume before the fade ends has to CANCEL the entry, or the sound would
+ * pause itself moments after being woken.
+ *
+ * FMOD_Channel_SetDelay is deliberately not used to schedule this, for the
+ * same reason stop() no longer uses it: it shifts the output of every other
+ * channel by 32 samples. */
+struct tga_pending_pause {
+	FMOD_CHANNEL* ch;
+	unsigned long long saat;
+};
+static std::vector<tga_pending_pause> g_tga_pending_pause;
+
+static void tga_pause_iptal(FMOD_CHANNEL* ch) {
+	for (size_t i = 0; i < g_tga_pending_pause.size(); i++) {
+		if (g_tga_pending_pause[i].ch == ch) {
+			g_tga_pending_pause.erase(g_tga_pending_pause.begin() + i);
+			return;
+		}
+	}
+}
+
 /* Every spatialiser currently attached to a live channel.
  *
  * MEASURED: 310 created, 300 released. The ten missing were the sounds still
@@ -238,6 +264,15 @@ static void tga_drain_stats_reset() {
  *
  * The forced drain is deliberately NOT gated. Shutdown must still release
  * everything or the switch would turn a diagnostic into a leak. */
+/* Defined in tga_capture.h, which needs this header's globals and therefore
+ * comes after it. Everything lands in one translation unit, so a forward
+ * declaration is enough and keeps shutdown able to close the capture - leaving
+ * it open would leave a DSP in the graph and a file handle dangling across an
+ * engine restart. */
+static bool tga_capture_stop();
+static void tga_capture_drain();
+static bool tga_capture_running();
+
 static bool g_tga_drain_enabled = true;
 /* Which parts of stop() run; see the STOP_* constants in tga_sound.h. Modes
  * other than 0 leak channels by design and exist only for probes. */
@@ -248,7 +283,7 @@ static void tga_drain_enable(bool e) { g_tga_drain_enabled = e; }
 static bool tga_drain_enabled() { return g_tga_drain_enabled; }
 
 static void tga_drain_pending(bool zorla) {
-	if (!g_tga_system) { g_tga_pending.clear(); return; }
+	if (!g_tga_system) { g_tga_pending.clear(); g_tga_pending_pause.clear(); return; }
 	if (!zorla && !g_tga_drain_enabled) return;
 	/* Deferred destruction runs here, which is what lets the loop below see a
 	channel as finished and what makes the release callbacks fire at all.
@@ -259,6 +294,27 @@ static void tga_drain_pending(bool zorla) {
 	assumed the first 150 ms was already playing. Offline does not need the
 	safety net anyway: tga_render calls update() on every block. */
 	if (!g_tga_nrt) FMOD_System_Update(g_tga_system);
+	/* PAUSE WHAT HAS FINISHED FADING OUT. Uncapped like the stops below:
+	SetPaused costs microseconds, and a channel left fading would simply go
+	silent and stay audible-but-zero, holding its voice for nothing. */
+	if (!g_tga_pending_pause.empty()) {
+		FMOD_CHANNELGROUP* mg = nullptr;
+		unsigned long long simdi = 0;
+		const bool saat_var =
+			FMOD_System_GetMasterChannelGroup(g_tga_system, &mg) == FMOD_OK && mg &&
+			FMOD_ChannelGroup_GetDSPClock(mg, &simdi, nullptr) == FMOD_OK;
+		for (size_t i = 0; i < g_tga_pending_pause.size(); ) {
+			if (zorla || !saat_var || simdi >= g_tga_pending_pause[i].saat) {
+				if (g_tga_pending_pause[i].ch) {
+					FMOD_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
+				}
+				g_tga_pending_pause.erase(g_tga_pending_pause.begin() + i);
+			} else {
+				i++;
+			}
+		}
+	}
+
 	/* STOP WHAT HAS FINISHED FADING, before the release pass below.
 
 	Uncapped on purpose, unlike the releases: FMOD_Channel_Stop costs a couple
@@ -520,6 +576,10 @@ static void tga_master_fade_out(int ms) {
 static void tga_engine_shutdown() {
 	if (!g_tga_system) return;
 	tga_master_fade_out(10);
+	/* AFTER the master fade, so the fade itself is in the recording: it is
+	part of what the user hears and a capture that stopped before it would be
+	missing the one moment most likely to hold a seam. */
+	if (tga_capture_running()) tga_capture_stop();
 	/* Force-release anything still waiting on a fade: FMOD_System_Close would
 	invalidate those sounds and the pending entries would dangle. */
 	tga_drain_pending(true);

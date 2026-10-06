@@ -8,6 +8,7 @@
 #include <string>
 #include "../../src/nvgt_plugin.h"
 #include "tga_engine.h"
+#include "tga_capture.h"
 #include "tga_render.h"
 #include "tga_space.h"
 #include "tga_dsp.h"
@@ -84,6 +85,14 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_drain_us_avg()", asFUNCTION(tga_drain_us_avg), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_drain_stats_reset()", asFUNCTION(tga_drain_stats_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_drain_enable(bool)", asFUNCTION(tga_drain_enable), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_capture_start(const string &in, double)", asFUNCTION(tga_capture_start), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_capture_stop()", asFUNCTION(tga_capture_stop), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_capture_running()", asFUNCTION(tga_capture_running), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_capture_frames()", asFUNCTION(tga_capture_frames), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_capture_written()", asFUNCTION(tga_capture_written), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_capture_dropped()", asFUNCTION(tga_capture_dropped), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_capture_peak()", asFUNCTION(tga_capture_peak), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_capture_clipped()", asFUNCTION(tga_capture_clipped), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_stop_mod(int)", asFUNCTION(tga_set_stop_mod), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_get_stop_mod()", asFUNCTION(tga_get_stop_mod), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_drain_enabled()", asFUNCTION(tga_drain_enabled), asCALL_CDECL);
@@ -113,6 +122,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "bool close()", asMETHOD(tga_sound, close), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool play()", asMETHOD(tga_sound, play), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool stop()", asMETHOD(tga_sound, stop), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool pause()", asMETHOD(tga_sound, pause), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool resume()", asMETHOD(tga_sound, resume), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_paused() const property", asMETHOD(tga_sound, paused), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool get_active() const property", asMETHOD(tga_sound, active), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool get_playing() const property", asMETHOD(tga_sound, playing), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_length() const property", asMETHOD(tga_sound, length), asCALL_THISCALL);

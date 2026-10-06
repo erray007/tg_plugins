@@ -31,6 +31,13 @@ rendering only exists offline; this one is what a device needs. */
 static void tga_update() {
 	tga_system_update();
 	tga_drain_pending(false);
+	/* The capture's ring buffer is emptied here, on the GAME thread. The mixer
+	callback only ever copies into it; all conversion and file I/O happens on
+	this side, because blocking the mixer would create the very dropouts the
+	capture exists to find. A game that stops calling update() therefore stops
+	draining and the capture reports dropped frames rather than stalling
+	anything. */
+	tga_capture_drain();
 }
 
 static void tga_render(int ms) {
@@ -43,4 +50,8 @@ static void tga_render(int ms) {
 	for (int i = 0; i < adim; i++) FMOD_System_Update(g_tga_system);
 	/* Sounds whose fade has finished can now be released. */
 	tga_drain_pending(false);
+	/* Offline too: capturing an NRT render alongside the wavwriter is how the
+	capture path itself gets checked, since the wavwriter output is known
+	good. A capture that cannot reproduce it is broken as an instrument. */
+	tga_capture_drain();
 }
