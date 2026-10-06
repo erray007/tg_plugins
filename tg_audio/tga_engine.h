@@ -14,6 +14,7 @@
 #include <vector>
 #include <thread>
 #include <chrono>
+#include "tga_phonon.h"
 
 FMOD_SYSTEM* g_tga_system = nullptr;
 static int g_tga_rate = 0;
@@ -86,6 +87,18 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	int numblocks = 0;
 	FMOD_System_GetDSPBufferSize(g_tga_system, &blocksize, &numblocks);
 	g_tga_block = (int)blocksize;
+	/* Steam Audio is brought up with the engine, from the engine's real rate
+	and block size. If it cannot be created the whole init fails: an engine
+	that came up without a spatialiser would play everything flat and the only
+	symptom would be "the HRTF stopped working", with no error anywhere. */
+	if (!tga_phonon_init(g_tga_rate, g_tga_block)) {
+		FMOD_System_Close(g_tga_system);
+		FMOD_System_Release(g_tga_system);
+		g_tga_system = nullptr;
+		g_tga_rate = 0;
+		g_tga_block = 0;
+		return false;
+	}
 	return true;
 }
 
@@ -141,6 +154,9 @@ static void tga_engine_shutdown() {
 	g_tga_system = nullptr;
 	g_tga_rate = 0;
 	g_tga_block = 0;
+	/* After FMOD, because a DSP callback can still be running until the system
+	is closed and it reads these objects. */
+	tga_phonon_shutdown();
 }
 
 static bool tga_available() { return g_tga_system != nullptr; }

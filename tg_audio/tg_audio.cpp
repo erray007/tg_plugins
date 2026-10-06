@@ -25,6 +25,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_block_size()", asFUNCTION(tga_block_size), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_engine_init_offline(const string&in)", asFUNCTION(tga_engine_init_offline), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_render(int)", asFUNCTION(tga_render), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_phonon_ready()", asFUNCTION(tga_phonon_ready), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_phonon_frame_size()", asFUNCTION(tga_phonon_frame_size), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_phonon_sample_rate()", asFUNCTION(tga_phonon_sample_rate), asCALL_CDECL);
 	/* The sound type.
 	
 	EVERY script that loads this plugin must open with
