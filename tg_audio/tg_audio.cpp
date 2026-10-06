@@ -24,6 +24,8 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_pack.h"
 #include "tga_sound.h"
 #include "tga_oyun_api.h"
+#include "tga_ses_sohbeti.h"
+#include "tga_uyum.h"
 
 static std::string tga_version() { return "tg_audio 0.1"; }
 
@@ -278,5 +280,142 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_stub_total()", asFUNCTION(tga_stub_total), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_stub_reset()", asFUNCTION(tga_stub_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_stub_log_path(const string &in)", asFUNCTION(tga_stub_log_path), asCALL_CDECL);
+
+	/* ---- voice chat and devices: stubs, see tga_ses_sohbeti.h ----
+
+	Signatures match king's exactly: a mismatch here is a compile error in the
+	GAME, and chasing those one at a time through 208 files is the slow way.
+	The first of them is how this section came to exist at all - compiling the
+	game against tg_audio stopped at "Identifier 'king_microphone' is not a
+	data type". */
+	e->RegisterObjectType("king_microphone", 0, asOBJ_REF);
+	e->RegisterObjectBehaviour("king_microphone", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_microphone, add_ref), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("king_microphone", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_microphone, release), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("king_microphone", asBEHAVE_FACTORY, "king_microphone@ f()", asFUNCTION(tga_microphone_factory), asCALL_CDECL);
+	e->RegisterObjectBehaviour("king_microphone", asBEHAVE_FACTORY, "king_microphone@ f(int)", asFUNCTION(tga_microphone_factory_device), asCALL_CDECL);
+	e->RegisterObjectMethod("king_microphone", "bool start()", asMETHOD(tga_microphone, start), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "bool stop()", asMETHOD(tga_microphone, stop), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "bool get_active() const property", asMETHOD(tga_microphone, active), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "bool play_back()", asMETHOD(tga_microphone, play_back), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "bool play_back(mixer@)", asMETHOD(tga_microphone, play_back_mixer), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "void stop_playback()", asMETHOD(tga_microphone, stop_playback), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "int get_device() const property", asMETHOD(tga_microphone, get_device), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "void set_device(int) property", asMETHOD(tga_microphone, set_device), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "float get_volume() const property", asMETHOD(tga_microphone, get_volume), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "void set_volume(float) property", asMETHOD(tga_microphone, set_volume), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "int get_sample_rate() const property", asMETHOD(tga_microphone, get_sample_rate), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "void set_sample_rate(int) property", asMETHOD(tga_microphone, set_sample_rate), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "int get_channels() const property", asMETHOD(tga_microphone, get_channels), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "void set_channels(int) property", asMETHOD(tga_microphone, set_channels), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "float get_buffer_length() const property", asMETHOD(tga_microphone, get_buffer_length), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "void set_buffer_length(float) property", asMETHOD(tga_microphone, set_buffer_length), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "float get_gain() const property", asMETHOD(tga_microphone, get_gain), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "void set_gain(float) property", asMETHOD(tga_microphone, set_gain), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "bool save(const string &in)", asMETHOD(tga_microphone, save), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "string get_data()", asMETHOD(tga_microphone, data), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_microphone", "bool is_recording() const", asMETHOD(tga_microphone, is_recording), asCALL_THISCALL);
+
+	e->RegisterGlobalFunction("uint get_sound_output_device() property", asFUNCTION(tga_get_out_device), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_output_device(uint) property", asFUNCTION(tga_set_out_device), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint get_sound_output_device_count() property", asFUNCTION(tga_out_device_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("string[]@ get_sound_output_devices() property", asFUNCTION(tga_device_list), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint get_sound_input_device() property", asFUNCTION(tga_get_in_device), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_input_device(uint) property", asFUNCTION(tga_set_in_device), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint get_sound_input_device_count() property", asFUNCTION(tga_in_device_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("string[]@ get_sound_input_devices() property", asFUNCTION(tga_device_list), asCALL_CDECL);
+
+	/* These forward to the REAL capture, so the game's own recording key can
+	produce a file to measure against the artefact's signature. */
+	e->RegisterGlobalFunction("bool sound_capture_start(const string &in filename, float seconds = 60)", asFUNCTION(tga_sc_start), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_capture_stop()", asFUNCTION(tga_sc_stop), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_capture_full()", asFUNCTION(tga_sc_full), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_capture_recording()", asFUNCTION(tga_sc_recording), asCALL_CDECL);
+	e->RegisterGlobalFunction("float sound_capture_elapsed()", asFUNCTION(tga_sc_elapsed), asCALL_CDECL);
+
+	e->RegisterGlobalFunction("int opus_encoder_create(int sample_rate, int channels, int bitrate = 24000, int frame_ms = 20)", asFUNCTION(tga_opus_encoder_create), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_destroy(int id)", asFUNCTION(tga_opus_encoder_destroy), asCALL_CDECL);
+	e->RegisterGlobalFunction("string opus_encode(int id, const string &in pcm_data)", asFUNCTION(tga_opus_encode), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_bitrate(int id, int bitrate)", asFUNCTION(tga_opus_enc_set_i), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_complexity(int id, int complexity)", asFUNCTION(tga_opus_enc_set_i), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_fec(int id, bool enable)", asFUNCTION(tga_opus_enc_set_b), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_dtx(int id, bool enable)", asFUNCTION(tga_opus_enc_set_b), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_packet_loss(int id, int percentage)", asFUNCTION(tga_opus_enc_set_i), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_signal(int id, int signal_type)", asFUNCTION(tga_opus_enc_set_i), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_reset(int id)", asFUNCTION(tga_opus_encoder_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("int opus_decoder_create(int sample_rate, int channels, int frame_ms = 20)", asFUNCTION(tga_opus_decoder_create), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_decoder_destroy(int id)", asFUNCTION(tga_opus_decoder_destroy), asCALL_CDECL);
+	e->RegisterGlobalFunction("string opus_decode(int id, const string &in encoded_data)", asFUNCTION(tga_opus_decode), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_decoder_reset(int id)", asFUNCTION(tga_opus_decoder_reset), asCALL_CDECL);
+
+	/* ---- the rest of the game's API, see tga_uyum.h ----
+
+	Found by COMPILING the game rather than reading it: one compile produced
+	thirty distinct missing symbols in four clean groups. */
+
+	/* Real: the game calls this on every moving source, every frame, with the
+	listener and the source in one call. */
+	e->RegisterObjectMethod("sound", "bool set_position(float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, float rotation = 0.0, float pan_step = 1.0, float volume_step = 1.0)", asFUNCTION(tga_sound_set_position9), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "string get_loaded_filename() const property", asFUNCTION(tga_sound_loaded_filename), asCALL_CDECL_OBJFIRST);
+
+	/* Real: the master bus gain. */
+	e->RegisterGlobalFunction("float get_sound_master_volume() property", asFUNCTION(tga_get_master_volume), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_master_volume(float) property", asFUNCTION(tga_set_master_volume), asCALL_CDECL);
+
+	/* Stubs: walls, materials and occlusion need a design of their own, so
+	until then the world sounds open everywhere - a missing feature rather
+	than a fault. */
+	e->RegisterGlobalFunction("bool sound_environment_add_wall(float minx, float maxx, float miny, float maxy, float minz, float maxz, const string &in type = \"generic\", int id = -1)", asFUNCTION(tga_env_add_wall), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_environment_add_platform(float minx, float maxx, float miny, float maxy, float minz, float maxz, const string &in type = \"generic\", int id = -1)", asFUNCTION(tga_env_add_platform), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_environment_remove_wall(int id)", asFUNCTION(tga_env_remove_wall), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_environment_add_material(const string &in name, float abs_low, float abs_mid, float abs_high, float scattering, float trans_low, float trans_mid, float trans_high, float strength = 0)", asFUNCTION(tga_env_add_material), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_environment_reset()", asFUNCTION(tga_env_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_environment_commit()", asFUNCTION(tga_env_commit), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool get_sound_environment_active() property", asFUNCTION(tga_env_active), asCALL_CDECL);
+	e->RegisterGlobalFunction("int sound_environment_check_wall(float lx, float ly, float lz, float sx, float sy, float sz)", asFUNCTION(tga_env_check_wall), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_environment_set_strength_model(float base, float floor_hz = 1200)", asFUNCTION(tga_env_strength_model), asCALL_CDECL);
+	e->RegisterGlobalFunction("string sound_environment_occlusion_info(float lx, float ly, float lz, float sx, float sy, float sz)", asFUNCTION(tga_env_occlusion_info), asCALL_CDECL);
+	e->RegisterGlobalFunction("string sound_environment_sounds_debug()", asFUNCTION(tga_env_sounds_debug), asCALL_CDECL);
+	e->RegisterGlobalFunction("string sound_environment_debug()", asFUNCTION(tga_env_debug), asCALL_CDECL);
+
+	/* The old engine's diagnostic counters. They feed the measurement tools
+	from the crackle hunt, not the game, and are NOT counted as stubs: a
+	counter nobody promised to implement would sit in the stub report forever
+	and make it useless for the question it answers. */
+	e->RegisterGlobalFunction("bool get_king_realistic_distance() property", asFUNCTION(tgu_get_realistic_distance), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_realistic_distance(bool) property", asFUNCTION(tgu_set_realistic_distance), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool get_king_hrtf_valve() property", asFUNCTION(tgu_get_hrtf_valve), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_hrtf_valve(bool) property", asFUNCTION(tgu_set_hrtf_valve), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool get_king_occlusion_resonant() property", asFUNCTION(tgu_get_occlusion_resonant), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_occlusion_resonant(bool) property", asFUNCTION(tgu_set_occlusion_resonant), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool get_king_distance_quantize() property", asFUNCTION(tgu_get_distance_quantize), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_distance_quantize(bool) property", asFUNCTION(tgu_set_distance_quantize), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool get_king_phonon_propagation() property", asFUNCTION(tgu_get_phonon_propagation), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_phonon_propagation(bool) property", asFUNCTION(tgu_set_phonon_propagation), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_king_hrtf_near_radius() property", asFUNCTION(tgu_get_near_radius), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_hrtf_near_radius(float) property", asFUNCTION(tgu_set_near_radius), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_king_hrtf_raw_peak() property", asFUNCTION(tgu_get_raw_peak), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_hrtf_raw_peak(float) property", asFUNCTION(tgu_set_raw_peak), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_king_hrtf_in_peak() property", asFUNCTION(tgu_get_in_peak), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_hrtf_in_peak(float) property", asFUNCTION(tgu_set_in_peak), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_king_hrtf_out_peak() property", asFUNCTION(tgu_get_out_peak), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_hrtf_out_peak(float) property", asFUNCTION(tgu_set_out_peak), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_king_peak_seen() property", asFUNCTION(tgu_get_peak_seen), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_peak_seen(float) property", asFUNCTION(tgu_set_peak_seen), asCALL_CDECL);
+	e->RegisterGlobalFunction("double get_king_clamped_count() property", asFUNCTION(tgu_zero_d), asCALL_CDECL);
+	e->RegisterGlobalFunction("double get_king_clamped_last() property", asFUNCTION(tgu_zero_d), asCALL_CDECL);
+	e->RegisterGlobalFunction("double get_king_over_count() property", asFUNCTION(tgu_zero_d), asCALL_CDECL);
+	e->RegisterGlobalFunction("double get_king_uyanma_count() property", asFUNCTION(tgu_zero_d), asCALL_CDECL);
+	e->RegisterGlobalFunction("double get_king_iraksama_count() property", asFUNCTION(tgu_zero_d), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_king_iraksama_peak() property", asFUNCTION(tgu_zero_f), asCALL_CDECL);
+	e->RegisterGlobalFunction("string get_king_iraksama_name() property", asFUNCTION(tgu_empty_s), asCALL_CDECL);
+	e->RegisterGlobalFunction("string get_king_peak_sound_name() property", asFUNCTION(tgu_empty_s), asCALL_CDECL);
+	e->RegisterGlobalFunction("double get_king_nonfinite_count() property", asFUNCTION(tgu_zero_d), asCALL_CDECL);
+	e->RegisterGlobalFunction("double get_king_nonfinite_last() property", asFUNCTION(tgu_zero_d), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_king_playing_channels() property", asFUNCTION(tgu_playing_channels), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_king_hrtf_frame_size() property", asFUNCTION(tgu_frame_size), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_king_hrtf_block_min() property", asFUNCTION(tgu_frame_size), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_king_hrtf_block_max() property", asFUNCTION(tgu_frame_size), asCALL_CDECL);
+
+
 	return true;
 }
