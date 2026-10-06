@@ -19,6 +19,18 @@
 FMOD_SYSTEM* g_tga_system = nullptr;
 static int g_tga_rate = 0;
 static int g_tga_block = 0;
+/* Whether the output is the offline renderer. The shutdown fade needs
+different stopping conditions in the two modes and cannot guess. */
+static bool g_tga_nrt = false;
+/* Bumped on every init.
+ *
+ * A sound that outlived an init -> shutdown -> init cycle passed the
+ * "is the system null" guard, because after the second init the pointer is
+ * non-null again - and then called FMOD_Sound_Release on a handle belonging
+ * to the destroyed system. Comparing generations instead of null-checking
+ * catches that: handles from an earlier generation are dead whatever the
+ * current pointer says. */
+static unsigned int g_tga_generation = 0;
 
 /* DEFERRED SOUND RELEASE.
  *
@@ -83,6 +95,7 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 		g_tga_system = nullptr;
 		return false;
 	}
+	g_tga_nrt = (cikis == FMOD_OUTPUTTYPE_WAVWRITER_NRT || cikis == FMOD_OUTPUTTYPE_NOSOUND_NRT);
 	if (FMOD_System_SetOutput(g_tga_system, cikis) != FMOD_OK) {
 		FMOD_System_Release(g_tga_system);
 		g_tga_system = nullptr;
@@ -103,6 +116,7 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	int numblocks = 0;
 	FMOD_System_GetDSPBufferSize(g_tga_system, &blocksize, &numblocks);
 	g_tga_block = (int)blocksize;
+	g_tga_generation++;
 	/* Steam Audio is brought up with the engine, from the engine's real rate
 	and block size. If it cannot be created the whole init fails: an engine
 	that came up without a spatialiser would play everything flat and the only
@@ -135,11 +149,23 @@ static bool tga_engine_init() {
  * master rule in the header comment is about the signal path of a RUNNING
  * engine, and this is the engine ending.
  *
- * The loop both advances the mixer and sleeps: update() is what renders the
- * fade in NRT mode, and the sleep is what lets a real device's audio thread
- * consume it. Doing only one of the two would work in only one of the two
- * modes - and an offline test that could not see the fade would have reported
- * this as still broken.
+ * The loop both advances the mixer and sleeps, and the two have DIFFERENT
+ * stopping conditions, which a first version got wrong.
+ *
+ * In NRT nothing is mixed until update() is called, so the fade needs enough
+ * update() calls to cover its length in samples. On a real device update()
+ * renders nothing toward the fade - the mixer thread does that on its own -
+ * so only wall-clock time matters, and it needs the fade length PLUS the
+ * depth of the output buffer, because samples already queued ahead of the
+ * fade still have to drain through the DAC.
+ *
+ * The first version derived the iteration count from NRT block arithmetic
+ * alone: 480 fade samples / 512 per block + 2 = two iterations, 4 ms of
+ * sleep for a 10 ms fade, with an output buffer tens of milliseconds deep.
+ * Offline it passed, because two update() calls render 1024 samples; on a
+ * device the engine closed about 40% into the fade and the user's reported
+ * pop would have survived. No offline test can see that, which is why both
+ * conditions are now computed and the loop runs until BOTH are satisfied.
  */
 static void tga_master_fade_out(int ms) {
 	if (!g_tga_system || g_tga_rate <= 0 || ms <= 0) return;
@@ -151,11 +177,36 @@ static void tga_master_fade_out(int ms) {
 		(unsigned long long)g_tga_rate * (unsigned long long)ms / 1000ULL;
 	FMOD_ChannelGroup_AddFadePoint(master, clock, 1.0f);
 	FMOD_ChannelGroup_AddFadePoint(master, clock + n, 0.0f);
-	int adim = 2;
-	if (g_tga_block > 0) adim = (int)(n / (unsigned long long)g_tga_block) + 2;
-	for (int i = 0; i < adim; i++) {
+	/* NRT condition: enough update() calls to render the fade. */
+	int blok_adim = 2;
+	if (g_tga_block > 0) blok_adim = (int)(n / (unsigned long long)g_tga_block) + 2;
+
+	/* Device condition: the fade length plus the output buffer depth, in
+	wall-clock milliseconds. The buffer depth is read rather than assumed. */
+	unsigned int tampon = 0;
+	int tampon_adet = 0;
+	FMOD_System_GetDSPBufferSize(g_tga_system, &tampon, &tampon_adet);
+	int gecikme_ms = 0;
+	if (g_tga_rate > 0 && tampon > 0 && tampon_adet > 0)
+		gecikme_ms = (int)(1000.0 * (double)tampon * (double)tampon_adet / (double)g_tga_rate);
+	int duvar_ms = ms + gecikme_ms + 5;
+
+	/* ONE condition applies, not both. Running both to completion made the
+	offline renderer produce the DEVICE's wall-clock worth of blocks - about a
+	second of trailing silence - which pushed every level measurement's
+	trailing window into the fade and broke a test that had been correct. */
+	if (g_tga_nrt) {
+		for (int i = 0; i < blok_adim; i++) FMOD_System_Update(g_tga_system);
+		return;
+	}
+	const int bekle_ms = 1;
+	int gecen_ms = 0;
+	while (gecen_ms < duvar_ms) {
 		FMOD_System_Update(g_tga_system);
-		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		std::this_thread::sleep_for(std::chrono::milliseconds(bekle_ms));
+		gecen_ms += bekle_ms;
+		/* Hard ceiling: a shutdown must never hang, whatever the clock does. */
+		if (gecen_ms > 500) break;
 	}
 }
 
@@ -170,6 +221,7 @@ static void tga_engine_shutdown() {
 	g_tga_system = nullptr;
 	g_tga_rate = 0;
 	g_tga_block = 0;
+	g_tga_nrt = false;
 	/* After FMOD, because a DSP callback can still be running until the system
 	is closed and it reads these objects. */
 	tga_phonon_shutdown();

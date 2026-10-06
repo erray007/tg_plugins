@@ -29,13 +29,24 @@ struct tga_sound {
 	FMOD_CHANNEL* channel;
 	std::string path;
 	double volume_db;
-	tga_space_snapshot space;
+	/* Shared with the DSP, which outlives this object when a channel is still
+	fading. Allocated once per sound and never replaced, so the DSP can hold
+	a copy for as long as it needs. */
+	std::shared_ptr<tga_space_snapshot> space;
 	FMOD_DSP* dsp;
+	/* The engine generation these handles belong to; see g_tga_generation. */
+	unsigned int nesil;
 
-	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0), dsp(nullptr) {}
+	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0), dsp(nullptr), nesil(0), space(std::make_shared<tga_space_snapshot>()) {}
 
 	void add_ref() { refcount++; }
 	void release() { if (--refcount < 1) { close(); delete this; } }
+
+	/* True when these handles belong to a destroyed engine - either because
+	the system is gone, or because it was torn down and re-created since this
+	sound was loaded. Checking only for a null system missed the second case
+	and released handles from the previous system. */
+	bool olu() const { return !g_tga_system || nesil != g_tga_generation; }
 
 	bool load(const std::string& p) {
 		if (!g_tga_system) return false;
@@ -47,6 +58,7 @@ struct tga_sound {
 			return false;
 		}
 		path = p;
+		nesil = g_tga_generation;
 		return true;
 	}
 
@@ -55,8 +67,10 @@ struct tga_sound {
 		owns, so once the engine is gone these handles dangle and must be
 		dropped WITHOUT calling FMOD. Measured: a sound still loaded at
 		shutdown threw a system exception here when the script released its
-		handle at teardown. Every accessor below carries the same guard. */
-		if (!g_tga_system) { channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true; }
+		handle at teardown. Every accessor carries this guard through olu(),
+		including active() - which did not, so a sound reported itself active
+		with a dangling handle after a shutdown. */
+		if (olu()) { channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true; }
 		tga_drain_pending(false);
 		if (channel) {
 			/* Fade the channel exactly as stop() does, then hand the sound to
@@ -72,8 +86,31 @@ struct tga_sound {
 	}
 
 	bool play() {
-		if (!g_tga_system || !snd) return false;
+		if (olu() || !snd) return false;
 		tga_drain_pending(false);
+		/* THE DSP'S LIFETIME BELONGS TO ITS CHANNEL, NOT TO stop().
+		
+		A new channel is about to replace whatever the channel field holds, and the
+		DSP currently attached belongs to the old one. Retiring it here - via
+		stop(), which fades the old channel and parks the DSP for release -
+		is what makes attach_dsp() below create a fresh one.
+		
+		MEASURED, three routes to a new channel and only one was covered:
+		  stop() then play()  worked
+		  the file ENDS, then play()        full scale, L == R, no HRTF
+		  play() while already playing      same, plus the first voice
+		                                    kept playing, orphaned
+		Both broken routes left the dsp field non-null while the channel was dead or
+		replaced, and attach_dsp returned early on it. In the game that is
+		every repeated sound - footsteps, shots, animal voices - playing at
+		full level, dead centre, with no distance, from the second play
+		onward. tga_passthrough_count cannot see it: no DSP means no
+		callback means no count.
+		
+		This also gives play() restart semantics, which is what NVGT's own
+		sound::play() does, so a script retriggering a sound gets one voice
+		rather than a layered second one. */
+		if (channel) stop();
 		if (FMOD_System_PlaySound(g_tga_system, snd, nullptr, true, &channel) != FMOD_OK) {
 			channel = nullptr;
 			return false;
@@ -113,7 +150,7 @@ struct tga_sound {
 	static const int STOP_FADE_MS = 10;
 
 	bool stop() {
-		if (!g_tga_system) { channel = nullptr; return false; }
+		if (olu()) { channel = nullptr; dsp = nullptr; return false; }
 		if (!channel) return false;
 		unsigned long long parentclock = 0;
 		if (g_tga_rate > 0 &&
@@ -147,24 +184,26 @@ struct tga_sound {
 		return true;
 	}
 
-	bool active() const { return snd != nullptr; }
+	/* Guarded like every other accessor: after a shutdown a sound must not
+	report itself active while holding a dangling handle. */
+	bool active() const { return !olu() && snd != nullptr; }
 
 	bool playing() const {
-		if (!g_tga_system || !channel) return false;
+		if (olu() || !channel) return false;
 		FMOD_BOOL p = 0;
 		if (FMOD_Channel_IsPlaying(channel, &p) != FMOD_OK) return false;
 		return p != 0;
 	}
 
 	double length() const {
-		if (!g_tga_system || !snd) return 0.0;
+		if (olu() || !snd) return 0.0;
 		unsigned int ms = 0;
 		if (FMOD_Sound_GetLength(snd, &ms, FMOD_TIMEUNIT_MS) != FMOD_OK) return 0.0;
 		return (double)ms;
 	}
 
 	double position() const {
-		if (!g_tga_system || !channel) return 0.0;
+		if (olu() || !channel) return 0.0;
 		unsigned int ms = 0;
 		if (FMOD_Channel_GetPosition(channel, &ms, FMOD_TIMEUNIT_MS) != FMOD_OK) return 0.0;
 		return (double)ms;
@@ -172,7 +211,7 @@ struct tga_sound {
 
 	void set_volume(double db) {
 		volume_db = db;
-		if (g_tga_system && channel) FMOD_Channel_SetVolume(channel, tga_db_to_linear(db));
+		if (!olu() && channel) FMOD_Channel_SetVolume(channel, tga_db_to_linear(db));
 	}
 	/* The game writes a position; nothing here smooths or filters it. The
 	DSP reads the snapshot every mixer block, which is where interpolation
@@ -180,10 +219,10 @@ struct tga_sound {
 	game: a walk past a source ticked the sound pool 636 times and reached
 	the engine 19 times, once per footstep). */
 	void set_position(double x, double y, double z) {
-		space.x.store((float)x, std::memory_order_relaxed);
-		space.y.store((float)y, std::memory_order_relaxed);
-		space.z.store((float)z, std::memory_order_relaxed);
-		space.positioned.store(true, std::memory_order_relaxed);
+		space->x.store((float)x, std::memory_order_relaxed);
+		space->y.store((float)y, std::memory_order_relaxed);
+		space->z.store((float)z, std::memory_order_relaxed);
+		space->positioned.store(true, std::memory_order_relaxed);
 		attach_dsp();
 	}
 
@@ -193,13 +232,13 @@ struct tga_sound {
 	runs after the channel's own fader. */
 	void attach_dsp() {
 		if (dsp || !channel) return;
-		if (!space.positioned.load(std::memory_order_relaxed)) return;
+		if (!space->positioned.load(std::memory_order_relaxed)) return;
 		/* Reached either from play() while still paused - the normal path - or
 		from set_position on a sound that is already playing. The second path
 		does change the signal mid-stream; that is the game positioning a
 		sound it had already started, and the alternative would be to give
 		every sound an HRTF it may not want. */
-		if (!tga_dsp_create(&dsp, &space)) { dsp = nullptr; return; }
+		if (!tga_dsp_create(&dsp, space)) { dsp = nullptr; return; }
 		if (FMOD_Channel_AddDSP(channel, 0, dsp) != FMOD_OK) {
 			FMOD_DSP_Release(dsp);
 			dsp = nullptr;

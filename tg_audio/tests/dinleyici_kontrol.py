@@ -92,12 +92,17 @@ def main():
 
     def basamak_kontrol(yol, ad):
         sol, sag, hiz = yukle(yol)
-        tepe = max((abs(x) for x in sol), default=0.0)
+        """Both channels, and the peak from both: a right-ear-only step would
+        otherwise be invisible in an engine built to make the ears differ."""
+        tepe = max(max((abs(x) for x in sol), default=0.0),
+                   max((abs(x) for x in sag), default=0.0))
         if tepe <= 0.0:
             kontrol(False, ad + ": render sessiz")
             return
         mesru = tepe * 2.0 * math.pi * FREKANS / hiz
-        en, nerede = en_buyuk_atlama(sol)
+        es, ns = en_buyuk_atlama(sol)
+        eg, ng = en_buyuk_atlama(sag)
+        en, nerede = (es, ns) if es >= eg else (eg, ng)
         print("     %s en buyuk atlama %.4f @ %.0f ms, mesru %.4f"
               % (ad, en, 1000.0 * nerede / hiz, mesru))
         kontrol(en <= 2.0 * mesru, ad + ": basamak yok")

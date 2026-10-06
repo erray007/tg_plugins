@@ -67,7 +67,10 @@ static std::atomic<float> g_tga_rolloff_ref{15.0f};
 static std::atomic<float> g_tga_max_distance{220.0f};
 
 static void tga_set_max_distance(double d) {
-	g_tga_max_distance.store((d > 0.0) ? (float)d : 220.0f, std::memory_order_relaxed);
+	const float m = (d > 0.0) ? (float)d : 220.0f;
+	g_tga_max_distance.store(m, std::memory_order_relaxed);
+	if (g_tga_rolloff_ref.load(std::memory_order_relaxed) >= m)
+		g_tga_rolloff_ref.store(m * 0.5f, std::memory_order_relaxed);
 }
 static double tga_get_max_distance() {
 	return g_tga_max_distance.load(std::memory_order_relaxed);
@@ -153,15 +156,33 @@ static double tga_distance_attenuation(double sx, double sy, double sz) {
 	return tga_attenuation_for((float)sx, (float)sy, (float)sz);
 }
 
+/* The two range settings are validated AS A PAIR.
+ *
+ * Each one validated only itself against zero, and nothing checked that the
+ * reference is smaller than the maximum. Setting the rolloff to 300 against
+ * the default maximum of 220 - or raising the rolloff before raising the
+ * maximum - fell into the unbounded branch and silently restored exactly the
+ * leakage the bounded model was added to remove: a source at 1000 units back
+ * to -36 dB, and individually inaudible sources sum. No error, no symptom
+ * except "something far away is audible again".
+ *
+ * Now the pair is kept ordered: whichever one is set, the other is pushed out
+ * of the way if it has to be. Clamping rather than refusing, because a script
+ * setting them in either order should end up with a usable range either way. */
 static void tga_set_rolloff(double ref) {
-	g_tga_rolloff_ref.store((ref > 0.0) ? (float)ref : 15.0f, std::memory_order_relaxed);
+	const float r = (ref > 0.0) ? (float)ref : 15.0f;
+	g_tga_rolloff_ref.store(r, std::memory_order_relaxed);
+	if (g_tga_max_distance.load(std::memory_order_relaxed) <= r)
+		g_tga_max_distance.store(r * 2.0f, std::memory_order_relaxed);
 }
 static double tga_get_rolloff() {
 	return g_tga_rolloff_ref.load(std::memory_order_relaxed);
 }
 
 struct tga_dsp_state {
-	tga_space_snapshot* space;
+	/* Shared, not raw: the sound object can be deleted while this DSP is
+	still fading out on its channel. See the note in tga_space.h. */
+	std::shared_ptr<tga_space_snapshot> space;
 	IPLBinauralEffect binaural;
 	IPLDirectEffect direct;
 	IPLAudioBuffer mono_in;
@@ -169,7 +190,7 @@ struct tga_dsp_state {
 	IPLAudioBuffer stereo_out;
 	int frame;
 
-	tga_dsp_state() : space(nullptr), binaural(nullptr), direct(nullptr),
+	tga_dsp_state() : binaural(nullptr), direct(nullptr),
 		mono_in{}, direct_out{}, stereo_out{}, frame(0) {}
 };
 
@@ -193,7 +214,11 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	FMOD_DSP_GETUSERDATA(dsp_state, (void**)&st);
 
 	const int outch = (outchannels && *outchannels > 0) ? *outchannels : 0;
-	if (!st || !st->binaural || !g_tga_hrtf || outch != 2 || (int)length > st->frame) {
+	/* mono_in.data is checked as well: iplAudioBufferAllocate can fail and its
+	return was ignored, which left a null dereference on the MIXER thread
+	under memory pressure - the one unguarded path in this callback. */
+	if (!st || !st->binaural || !g_tga_hrtf || !st->mono_in.data || !st->stereo_out.data
+		|| outch != 2 || (int)length > st->frame) {
 		/* PASS THROUGH, never silence. If an assumption here is wrong the
 		result should be an unspatialised sound - audible as "no direction" -
 		rather than a dropout. A dropout in a game played by ear reads as the
@@ -241,7 +266,7 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	gain can interpolate it across the frame. 08_distance measures that
 	rather than trusting it. */
 	IPLAudioBuffer* zincir = &st->mono_in;
-	if (st->direct && st->space) {
+	if (st->direct && st->space && st->direct_out.data) {
 		const float att = tga_attenuation_for(
 			st->space->x.load(std::memory_order_relaxed),
 			st->space->y.load(std::memory_order_relaxed),
@@ -295,10 +320,10 @@ static void tga_dsp_init_desc() {
 	g_tga_dsp_desc.read = tga_dsp_read_cb;
 }
 
-static bool tga_dsp_create(FMOD_DSP** out, tga_space_snapshot* space) {
+static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> space) {
 	if (!g_tga_system || !tga_phonon_ready() || !out) return false;
 	tga_dsp_state* st = new tga_dsp_state();
-	st->space = space;
+	st->space = std::move(space);
 	st->frame = g_tga_ipl_settings.frameSize;
 
 	IPLBinauralEffectSettings bs{};
@@ -322,6 +347,18 @@ static bool tga_dsp_create(FMOD_DSP** out, tga_space_snapshot* space) {
 	iplAudioBufferAllocate(g_tga_ipl, 1, st->frame, &st->mono_in);
 	iplAudioBufferAllocate(g_tga_ipl, 1, st->frame, &st->direct_out);
 	iplAudioBufferAllocate(g_tga_ipl, 2, st->frame, &st->stereo_out);
+	/* An allocation failure must not become a DSP that dereferences null on
+	the mixer thread. Failing to create the spatialiser leaves the sound
+	unspatialised, which is audible and diagnosable; a crash is neither. */
+	if (!st->mono_in.data || !st->direct_out.data || !st->stereo_out.data) {
+		if (st->mono_in.data) iplAudioBufferFree(g_tga_ipl, &st->mono_in);
+		if (st->direct_out.data) iplAudioBufferFree(g_tga_ipl, &st->direct_out);
+		if (st->stereo_out.data) iplAudioBufferFree(g_tga_ipl, &st->stereo_out);
+		iplDirectEffectRelease(&st->direct);
+		iplBinauralEffectRelease(&st->binaural);
+		delete st;
+		return false;
+	}
 
 	FMOD_DSP* dsp = nullptr;
 	if (FMOD_System_CreateDSP(g_tga_system, &g_tga_dsp_desc, &dsp) != FMOD_OK) {
@@ -334,7 +371,7 @@ static bool tga_dsp_create(FMOD_DSP** out, tga_space_snapshot* space) {
 		return false;
 	}
 	FMOD_DSP_SetUserData(dsp, st);
-	/* FORCE STEREO OUTPUT.
+	/* FORCE A TWO-CHANNEL INPUT FORMAT.
 	
 	Without this a mono sound is never spatialised. FMOD gives a plugin DSP
 	the channel count its chain computed, and for a mono source that is 1, so
@@ -343,8 +380,15 @@ static bool tga_dsp_create(FMOD_DSP** out, tga_space_snapshot* space) {
 	out at +0.00 dB left-to-right while the same test with a stereo file
 	showed the direction correctly.
 	
-	A binaural effect always produces 2 channels, so the DSP's output format
-	is stereo by nature and this just tells FMOD so. */
+	WHAT THIS CALL ACTUALLY DOES, because the mechanism matters to anyone
+	changing the code: it sets the DSP's INPUT format, not its output. FMOD
+	up- or downmixes to two channels before the callback, and the output then
+	follows the input only because this description supplies no output-format
+	callback. So the downmix loop below is NOT redundant - a mono file arrives
+	here already upmixed 1 -> 2 by FMOD and is averaged back to mono for the
+	binaural effect, which is wasteful but correct. Removing the downmix on
+	the assumption that the output count is pinned independently would feed
+	the binaural effect two channels and change what it does. */
 	FMOD_DSP_SetChannelFormat(dsp, 0, 2, FMOD_SPEAKERMODE_STEREO);
 	*out = dsp;
 	return true;

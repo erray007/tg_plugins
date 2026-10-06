@@ -63,6 +63,15 @@ birim_kontrol(3,4,0,   "3,4,0 birim");
 birim_kontrol(1,1,1,   "1,1,1 birim");
 birim_kontrol(100,0,-50, "100,0,-50 birim");
 birim_kontrol(0.001,0,0, "cok yakin kaynak birim");
+/* BUYUK KOORDINATLAR. 2e19 karesi float32'de sonsuza tasiyordu ve yon
+(0,0,0) oluyordu; koruma sonsuz uzunlugu geciriyordu ve binaural efekt
+girisinden turemeyen cikti uretiyordu -- iki kulakta tam olcekte, mesafe
+zayiflatmasi sifir olan bir kaynaktan. Saf matematik oldugu icin bu satirlar
+onu en erken yakalayan yer; render tarafi 09_lifetime E'de. */
+birim_kontrol(1e10,0,0,  "1e10 birim");
+birim_kontrol(2e19,0,0,  "2e19 birim (float32 tasma esigi ustu)");
+birim_kontrol(1e30,1e30,1e30, "1e30 her eksende birim");
+birim_kontrol(-2e19,0,-2e19, "negatif 2e19 birim");
 
 section("dejenere yon -- Review Focus 1");
 /* Kaynak dinleyicinin tam ustunde: fark vektoru sifir, normalize edilince

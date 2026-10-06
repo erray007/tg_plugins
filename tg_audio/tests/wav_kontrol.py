@@ -62,9 +62,13 @@ def main():
         print("rms_%s=%.6f" % (ad, rms))
     """A click at the boundary is a step from or to silence. Measured as the
     largest single-sample jump inside the first and last 64 frames."""
+    """BOTH channels. Measuring one of them in an engine whose whole job is to
+    make the two differ leaves a right-ear-only step invisible, and the review
+    found every detector here reading channel 0 alone."""
     kol0 = ornek[0::kanal] if kanal else []
-    print("ilk_basamak=%.6f" % enbuyuk_atlama(kol0[:64]))
-    print("son_basamak=%.6f" % enbuyuk_atlama(kol0[-64:]))
+    kol1 = ornek[1::kanal] if kanal > 1 else kol0
+    print("ilk_basamak=%.6f" % max(enbuyuk_atlama(kol0[:64]), enbuyuk_atlama(kol1[:64])))
+    print("son_basamak=%.6f" % max(enbuyuk_atlama(kol0[-64:]), enbuyuk_atlama(kol1[-64:])))
     """The first/last window only catches a boundary at the very ends of the
     file. A sound stopped in the MIDDLE of the waveform jumps from its
     instantaneous value to zero somewhere inside the stream, and that step is
@@ -73,11 +77,12 @@ def main():
     it is, so a step can be located rather than only detected."""
     en = 0.0
     nerede = 0
-    for j in range(1, len(kol0)):
-        dd = abs(kol0[j] - kol0[j - 1])
-        if dd > en:
-            en = dd
-            nerede = j
+    for kol in (kol0, kol1):
+        for j in range(1, len(kol)):
+            dd = abs(kol[j] - kol[j - 1])
+            if dd > en:
+                en = dd
+                nerede = j
     print("max_basamak=%.6f" % en)
     print("max_basamak_kare=%d" % nerede)
     print("max_basamak_ms=%.1f" % (1000.0 * nerede / hiz if hiz else 0.0))

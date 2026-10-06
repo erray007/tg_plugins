@@ -93,8 +93,25 @@ n.set_position(0,0,-100);
 n.play();
 tga_render(300);
 n.close();
+/* Iddia motor KAPANMADAN once: kapandiktan sonra sorgu 0 doner ve bu testin
+ilk surumu tam o yuzden basarisiz oldu. */
+check_near(tga_distance_attenuation(0,0,-100), 0.08780, 0.001, "z=-100 kazanci modele uyuyor");
 tga_engine_shutdown();
 check(true, "z=-100 render tamamlandi");
+
+section("referans ve maksimum CIFT olarak dogrulaniyor");
+/* Her ikisi de yalnizca kendi argumanini sifira karsi kontrol ediyordu ve
+hicbiri ref < maxd oldugunu kontrol etmiyordu. tga_set_rolloff(300) ile
+varsayilan 220 birlikte sinirsiz dala dusuyordu ve menzil disi sizintiyi
+sessizce geri getiriyordu. */
+tga_set_rolloff(300.0);
+check(tga_get_max_distance()>tga_get_rolloff(), "referans maksimumu asarsa maksimum itiliyor");
+check(tga_distance_attenuation(0,100000,0)==0.0, "ters sirada ayarlanınca da sizinti yok");
+tga_set_rolloff(15.0); tga_set_max_distance(220.0);
+tga_set_max_distance(10.0);
+check(tga_get_rolloff()<tga_get_max_distance(), "maksimum referansin altina inerse referans itiliyor");
+check(tga_distance_attenuation(0,100000,0)==0.0, "bu sirada da sizinti yok");
+tga_set_rolloff(15.0); tga_set_max_distance(220.0);
 
 section("mesafe sicramasi -- interpolasyon varsayimi");
 /* 2 birimden 50 birime ANI gecis. Kazanc 0.88'den 0.23'e dusuyor, yani

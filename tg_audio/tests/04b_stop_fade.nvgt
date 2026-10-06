@@ -35,5 +35,30 @@ tga_render(300);
 s.close();
 tga_render(150);
 tga_engine_shutdown();
+
+/* UCUNCU BOLUM: DSP ALTINDA ve DUYULUR bir seste stop().
+Yukaridaki iki bolumde set_position cagrilmiyor, yani attach_dsp konum
+kontrolunden donuyor ve hic DSP takilmiyor -- iki tiksizlik regresyonu da
+uzamsallastiricisiz kosuyordu. Bu onemli, cunku DSP zincirin BASINDA,
+fader'dan SONRA duruyor: 10 ms fade HRIR ile konvolve ediliyor ve kesilme
+anindaki sinyal sifir degil, ~1 ms oncesinin fade degeri. Menzil icinde,
+duyulur bir seviyede olmasi da sart -- 300 birimdeki sessiz bir kaynakta
+basamak olculemez. */
+tga_engine_init_offline("out/04b_dsp.wav");
+tga_set_listener(0,0,0,0);
+sound@ p=sound();
+p.load("audio/tone440_st_48k_10s.wav");
+p.volume=4.5;
+p.set_position(5,5,0);
+p.play();
+tga_render(250);
+p.stop();
+tga_render(200);
+p.play();
+tga_render(250);
+p.close();
+tga_render(200);
+tga_engine_shutdown();
+
 println("render edildi");
 }

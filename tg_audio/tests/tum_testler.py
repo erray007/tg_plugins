@@ -34,18 +34,30 @@ def main():
         ad = os.path.splitext(b)[0]
         cikti = kos([NVGT, "-q", b])
         sonuc = [l for l in cikti.splitlines() if l.startswith("SONUC")]
+        """UYARI counts as a failure. A warning that only prints is a check
+        that cannot fail: 07's pass-through warning printed while the on and
+        ustte cases rendered balanced and passed anyway."""
         kotu = [l for l in cikti.splitlines()
-                if "system exception" in l or "ERROR" in l]
+                if "system exception" in l or "ERROR" in l or "UYARI" in l]
         """These render instead of asserting in-script; the assertion lives
         in python because only python can read the wav back."""
         ek = {"04b_stop_fade": ["basamak_kontrol.py", "out/04b_kesme.wav"],
+              "04b_dsp": ["basamak_kontrol.py", "out/04b_dsp.wav"],
               "04c_shutdown_fade": ["basamak_kontrol.py", "out/04c_kapanis.wav"],
               "07_hrtf_direction": ["yon_kontrol.py"],
               "07b_motion": ["hareket_kontrol.py"],
               "07c_listener_motion": ["dinleyici_kontrol.py"],
               "08_distance": ["mesafe_kontrol.py"],
               "08b_out_of_range": ["menzil_kontrol.py"],
-              "08c_stress": ["yuk_kontrol.py"]}
+              "08c_stress": ["yuk_kontrol.py"],
+              "09_lifetime": ["yasam_kontrol.py"]}
+        """04b renders two files: one without a spatialiser and one with.
+        Both are checked, because the two go through different code - the DSP
+        sits after the fader, so the fade is convolved with the HRIR."""
+        if ad == "04b_stop_fade":
+            cikti3 = kos([sys.executable] + ek["04b_dsp"])
+            sonuc += [l for l in cikti3.splitlines() if l.startswith("SONUC")]
+            kotu += [l for l in cikti3.splitlines() if l.startswith("  BASAMAK")]
         if ad in ek:
             cikti2 = kos([sys.executable] + ek[ad])
             """Both results are COMBINED, not replaced. Replacing hid the

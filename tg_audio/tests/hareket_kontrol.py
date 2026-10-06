@@ -6,12 +6,18 @@ is a claim, and this measures it: one sustained source is taken once around
 the listener and the stereo balance must swing with it.
 
 Why a sustained source: the user reported that in the load test "the ocean
-sounds move but the bears never do". The bears are 1-4 second barks that get
-restarted when they end, so each one covers little angular distance during its
-life - and a short sound carries no motion cue at all, since motion is heard
-as a direction CHANGING during a continuous sound. The engine was tracking
-correctly the whole time. This test removes the sound's own duration from the
-question so a real tracking failure cannot hide behind it.
+sounds move but the bears never do". This test removes the sound's own
+duration from the question, so a real tracking failure cannot hide behind it.
+
+RETRACTED: the explanation first written here - that the bears are short
+barks and a short sound carries no motion cue, so the engine was tracking
+correctly all along - was never tested against the alternative. The
+alternative turned out to be a real bug: a sound replayed after it ended
+naturally got NO spatialiser at all, so it played dead centre with no
+distance, which is indistinguishable from not moving. The load test restarts
+finished sounds, so the bears went through exactly that path. This test uses
+one sustained source and therefore never reaches it. Fixed in 09_lifetime;
+the observation needs re-listening after the fix.
 
 Measured on a correct engine: the balance swings from about +4.6 dB to
 -4.45 dB across one orbit, which is the HRTF's interaural level difference

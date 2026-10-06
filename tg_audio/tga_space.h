@@ -15,7 +15,25 @@
 #pragma once
 #include <atomic>
 #include <cmath>
+#include <memory>
 
+/* Shared ownership, and the reason is a measured use-after-free.
+ *
+ * The DSP state holds a pointer to this snapshot and the audio thread reads
+ * it every block. When it was a MEMBER of tga_sound, dropping the last script
+ * handle to a playing sound ran close() - which leaves the DSP attached to a
+ * channel still finishing its 10 ms stop fade - and then deleted the sound,
+ * so the audio thread kept reading freed heap for the rest of the fade. The
+ * hottest idiom in the game does exactly that:
+ *
+ *     sound@ s=sound(); s.load("step.wav"); s.set_position(x,y,z); s.play();
+ *
+ * with the handle dropping when the function returns. Every footstep.
+ *
+ * A shared_ptr makes the snapshot outlive whichever of the two goes first.
+ * It is never dereferenced through the shared_ptr on the audio thread - the
+ * DSP state holds its own copy, so the refcount cannot reach zero while a
+ * callback is running. */
 struct tga_space_snapshot {
 	std::atomic<float> x{0.0f};
 	std::atomic<float> y{0.0f};
@@ -76,11 +94,37 @@ static void tga_relative_direction(float sx, float sy, float sz,
 	const float py = dz;
 	const float pz = -(dx * ax + dy * ay);
 
-	const float len = sqrtf(px * px + py * py + pz * pz);
+	/* PRE-SCALE BEFORE SQUARING.
+	
+	MEASURED: without this, a coordinate of 2e19 - finite, representable,
+	reachable from any script arithmetic with a near-zero divisor - squares to
+	infinity in float32. len becomes inf, px/len becomes 0, and the guard
+	below passes because inf > 1e-6 is true. A ZERO-LENGTH direction then
+	entered the binaural effect and it emitted output not derived from its
+	input: peak 1.000000 with RMS 0.968 in both ears, a sustained clipped
+	blast from a source whose own attenuation was exactly 0. For a player in
+	headphones that is a safety problem, not a wrong sound.
+	
+	Dividing by the largest component first keeps the squares inside float32
+	for any finite input, and costs three fabs and a divide. */
+	float enb = fabsf(px);
+	if (fabsf(py) > enb) enb = fabsf(py);
+	if (fabsf(pz) > enb) enb = fabsf(pz);
+	float qx = px, qy = py, qz = pz;
+	if (enb > 1.0f) { qx = px / enb; qy = py / enb; qz = pz / enb; }
+
+	const float len = sqrtf(qx * qx + qy * qy + qz * qz);
 	/* Written as !(len > eps) so a NaN length also takes the safe branch:
-	NaN > eps is false, and so is NaN <= eps. */
+	NaN > eps is false, and so is NaN <= eps. An infinite length cannot reach
+	here any more, but the form is kept because an infinite or NaN INPUT
+	still produces NaN through the basis multiply above. */
 	if (!(len > 1e-6f)) { ox = 0.0f; oy = 0.0f; oz = -1.0f; return; }
-	ox = px / len; oy = py / len; oz = pz / len;
+	ox = qx / len; oy = qy / len; oz = qz / len;
+	/* Last line of defence: the result must be a unit vector. Anything else
+	means an input this function did not anticipate, and handing a non-unit
+	direction to Steam Audio makes its gain depend on the vector length. */
+	const float son = ox * ox + oy * oy + oz * oz;
+	if (!(son > 0.9f && son < 1.1f)) { ox = 0.0f; oy = 0.0f; oz = -1.0f; }
 }
 
 /* Script-facing single components of the direction.

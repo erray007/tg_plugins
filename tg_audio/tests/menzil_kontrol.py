@@ -58,7 +58,12 @@ def main():
     kontrol(tepe(a[:pen]) == 0.0, "ilk 150 ms de sessiz (patlama yok)")
 
     """C: silent before the move, audible after, and no step anywhere."""
-    gecis = int(hiz * 0.30)
+    """tga_render(300) renders 28 blocks = 14336 samples = 298.67 ms, not
+    300 ms, so a 0.30 s window reached 63 samples past the transition and into
+    the glide. It passed only because of the one-or-two-block head offset
+    FMOD's wavwriter adds. Derived from the block size instead of the
+    requested milliseconds."""
+    gecis = (int(hiz * 0.300) // 512) * 512
     kontrol(tepe(c[:gecis - 1]) == 0.0, "menzil disindayken sessiz")
     kontrol(tepe(c[gecis:]) > 0.1, "menzile girdikten sonra duyulur")
 

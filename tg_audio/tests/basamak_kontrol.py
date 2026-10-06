@@ -28,17 +28,24 @@ def main():
     if not kanal or not hiz:
         print("FAIL render okunamadi: " + yol)
         return 1
-    kol = ornek[0::kanal]
+    """Both channels: a step in the right ear only would otherwise be
+    invisible, and this engine exists to make the two ears differ."""
+    kollar = [ornek[0::kanal]]
+    if kanal > 1:
+        kollar.append(ornek[1::kanal])
     mesru = genlik * 2.0 * math.pi * frekans / hiz
     esik = 2.0 * mesru
     olay = []
     en = 0.0
-    for j in range(1, len(kol)):
-        d = abs(kol[j] - kol[j - 1])
-        if d > en:
-            en = d
-        if d > esik:
-            olay.append((1000.0 * j / hiz, d))
+    for kol in kollar:
+        for j in range(1, len(kol)):
+            d = abs(kol[j] - kol[j - 1])
+            if d > en:
+                en = d
+            if d > esik:
+                olay.append((1000.0 * j / hiz, d))
+    olay.sort()
+    kol = kollar[0]
     print("kare=%d mesru_maksimum=%.4f esik=%.4f en_buyuk_atlama=%.4f"
           % (len(kol), mesru, esik, en))
     for ms, d in olay[:10]:

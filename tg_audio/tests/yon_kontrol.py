@@ -80,6 +80,22 @@ def main():
             v = m[anahtar]
             kontrol(0.0 <= v < 4.0, "%s %s sonlu ve makul (%.4f)" % (ad, anahtar, v))
 
+    """Review Focus 1, rendered side. The pure-math side is solid in
+    05_space_state, but here the only assertion used to be a range check that
+    0.0 satisfies - so a distance-0 source rendering pure SILENCE passed. The
+    degenerate direction returns straight ahead, so this render must be both
+    audible AND balanced, and it must match the front-facing case."""
+    if "ustte" in d and "on" in d:
+        tu = max(d["ustte"]["tepe_sol"], d["ustte"]["tepe_sag"])
+        print("     mesafe 0 tepe %.6f, onde duran kaynak tepe %.6f"
+              % (tu, max(d["on"]["tepe_sol"], d["on"]["tepe_sag"])))
+        kontrol(tu > 0.1, "mesafe 0 kaynak SESSIZ DEGIL")
+        f = db(d["ustte"]["rms_sag"], d["ustte"]["rms_sol"])
+        kontrol(abs(f) < 1.5, "mesafe 0 kaynak dengeli (dejenere yon ileri donuyor)")
+        orn = abs(db(d["ustte"]["rms_sol"], d["on"]["rms_sol"]))
+        print("     mesafe 0 ile on arasindaki fark %.3f dB" % orn)
+        kontrol(orn < 0.5, "mesafe 0, onde duran kaynakla ayni cikiyor")
+
     if "mono" in d:
         kontrol(d["mono"]["rms_sol"] > 0.001 or d["mono"]["rms_sag"] > 0.001,
                 "mono kaynak sessiz degil")

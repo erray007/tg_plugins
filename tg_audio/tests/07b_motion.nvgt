@@ -11,11 +11,23 @@ dinleyicinin etrafinda bir tam tur attiriliyor; cikti stereo dengesi tur
 boyunca salinmali.
 
 NEDEN SUREKLI BIR KAYNAK: kullanici yuk testinde \"ayi sesleri hic hareket
-etmiyor gibi\" dedi. Ayi sesleri 1-4 saniyelik kisa havlamalar ve bitince
-yeniden baslatiliyorlar, yani her biri kisa omru boyunca cok az acisal yol
-aliyor. Kisa bir ses hareket tasimaz. Bu test o karisikligi kaldiriyor:
-kaynak 10 saniye boyunca hic kesilmeden caliyor, yani olculen sey yalnizca
-motorun konumu izleyip izlemedigi. */
+etmiyor gibi dedi. Bu test o karisikligi kaldiriyor: kaynak 10 saniye
+boyunca hic kesilmeden caliyor, yani olculen sey yalnizca motorun konumu
+izleyip izlemedigi.
+
+GERI CEKILEN ACIKLAMA: o gozlem icin "ayi sesleri kisa havlamalar, kisa bir
+ses hareket tasimaz, motor dogru izliyordu" demistim ve bunu burada kesinmis
+gibi yazmistim. TEST EDILMEMIS bir aciklamaydi.
+
+Sonradan bulunan hata su: dogal olarak biten bir ses yeniden calindiginda
+uzamsallastiricisi HIC takilmiyordu, yani tam ortada ve mesafesiz caliyordu
+-- "hic hareket etmiyor"dan ayirt edilemez. Yuk testi bitenleri yeniden
+baslatiyor, yani ayilar tam o yoldan geciyordu. Bu test tek SUREKLI kaynak
+kullandigi icin yeniden baslatma yoluna hic girmiyor, o yuzden alternatifi
+hic sinamadi.
+
+Hata 09_lifetime'da duzeltildi; gozlem duzeltmeden SONRA yeniden
+dinlenmeli. */
 
 void main()
 {
