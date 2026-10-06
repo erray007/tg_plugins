@@ -62,7 +62,20 @@ struct tga_sound {
 	file because a pack happens to be open would break the cases that work
 	today. */
 	bool load_pack(const std::string& p, tga_pack_base* pack) {
-		if (!g_tga_system) return false;
+		/* LAZY INIT, because the game never calls one.
+		
+		MEASURED: the game compiled against tg_audio and ran with NO SOUND AT
+		ALL, while the stub log showed it had reached stream(), play_looped(),
+		pan, pitch and set_fx -- so sounds were being created and played into a
+		system that did not exist. Searching the game for an init call found
+		nothing, and king_sound.h:845 says why: the old engine does
+		`if (!g_system) king_init();` on first use. Nothing in the game ever
+		asks for initialisation, so an engine that waits to be initialised is
+		simply silent forever.
+		
+		load is the only place this is needed: play() requires a loaded sound,
+		so by then the system exists. */
+		if (!g_tga_system && !tga_engine_init()) return false;
 		close();
 		tga_drain_pending(false);
 		tga_pack_base* etkin = pack ? pack : g_tga_default_pack;
@@ -121,7 +134,20 @@ struct tga_sound {
 		return true;
 	}
 
-	bool play() {
+	bool play() { return play_ex(false); }
+
+	/* LOOPING is a mode on the channel, set while it is still paused.
+
+	The game's ambiences call play_looped and it was a stub that played once -
+	heard at once: "surekli calmasi gereken sesler 1 kez calip kapaniyor".
+
+	FMOD_LOOP_NORMAL with a loop count of -1 is an endless loop. It is applied
+	in the same paused window as the spatialiser, and for the same reason: a
+	mode set after unpausing arrives a block or more late, by which time the
+	mixer has already decided what to do at the end of the sound. */
+	bool play_looped() { return play_ex(true); }
+
+	bool play_ex(bool dongu) {
 		if (olu() || !snd) return false;
 		tga_drain_pending(false);
 		/* THE DSP'S LIFETIME BELONGS TO ITS CHANNEL, NOT TO stop().
@@ -150,6 +176,13 @@ struct tga_sound {
 		if (FMOD_System_PlaySound(g_tga_system, snd, nullptr, true, &channel) != FMOD_OK) {
 			channel = nullptr;
 			return false;
+		}
+		/* Before anything else that depends on how the channel ends. */
+		if (dongu) {
+			FMOD_Channel_SetMode(channel, FMOD_LOOP_NORMAL);
+			FMOD_Channel_SetLoopCount(channel, -1);
+		} else {
+			FMOD_Channel_SetMode(channel, FMOD_LOOP_OFF);
 		}
 		FMOD_Channel_SetVolume(channel, tga_db_to_linear(volume_db));
 		/* Ramp enabled: FMOD interpolates the gain over the first block rather
@@ -410,7 +443,17 @@ struct tga_sound {
 		return (double)ms;
 	}
 
+	/* CLAMPED to -100..0, which is what the game expects and what keeps this
+	path from amplifying.
+
+	king_sound.h:1255 documents the scale as "-100 = silent, 0 = full (legacy
+	dB scale)" and clamps both ends. Without the upper clamp a caller passing
+	100 - which this game does, since it hands the same game_volume value to
+	both the master bus and individual sounds - asks for 10^(100/20) = 100000x
+	gain. The user heard exactly that: menu sounds exploding. */
 	void set_volume(double db) {
+		if (db < -100.0) db = -100.0;
+		if (db > 0.0) db = 0.0;
 		volume_db = db;
 		if (!olu() && channel) FMOD_Channel_SetVolume(channel, tga_db_to_linear(db));
 	}

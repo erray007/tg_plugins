@@ -31,19 +31,35 @@
 
 #include <string>
 
-/* ---- master volume: real ---- */
-static float g_tga_master_db = 0.0f;
+/* ---- master volume: real, and a PERCENTAGE not decibels ----
+ *
+ * king_microphone.h:43 states the scale: "0 = silent, 100 = normal, 200 = 2x
+ * amplified", clamped to 0..100 with gain = v / 100. It is NOT dB, unlike the
+ * per-sound volume on the same engine - an inconsistency that belongs to the
+ * old API, but the game was written against it and the game is what has to
+ * keep working.
+ *
+ * Reading it as dB is what made the menu sounds explode: the game holds
+ * game_volume = 100 (client_globals.nvgt:26) and calls this every frame from
+ * the main loop (mainloop.nvgt:155), so the master bus was being set to
+ * 10^(100/20) = 100000x gain. The getter returns the percentage too, because
+ * the game reads it back, subtracts one and writes it again
+ * (mainloop.nvgt:777) - a getter in the wrong unit would walk the volume away
+ * on every keypress.
+ *
+ * The clamp is the part that matters. king cannot amplify through here, and
+ * neither can this. */
+static float g_tga_master_pct = 100.0f;
 
-static float tga_get_master_volume() { return g_tga_master_db; }
-static void tga_set_master_volume(float db) {
-	g_tga_master_db = db;
+static float tga_get_master_volume() { return g_tga_master_pct; }
+static void tga_set_master_volume(float pct) {
+	if (pct < 0.0f) pct = 0.0f;
+	if (pct > 100.0f) pct = 100.0f;
+	g_tga_master_pct = pct;
 	if (!g_tga_system) return;
 	FMOD_CHANNELGROUP* master = nullptr;
 	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) != FMOD_OK || !master) return;
-	/* The game speaks in decibels and FMOD in linear gain. tga_db_to_linear
-	is the same conversion the per-sound volume uses, so a master at -6 and a
-	sound at -6 mean the same thing. */
-	FMOD_ChannelGroup_SetVolume(master, tga_db_to_linear(db));
+	FMOD_ChannelGroup_SetVolume(master, pct / 100.0f);
 }
 
 /* ---- set_position with listener and source: real ----
@@ -53,12 +69,29 @@ static void tga_set_master_volume(float db) {
  * value on top of a binaural image is what the previous engine did and what
  * this one was written to replace. Counted, so if the game turns out to depend
  * on them it shows up rather than being silently dropped. */
+/* ROTATION ARRIVES IN DEGREES. king takes degrees and converts internally
+ * (king_sound.h:393, `float rad = deg2rad(rotation)`), while this engine works
+ * in radians, so the adapter converts and the engine keeps its own unit - the
+ * twenty-two tests are written in radians and the game is written in degrees,
+ * and neither should have to change for the other.
+ *
+ * MEASURED BY THE USER: facing 315, a source that should have been in front
+ * fell to his hard left. 315 read as radians is 315 - 50*2pi = 0.841 rad =
+ * 48 degrees, so the listener faced 48 instead of 315 and a source at 315
+ * landed 267 degrees round - which is hard left. The arithmetic matches the
+ * report exactly, which is what made it worth fixing before measuring
+ * anything else.
+ *
+ * The axis convention needed no change: king builds its ahead vector as
+ * {sin(rad), cos(rad), 0} with up {0,0,1}, which is identical to this
+ * engine's. Only the unit differed - and getting the unit right while
+ * leaving the handedness wrong would have looked like a fix and not been one. */
 static bool tga_sound_set_position9(tga_sound* s,
 	float lx, float ly, float lz, float sx, float sy, float sz,
 	float rotation, float pan_step, float volume_step) {
 	if (!s) return false;
 	if (pan_step != 1.0f || volume_step != 1.0f) tga_stub_hit("set_position(pan/volume_step)");
-	tga_set_listener(lx, ly, lz, rotation);
+	tga_set_listener(lx, ly, lz, rotation * 0.01745329251994329577);
 	s->set_position(sx, sy, sz);
 	return true;
 }
@@ -118,7 +151,7 @@ static std::string tga_env_debug() {
  * Deliberately NOT counted as stubs; see the note at the top. Settable ones
  * keep their value so a tool that writes and reads back does not see its own
  * write vanish. */
-static bool g_tgu_realistic_distance = true;
+
 static bool g_tgu_hrtf_valve = false;
 static bool g_tgu_occlusion_resonant = false;
 static bool g_tgu_distance_quantize = false;
@@ -129,8 +162,11 @@ static float g_tgu_in_peak = 0.0f;
 static float g_tgu_out_peak = 0.0f;
 static float g_tgu_peak_seen = 0.0f;
 
-static bool tgu_get_realistic_distance() { return g_tgu_realistic_distance; }
-static void tgu_set_realistic_distance(bool v) { g_tgu_realistic_distance = v; }
+/* WIRED THROUGH, not stored and ignored. This flag chooses between two
+ * distance models that differ by 12 dB at 25 units, so a stub here would mean
+ * a script could ask for one model and get the other. */
+static bool tgu_get_realistic_distance() { return tga_get_realistic_distance(); }
+static void tgu_set_realistic_distance(bool v) { tga_set_realistic_distance(v); }
 static bool tgu_get_hrtf_valve() { return g_tgu_hrtf_valve; }
 static void tgu_set_hrtf_valve(bool v) { g_tgu_hrtf_valve = v; }
 static bool tgu_get_occlusion_resonant() { return g_tgu_occlusion_resonant; }

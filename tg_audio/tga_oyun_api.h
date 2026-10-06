@@ -40,12 +40,21 @@
 static float tga_oyun_listener_x() { return (float)tga_listener_x(); }
 static float tga_oyun_listener_y() { return (float)tga_listener_y(); }
 static float tga_oyun_listener_z() { return (float)tga_listener_z(); }
-static float tga_oyun_listener_rotation() { return (float)tga_listener_rotation(); }
+static float tga_oyun_listener_rotation() {
+	/* DEGREES, matching what the setter takes and what king returns
+	(king_audio_engine.cpp:177 hands back the stored degrees). A property that
+	accepted degrees and reported radians would be the same trap that made the
+	master volume explode: the game writes a value, reads it back, adjusts it
+	and writes it again. */
+	return (float)(tga_listener_rotation() * 57.29577951308232088);
+}
 
 /* king's name for what tga_set_listener already does. Registered under both
  * names so a script written against either engine works unchanged. */
-static void tga_oyun_set_listener(float x, float y, float z, float rot) {
-	tga_set_listener(x, y, z, rot);
+static void tga_oyun_set_listener(float x, float y, float z, float derece) {
+	/* Degrees, like king (king_sound.h:393). The engine's own
+	tga_set_listener stays in radians; see the note in tga_uyum.h. */
+	tga_set_listener(x, y, z, derece * 0.01745329251994329577);
 }
 
 /* king's name for the per-frame hook. */
@@ -240,12 +249,10 @@ static bool tga_oyun_stream(tga_sound* s, const std::string& dosya) {
 	return s ? s->load(dosya) : false;
 }
 
+/* No longer a stub: it loops. Kept as a thin adapter rather than registered
+ * straight onto the method, so the game-facing surface stays in one file. */
 static bool tga_oyun_play_looped(tga_sound* s) {
-	tga_stub_hit("sound.play_looped");
-	/* Plays ONCE. An ambient source will therefore stop after one pass, which
-	is wrong but obvious; silence would be equally wrong and much harder to
-	notice. */
-	return s ? s->play() : false;
+	return s ? s->play_looped() : false;
 }
 
 static bool tga_oyun_seek(tga_sound*, float) { tga_stub_hit("sound.seek"); return false; }

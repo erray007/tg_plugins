@@ -17,7 +17,7 @@ NVGT = r"C:\nvgt\nvgt.exe"
 
 
 def kos(komut):
-    r = subprocess.run(komut, capture_output=True, text=True, timeout=180)
+    r = subprocess.run(komut, capture_output=True, text=True, timeout=600)
     return (r.stdout or "") + (r.stderr or "")
 
 

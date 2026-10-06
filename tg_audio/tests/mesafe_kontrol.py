@@ -21,18 +21,32 @@ import sys
 from wav_kontrol import oku
 
 REF = 15.0
-MAXD = 220.0
+# 125, the legacy model's range and therefore the engine's default. It was
+# 220, which belonged to the 1/r curve as the point it was pulled to zero.
+MAXD = 125.0
 GENLIK = 0.25
 FREKANS = 440.0
 
 
 def model(r):
-    """Bounded inverse law, written out here independently of the engine:
-    a expectation read back from the code under test verifies nothing."""
-    tepe = 1.0 / REF
-    dip = 1.0 / MAXD
-    raw = 1.0 / max(r, REF)
-    return max(0.0, (raw - dip) / (tepe - dip))
+    """The LEGACY model, linear in decibels - which is the one the game uses.
+
+    king has two (king_sound.h:1436) and its default is this one
+    (king_common.h:887 g_realistic_distance = false); the line that would
+    select 1/r is commented out in the game (mainloop.nvgt:200). This checker
+    used to compute the 1/r law and reported a 12.08 dB drop between 2 and 50
+    units where the render measured 38.40 dB - the engine was right and the
+    expectation was stale.
+
+    Written out here independently of the engine on purpose: an expectation
+    read back from the code under test verifies nothing.
+    """
+    volume = 1.0 - r / MAXD
+    if volume <= 0.0:
+        return 0.0
+    if volume > 1.0:
+        volume = 1.0
+    return 10.0 ** ((volume * 100.0 - 100.0) / 20.0)
 
 
 def rms(yol):

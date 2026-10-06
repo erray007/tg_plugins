@@ -39,41 +39,76 @@ hatasi "sesler kisik" olarak kalirdi. */
 tga_engine_init_offline("out/08_sorgu.wav");
 tga_set_listener(0,0,0,0);
 check_near(tga_get_rolloff(), 15.0, 0.001, "varsayilan referans mesafe 15");
-check_near(tga_distance_attenuation(0,2,0), 1.0, 0.001, "2 birim -> tam seviye");
-check_near(tga_distance_attenuation(0,15,0), 1.0, 0.001, "referans mesafede tam seviye");
-/* Sinirli ters mesafe: att = (1/max(r,ref) - 1/maxd) / (1/ref - 1/maxd).
-Referans 15, maksimum 220 ile beklenenler asagidaki gibi. Sayilar elle
-hesaplandi, koddan okunmadi -- koddan okunan bir beklenti kodun kendisini
-dogrulamaz. */
-check_near(tga_distance_attenuation(0,30,0), 0.46341, 0.001, "30 birim");
-check_near(tga_distance_attenuation(0,50,0), 0.24878, 0.001, "50 birim");
-check_near(tga_distance_attenuation(0,100,0), 0.08780, 0.001, "100 birim");
-check_near(tga_distance_attenuation(0,200,0), 0.00732, 0.001, "200 birim -- neredeyse sessiz");
+/* VARSAYILAN MODEL, oyunun gercekten kullandigi: dB uzayinda dogrusal.
+
+    volume = 1 - d / max_dist,  kazanc = 10^((volume*100 - 100)/20)
+
+king in iki modeli var ve varsayilani bu (king_common.h:887
+g_realistic_distance = false); 1/r modelini acan satir oyunda YORUMDA
+(mainloop.nvgt:200). Once 1/r uygulanmisti ve kullanici oynarken yakaladi:
+"10 adim atiyorum 1 adim uzaklasmisim gibi oluyor". Birim basina sabit
+-0.8 dB, 125 te tam sessiz.
+
+Sayilar ELLE hesaplandi, koddan okunmadi -- koddan okunan bir beklenti kodun
+kendisini dogrulamaz. */
 check_near(tga_distance_attenuation(0,0,0), 1.0, 0.001, "mesafe 0 -> tam seviye, NaN degil");
+/* -1.6 dB, degil -2: birim basina 0.8 dB, yani iki birim 1.6 dB. Ilk elle
+hesapta bunu yanlis carpmisim ve test motoru suclamisti -- beklentiyi koddan
+okumamanin bedeli bu, ve koddan okumaktansa katlanilir bir bedel. */
+check_near(tga_distance_attenuation(0,2,0), 0.83176, 0.001, "2 birim (-1.6 dB)");
+check_near(tga_distance_attenuation(0,10,0), 0.39811, 0.001, "10 birim (-8 dB, on adim)");
+check_near(tga_distance_attenuation(0,15,0), 0.25119, 0.001, "15 birim (-12 dB)");
+check_near(tga_distance_attenuation(0,30,0), 0.06310, 0.001, "30 birim (-24 dB)");
+check_near(tga_distance_attenuation(0,50,0), 0.01000, 0.001, "50 birim (-40 dB)");
+check_near(tga_distance_attenuation(0,100,0), 0.00010, 0.001, "100 birim (-80 dB)");
+
+/* ADIM BASINA DEGISIM, kullanicinin sikayetinin dogrudan olcusu: her birim
+tam 0.8 dB goturmeli. Bir model hatasi burada tek sayiyla yakalanir, kazanc
+tablosunun tamamini okumadan. */
+check_near(tga_distance_attenuation(0,10,0) / tga_distance_attenuation(0,20,0),
+  2.51189, 0.001, "her 10 birim tam 8 dB (oran 2.512)");
 
 section("duyulma menzili ve sizinti");
 /* Kullanicinin sorusu: menzilin otesinden ses geliyor mu. Saf 1/r asla
 sifira inmiyordu -- 1000 birimde -36 dB, 100000 birimde -76 dB. Cok kaynakla
 birikir ve mesafenin birincil ipucu oldugu bir oyunda her yerden duyulan bir
 ses kusurdur. */
-check_near(tga_get_max_distance(), 220.0, 0.001, "varsayilan maksimum mesafe 220");
-check(tga_distance_attenuation(0,219,0)>0.0, "sinirin hemen icinde hala duyulur");
-check(tga_distance_attenuation(0,220,0)==0.0, "maksimum mesafede TAM sifir");
+/* 125, cunku eski modelin menzili bu -- ve 220 degil. Eskiden 220 idi: o
+sayi 1/r egrisinin sifira cekildigi noktaydi, menzilin kendisi degildi. */
+check_near(tga_get_max_distance(), 125.0, 0.001, "varsayilan maksimum mesafe 125");
+check(tga_distance_attenuation(0,124,0)>0.0, "sinirin hemen icinde hala duyulur");
+check(tga_distance_attenuation(0,125,0)==0.0, "maksimum mesafede TAM sifir");
 check(tga_distance_attenuation(0,300,0)==0.0, "otesinde sifir -- sizinti yok");
 check(tga_distance_attenuation(0,100000,0)==0.0, "cok uzakta sifir");
 /* Sifira yumusak variyor: sinirin hemen icindeki kazanc kucuk, yani siniri
 gecmek bir basamak uretmiyor. Sert bir kesme, o anki kazanc kadar bir
 basamak demek olurdu. */
-check(tga_distance_attenuation(0,215,0)<0.01, "sinira yaklasirken kazanc kuculuyor (sert kesme yok)");
+/* Sifira yumusak variyor. Eski modelde bu dogal: kazanc sinirda zaten
+-100 dB ye inmis oluyor, yani siniri gecmek duyulabilir bir basamak uretmiyor
+ve 1/r modelinde gereken taper e burada ihtiyac yok. */
+check(tga_distance_attenuation(0,120,0)<0.001, "sinira yaklasirken kazanc kuculuyor (sert kesme yok)");
 
-section("referans ve maksimum ayarlanabilir");
-tga_set_rolloff(30.0);
-check_near(tga_distance_attenuation(0,30,0), 1.0, 0.001, "referans 30 olunca 30 birim tam seviye");
-tga_set_rolloff(15.0);
-tga_set_max_distance(100.0);
-check(tga_distance_attenuation(0,100,0)==0.0, "maksimum 100 olunca 100 birimde sifir");
-check(tga_distance_attenuation(0,150,0)==0.0, "maksimum 100 olunca 150 birimde sifir");
-tga_set_max_distance(220.0);
+section("menzil ayarlanabilir ve model secilebilir");
+tga_set_max_distance(60.0);
+check(tga_distance_attenuation(0,60,0)==0.0, "maksimum 60 olunca 60 birimde sifir");
+check(tga_distance_attenuation(0,90,0)==0.0, "maksimum 60 olunca 90 birimde sifir");
+/* Menzil kisalinca egri DIKLESIYOR: ayni -100 dB daha kisa mesafeye
+sigdiriliyor, yani menzil ayari ses duyusunun olcegini degistiriyor. */
+/* Menzilin YARISI her zaman -50 dB: egri dB de dogrusal ve toplam dusus
+-100 dB, yani oran menzilden bagimsiz. Ilk hesapta -40 yazmisim. */
+check_near(tga_distance_attenuation(0,30,0), 0.00316, 0.001, "menzil 60 ta 30 birim -50 dB");
+tga_set_max_distance(125.0);
+
+/* 1/r modeli bayrakla hala erisilebilir, ve bayrak artik GERCEKTEN motora
+gidiyor -- eskiden degeri saklanip yok sayiliyordu, yani bir betik bir model
+isteyip digerini alabilirdi. Iki model 25 birimde 12 dB ayriliyor. */
+check(king_realistic_distance == false, "varsayilan model eski (king gibi)");
+king_realistic_distance = true;
+check(king_realistic_distance, "bayrak okunuyor");
+check_near(tga_distance_attenuation(0,15,0), 0.5, 0.001, "1/r modelinde 15 birim yarim");
+check_near(tga_distance_attenuation(0,30,0), 0.33333, 0.001, "1/r modelinde 30 birim ucte bir");
+king_realistic_distance = false;
+check_near(tga_distance_attenuation(0,30,0), 0.06310, 0.001, "bayrak kapandi, eski modele dondu");
 tga_engine_shutdown();
 
 section("yakin ve uzak");
@@ -95,7 +130,9 @@ tga_render(300);
 n.close();
 /* Iddia motor KAPANMADAN once: kapandiktan sonra sorgu 0 doner ve bu testin
 ilk surumu tam o yuzden basarisiz oldu. */
-check_near(tga_distance_attenuation(0,0,-100), 0.08780, 0.001, "z=-100 kazanci modele uyuyor");
+/* Yukseklik yatay mesafeyle AYNI yasaya tabi: 100 birim 100 birimdir, hangi
+eksende olursa olsun. Beklenti eski modelden kalmisti. */
+check_near(tga_distance_attenuation(0,0,-100), 0.00010, 0.001, "z=-100 kazanci modele uyuyor");
 tga_engine_shutdown();
 check(true, "z=-100 render tamamlandi");
 

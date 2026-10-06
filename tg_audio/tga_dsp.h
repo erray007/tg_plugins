@@ -253,7 +253,26 @@ static std::atomic<float> g_tga_rolloff_ref{15.0f};
  *
  * 220 is the previous engine's audible range, kept so the game's sense of
  * scale carries over. */
-static std::atomic<float> g_tga_max_distance{220.0f};
+/* 125, which is the legacy model's range and therefore the game's.
+ *
+ * It was 220, carried over from the 1/r model where it was the point the
+ * curve was pulled down to zero. The legacy model reaches zero on its own at
+ * max_dist, so this value IS the audible range rather than a cutoff bolted
+ * onto one. */
+static std::atomic<float> g_tga_max_distance{125.0f};
+
+/* WHICH distance model, defaulting to false exactly as king does
+ * (king_common.h:887). The game never sets it - the line that would is
+ * commented out (mainloop.nvgt:200) - so false is what the game has always
+ * run on, and a default that disagreed with king would quietly change how
+ * every distance in the game feels. */
+static std::atomic<bool> g_tga_realistic_distance{false};
+static void tga_set_realistic_distance(bool v) {
+	g_tga_realistic_distance.store(v, std::memory_order_relaxed);
+}
+static bool tga_get_realistic_distance() {
+	return g_tga_realistic_distance.load(std::memory_order_relaxed);
+}
 
 static void tga_set_max_distance(double d) {
 	const float m = (d > 0.0) ? (float)d : 220.0f;
@@ -294,45 +313,65 @@ static double tga_get_max_distance() {
  * multiplication is here, in one place, rather than in the caller, so the
  * query and the DSP can never disagree about it. */
 static float tga_attenuation_for(float sx, float sy, float sz) {
-	if (!g_tga_ipl) return 0.0f;
 	const float ref = g_tga_rolloff_ref.load(std::memory_order_relaxed);
-	IPLDistanceAttenuationModel model{};
-	model.type = IPL_DISTANCEATTENUATIONTYPE_INVERSEDISTANCE;
-	model.minDistance = ref;
-	const float raw = iplDistanceAttenuationCalculate(g_tga_ipl,
-		IPLVector3{ sx, sy, sz },
-		IPLVector3{ g_tga_lx.load(std::memory_order_relaxed),
-			g_tga_ly.load(std::memory_order_relaxed),
-			g_tga_lz.load(std::memory_order_relaxed) },
-		&model);
-	/* BOUNDED inverse law: 1 within the reference distance, exactly 0 at the
-	maximum distance, continuous in between.
-	
-	    att = (1/max(r,ref) - 1/maxd) / (1/ref - 1/maxd)
-	
-	Shifting and rescaling the curve rather than cutting it off is what keeps
-	the boundary silent AND clickless: a hard cut to zero at maxd would be a
-	step the size of whatever the gain was just inside it. Here the gain
-	arrives at zero on its own, so crossing the boundary is inaudible.
-	
-	raw is 1/max(r,ref), which is what Steam Audio returned; the distance is
-	recovered from it rather than computed again, so the clamp at ref stays
-	exactly where Steam Audio put it. */
 	const float maxd = g_tga_max_distance.load(std::memory_order_relaxed);
+
+	const float dx = sx - g_tga_lx.load(std::memory_order_relaxed);
+	const float dy = sy - g_tga_ly.load(std::memory_order_relaxed);
+	const float dz = sz - g_tga_lz.load(std::memory_order_relaxed);
+	float d = sqrtf(dx * dx + dy * dy + dz * dz);
+	if (!(d >= 0.0f)) d = 0.0f;   /* also catches NaN */
+
+	/* TWO MODELS, and the default is the one the game actually uses.
+
+	MEASURED BY PLAYING: with the 1/r model the user reported "10 adim
+	atiyorum 1 adim uzaklasmisim gibi oluyor" - ten steps felt like one - and
+	separately that objects stayed audible too far. Both come from the same
+	mistake: king has two models and I had implemented the unused one.
+
+	    king_common.h:887   g_realistic_distance = false     <- DEFAULT
+	    mainloop.nvgt:200   //king_realistic_distance = true  <- COMMENTED OUT
+
+	    distance   legacy (the game)   1/r (what was built)
+	          10        -8.0 dB            -4.4 dB
+	          25       -20.0 dB            -9.5 dB
+	         125       silent             -18.0 dB
+
+	The legacy branch is linear in DECIBELS: volume falls linearly with
+	distance and the gain is 10^((volume*100-100)/20), which is a constant
+	-0.8 dB per unit at the default range and reaches silence exactly at
+	max_dist. That it arrives at zero by construction is also why there is no
+	taper here any more - the taper existed only to pull the 1/r curve down to
+	a boundary it never reached by itself. */
+	if (!g_tga_realistic_distance.load(std::memory_order_relaxed)) {
+		if (!(maxd > 0.0f)) return 0.0f;
+		float volume = 1.0f - d / maxd;
+		if (volume <= 0.0f) return 0.0f;
+		if (volume > 1.0f) volume = 1.0f;
+		float att = powf(10.0f, (volume * 100.0f - 100.0f) / 20.0f);
+		if (att > 1.0f) att = 1.0f;
+		if (!(att >= 0.0f)) att = 0.0f;
+		return att;
+	}
+
+	/* The 1/r model, kept for the flag. king's shape exactly out to 80% of
+	the range, then faded to zero so a source can still be culled - the curve
+	never reaches zero on its own, and a hard cut would be a step the size of
+	whatever the gain was just inside the boundary. */
+	const float temel = ref / (ref + d);
 	float att;
 	if (!(maxd > ref)) {
-		/* Degenerate configuration: no usable range. Fall back to the
-		normalised unbounded law rather than producing silence. */
-		att = raw * ref;
+		att = temel;
 	} else {
-		const float dip = 1.0f / maxd;
-		const float tepe = 1.0f / ref;
-		att = (raw - dip) / (tepe - dip);
+		const float bas = maxd * 0.8f;
+		if (d <= bas) {
+			att = temel;
+		} else {
+			const float w = (maxd - d) / (maxd - bas);
+			att = temel * ((w > 0.0f) ? w : 0.0f);
+		}
 	}
 	if (att > 1.0f) att = 1.0f;
-	/* Written as !(att >= 0) so a NaN also takes the safe branch, and so
-	anything beyond the maximum distance - where raw < dip - becomes exactly
-	zero rather than negative. */
 	if (!(att >= 0.0f)) att = 0.0f;
 	return att;
 }

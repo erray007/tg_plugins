@@ -34,7 +34,12 @@ set_listener(12.5, -3.25, 7.0, 1.5);
 check(abs(listener_x - 12.5) < 0.001, "listener_x okunuyor: "+listener_x);
 check(abs(listener_y + 3.25) < 0.001, "listener_y okunuyor: "+listener_y);
 check(abs(listener_z - 7.0) < 0.001, "listener_z okunuyor: "+listener_z);
-check(abs(listener_rotation - 1.5) < 0.001, "listener_rotation okunuyor");
+/* DEGREES in and degrees out. king stores the rotation in degrees and
+returns them (king_audio_engine.cpp:177), converting only at the point of use,
+and a property that took degrees while reporting radians is the same trap that
+made the master volume explode - the game writes a value, reads it back and
+writes it again. */
+check(abs(listener_rotation - 1.5) < 0.001, "listener_rotation DERECE olarak geri okunuyor");
 /* An alias must not be counted as a stub: these do real work. */
 check(tga_stub_total() == 0, "takma adlar saplama sayilmiyor");
 king_system_update();
@@ -97,7 +102,11 @@ all and that the gap is recorded. */
 check(s.play_looped(), "play_looped caliyor");
 check(s.playing, "ses caliyor");
 tga_render(200);
-check(tga_stub_count("sound.play_looped") == 1, "play_looped sayildi");
+/* play_looped GERCEK oldu: dongu kipi kanala kuruluyor, yani artik saplama
+olarak sayilmiyor. Kullanici oyunda hemen duydu -- "surekli calmasi gereken
+sesler 1 kez calip kapaniyor" -- ve en gorunur eksik oldugu icin ilk o
+dolduruldu. */
+check(tga_stub_count("sound.play_looped") == 0, "play_looped ARTIK saplama degil");
 
 section("saplama raporu");
 println("   " + tga_stub_report());

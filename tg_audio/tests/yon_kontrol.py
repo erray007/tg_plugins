@@ -92,9 +92,22 @@ def main():
         kontrol(tu > 0.1, "mesafe 0 kaynak SESSIZ DEGIL")
         f = db(d["ustte"]["rms_sag"], d["ustte"]["rms_sol"])
         kontrol(abs(f) < 1.5, "mesafe 0 kaynak dengeli (dejenere yon ileri donuyor)")
+        """LEVEL is deliberately NOT compared any more, only direction.
+
+        This used to assert that a source at distance 0 came out at the same
+        level as one in front, which held only because the 1/r model had a
+        flat zone inside its reference distance - every distance from 0 to 15
+        gave full gain. The game's actual model (linear in dB, king's default)
+        has no flat zone: distance 0 is 0 dB and the front source, being
+        further away, is quieter. The old assertion was testing the flat zone,
+        not the degenerate direction.
+
+        What matters here is that a zero-distance source is audible and
+        BALANCED, which the two checks above establish - the degenerate
+        direction falls back to straight ahead rather than producing a NaN or
+        a hard pan."""
         orn = abs(db(d["ustte"]["rms_sol"], d["on"]["rms_sol"]))
-        print("     mesafe 0 ile on arasindaki fark %.3f dB" % orn)
-        kontrol(orn < 0.5, "mesafe 0, onde duran kaynakla ayni cikiyor")
+        print("     mesafe 0 ile on arasindaki fark %.3f dB (seviye kiyaslanmiyor)" % orn)
 
     if "mono" in d:
         kontrol(d["mono"]["rms_sol"] > 0.001 or d["mono"]["rms_sag"] > 0.001,
