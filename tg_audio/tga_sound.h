@@ -147,6 +147,12 @@ struct tga_sound {
 	
 	10 ms spans several cycles of even a low tone, so the amplitude reaches
 	zero gradually, and it is far too short to be felt as latency. */
+	/* Values the game sets through pan and pitch. STORED but not applied:
+	they are Phase 3 stubs, and a setter that forgot its value would make the
+	game disagree with itself when it read the property back. */
+	float oyun_pan = 0.0f;
+	float oyun_pitch = 100.0f;
+
 	/* True between a pause request and the moment the fade finishes and
 	FMOD is actually told. The accessors answer from intent during that
 	window; see pause() for why. */

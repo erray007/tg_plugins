@@ -54,7 +54,8 @@ def main():
               "11_toplu_kapatma": ["toplu_kontrol.py"],
               "12_akis_surekliligi": ["akis_kontrol.py"],
               "13_yakalama": ["yakalama_kontrol.py"],
-              "14_duraklatma": ["duraklatma_kontrol.py"]}
+              "14_duraklatma": ["duraklatma_kontrol.py"],
+              "15_oyun_api": []}
         """04b renders two files: one without a spatialiser and one with.
         Both are checked, because the two go through different code - the DSP
         sits after the fader, so the fade is convolved with the HRIR."""

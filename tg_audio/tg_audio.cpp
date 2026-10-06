@@ -7,12 +7,14 @@
 
 #include <string>
 #include "../../src/nvgt_plugin.h"
+#include "tga_stub.h"
 #include "tga_engine.h"
 #include "tga_capture.h"
 #include "tga_render.h"
 #include "tga_space.h"
 #include "tga_dsp.h"
 #include "tga_sound.h"
+#include "tga_oyun_api.h"
 
 static std::string tga_version() { return "tg_audio 0.1"; }
 
@@ -140,5 +142,93 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_dir_y(double, double, double)", asFUNCTION(tga_dir_y), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_dir_z(double, double, double)", asFUNCTION(tga_dir_z), asCALL_CDECL);
 	e->RegisterObjectMethod("sound", "void set_position(double, double, double)", asMETHOD(tga_sound, set_position), asCALL_THISCALL);
+
+	/* ---- Phase 3: the API sound_pool.nvgt calls ----
+
+	Scope measured from its call sites, not guessed: listener_x/y/z 67/51/34
+	times, then stream, pan, pitch, seek, set_fx, play_looped, set_mixer,
+	set_hrtf, push_memory, and the mixer type. See tga_oyun_api.h for which
+	entries are real aliases and which are counted stubs, and why.
+
+	mixer and king_pack are registered because sound_pool's OWN function
+	signatures take mixer@ and king_pack@ parameters - they are needed for the
+	script to compile, not merely to run. */
+	e->RegisterObjectType("mixer", 0, asOBJ_REF);
+	e->RegisterObjectBehaviour("mixer", asBEHAVE_FACTORY, "mixer@ f()", asFUNCTION(tga_mixer_factory), asCALL_CDECL);
+	e->RegisterObjectBehaviour("mixer", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_mixer, add_ref), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("mixer", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_mixer, release), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "void set_volume(float) property", asMETHOD(tga_mixer, set_volume), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "float get_volume() const property", asMETHOD(tga_mixer, get_volume), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "void set_pan(float) property", asMETHOD(tga_mixer, set_pan), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "float get_pan() const property", asMETHOD(tga_mixer, get_pan), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "void set_pitch(float) property", asMETHOD(tga_mixer, set_pitch), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "float get_pitch() const property", asMETHOD(tga_mixer, get_pitch), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "int set_fx(const string &in, int = -1)", asMETHOD(tga_mixer, set_fx), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "bool set_mixer(mixer@ = null)", asMETHOD(tga_mixer, set_mixer), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "void set_hrtf(bool = true)", asMETHOD(tga_mixer, set_hrtf), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "bool set_position(float, float, float, float, float, float)", asMETHOD(tga_mixer, set_position), asCALL_THISCALL);
+
+	e->RegisterObjectType("king_pack", 0, asOBJ_REF);
+	e->RegisterObjectBehaviour("king_pack", asBEHAVE_FACTORY, "king_pack@ f()", asFUNCTION(tga_pack_factory), asCALL_CDECL);
+	e->RegisterObjectBehaviour("king_pack", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_pack, add_ref), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("king_pack", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_pack, release), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_pack", "bool open(const string &in, const string &in)", asMETHOD(tga_pack, open), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_pack", "bool open(const string &in)", asMETHOD(tga_pack, open_one), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_pack", "void close()", asMETHOD(tga_pack, close), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_pack", "bool get_active() const property", asMETHOD(tga_pack, active), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_pack", "bool add_file(const string &in, const string &in)", asMETHOD(tga_pack, add_file), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_pack", "bool extract_file(const string &in, const string &in)", asMETHOD(tga_pack, extract_file), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_pack", "bool file_exists(const string &in)", asMETHOD(tga_pack, file_exists), asCALL_THISCALL);
+
+	/* The game uses both names and sound_pool passes whichever it holds, so
+	the virtual pack is the same stub under its other name. */
+	e->RegisterObjectType("king_virtual_pack", 0, asOBJ_REF);
+	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_FACTORY, "king_virtual_pack@ f()", asFUNCTION(tga_pack_factory), asCALL_CDECL);
+	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_ADDREF, "void f()", asMETHOD(tga_pack, add_ref), asCALL_THISCALL);
+	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_pack, release), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_virtual_pack", "bool open(const string &in, const string &in)", asMETHOD(tga_pack, open), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_virtual_pack", "bool open(const string &in)", asMETHOD(tga_pack, open_one), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_virtual_pack", "void close()", asMETHOD(tga_pack, close), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_virtual_pack", "bool get_active() const property", asMETHOD(tga_pack, active), asCALL_THISCALL);
+	e->RegisterObjectMethod("king_virtual_pack", "bool file_exists(const string &in)", asMETHOD(tga_pack, file_exists), asCALL_THISCALL);
+
+	e->RegisterObjectMethod("sound", "bool stream(const string &in, king_pack@)", asFUNCTION(tga_oyun_stream_pack), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool stream(const string &in, king_virtual_pack@)", asFUNCTION(tga_oyun_stream_pack), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool stream(const string &in)", asFUNCTION(tga_oyun_stream), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool play_looped()", asFUNCTION(tga_oyun_play_looped), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool seek(float)", asFUNCTION(tga_oyun_seek), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "void set_pan(float) property", asFUNCTION(tga_oyun_sound_set_pan), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "float get_pan() const property", asFUNCTION(tga_oyun_sound_get_pan), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "void set_pitch(float) property", asFUNCTION(tga_oyun_sound_set_pitch), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "float get_pitch() const property", asFUNCTION(tga_oyun_sound_get_pitch), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "int set_fx(const string &in, int = -1)", asFUNCTION(tga_oyun_set_fx), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool set_mixer(mixer@ = null)", asFUNCTION(tga_oyun_sound_set_mixer), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "void set_hrtf(bool = true)", asFUNCTION(tga_oyun_sound_set_hrtf), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool push_memory(const string &in, bool = false, int = 0, int = 0)", asFUNCTION(tga_oyun_push_memory), asCALL_CDECL_OBJFIRST);
+
+	/* Aliases under the game's own names. Implemented for real, because a
+	listener_x that returned zero would move every sound to the origin - a
+	confusing wrongness rather than an obvious gap. */
+	e->RegisterGlobalFunction("float get_listener_x() property", asFUNCTION(tga_oyun_listener_x), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_listener_y() property", asFUNCTION(tga_oyun_listener_y), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_listener_z() property", asFUNCTION(tga_oyun_listener_z), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_listener_rotation() property", asFUNCTION(tga_oyun_listener_rotation), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_listener(float, float, float, float)", asFUNCTION(tga_oyun_set_listener), asCALL_CDECL);
+	e->RegisterGlobalFunction("void king_system_update()", asFUNCTION(tga_oyun_system_update), asCALL_CDECL);
+
+	e->RegisterGlobalFunction("void set_king_global_hrtf(bool) property", asFUNCTION(tga_oyun_set_global_hrtf), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool get_king_global_hrtf() property", asFUNCTION(tga_oyun_get_global_hrtf), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_hrtf_blend_distance(float) property", asFUNCTION(tga_oyun_set_blend_distance), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_king_hrtf_blend_distance() property", asFUNCTION(tga_oyun_get_blend_distance), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_king_hrtf_direction_ease(float) property", asFUNCTION(tga_oyun_set_direction_ease), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_king_hrtf_direction_ease() property", asFUNCTION(tga_oyun_get_direction_ease), asCALL_CDECL);
+
+	/* What the run actually touched. This is the measurement the stub pass
+	exists for: which entries the game EXERCISES, as opposed to mentions. */
+	e->RegisterGlobalFunction("string tga_stub_report()", asFUNCTION(tga_stub_report), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_stub_count(const string &in)", asFUNCTION(tga_stub_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_stub_total()", asFUNCTION(tga_stub_total), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_stub_reset()", asFUNCTION(tga_stub_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_stub_log_path(const string &in)", asFUNCTION(tga_stub_log_path), asCALL_CDECL);
 	return true;
 }
