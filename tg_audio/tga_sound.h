@@ -15,6 +15,7 @@
 #include <string>
 #include <cmath>
 #include "tga_engine.h"
+#include "tga_space.h"
 
 static float tga_db_to_linear(double db) {
 	if (db <= -100.0) return 0.0f;
@@ -27,6 +28,7 @@ struct tga_sound {
 	FMOD_CHANNEL* channel;
 	std::string path;
 	double volume_db;
+	tga_space_snapshot space;
 
 	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0) {}
 
@@ -144,6 +146,18 @@ struct tga_sound {
 		volume_db = db;
 		if (g_tga_system && channel) FMOD_Channel_SetVolume(channel, tga_db_to_linear(db));
 	}
+	/* The game writes a position; nothing here smooths or filters it. The
+	DSP reads the snapshot every mixer block, which is where interpolation
+	belongs - the game only calls in when something changed (measured in this
+	game: a walk past a source ticked the sound pool 636 times and reached
+	the engine 19 times, once per footstep). */
+	void set_position(double x, double y, double z) {
+		space.x.store((float)x, std::memory_order_relaxed);
+		space.y.store((float)y, std::memory_order_relaxed);
+		space.z.store((float)z, std::memory_order_relaxed);
+		space.positioned.store(true, std::memory_order_relaxed);
+	}
+
 	double get_volume() const { return volume_db; }
 };
 

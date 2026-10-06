@@ -9,6 +9,7 @@
 #include "../../src/nvgt_plugin.h"
 #include "tga_engine.h"
 #include "tga_render.h"
+#include "tga_space.h"
 #include "tga_sound.h"
 
 static std::string tga_version() { return "tg_audio 0.1"; }
@@ -47,5 +48,14 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "double get_position() const property", asMETHOD(tga_sound, position), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "void set_volume(double) property", asMETHOD(tga_sound, set_volume), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_volume() const property", asMETHOD(tga_sound, get_volume), asCALL_THISCALL);
+	e->RegisterGlobalFunction("void tga_set_listener(double, double, double, double)", asFUNCTION(tga_set_listener), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_listener_x()", asFUNCTION(tga_listener_x), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_listener_y()", asFUNCTION(tga_listener_y), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_listener_z()", asFUNCTION(tga_listener_z), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_listener_rotation()", asFUNCTION(tga_listener_rotation), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_dir_x(double, double, double)", asFUNCTION(tga_dir_x), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_dir_y(double, double, double)", asFUNCTION(tga_dir_y), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_dir_z(double, double, double)", asFUNCTION(tga_dir_z), asCALL_CDECL);
+	e->RegisterObjectMethod("sound", "void set_position(double, double, double)", asMETHOD(tga_sound, set_position), asCALL_THISCALL);
 	return true;
 }
