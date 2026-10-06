@@ -1,0 +1,134 @@
+#pragma namespace sound upcoming
+#pragma plugin tg_audio
+#pragma console
+#include "_harness.nvgt"
+
+/* Iki ayri sey sinaniyor:
+
+1) MESAFE ZAYIFLATMASI VAR MI ve modele uyuyor mu. Dogrulamayi
+   mesafe_kontrol.py yapiyor.
+
+2) MESAFE SICRAYINCA BASAMAK OLUSUYOR MU. Bu, motorun tasariminin dayandigi
+   varsayim: kazanci Steam Audio uyguluyor ve o blok boyunca interpole
+   ediyor. Dokumani bunu soylemiyor, o yuzden olculuyor. Interpole etmiyorsa
+   blok basina sabit bir kazanc merdiveni olusur -- eski motorda kok neden
+   adayi olan sey tam buydu -- ve o zaman rampalamayi biz yapmak zorunda
+   kalirdik. */
+
+void render_mesafe(string cikti, double mesafe, int ms)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0,0,0,0);
+sound@ s=sound();
+s.load("audio/tone440_st_48k.wav");
+s.volume=-6.0;
+s.set_position(0,mesafe,0);
+s.play();
+tga_render(ms);
+s.close();
+tga_engine_shutdown();
+}
+
+void main()
+{
+section("zayiflatma modeli -- dogrudan sorgu");
+/* Kazanci dogrudan sorgulamak, zincirin sonundaki seviyeden cikarsamaktan
+cok daha keskin: beklenmedik bir kayip modelden mi efektten mi baska bir
+yerden mi geldigini seviye soyleyemez. Bu sorgu olmasa 23.5 dB'lik olcek
+hatasi "sesler kisik" olarak kalirdi. */
+tga_engine_init_offline("out/08_sorgu.wav");
+tga_set_listener(0,0,0,0);
+check_near(tga_get_rolloff(), 15.0, 0.001, "varsayilan referans mesafe 15");
+check_near(tga_distance_attenuation(0,2,0), 1.0, 0.001, "2 birim -> tam seviye");
+check_near(tga_distance_attenuation(0,15,0), 1.0, 0.001, "referans mesafede tam seviye");
+/* Sinirli ters mesafe: att = (1/max(r,ref) - 1/maxd) / (1/ref - 1/maxd).
+Referans 15, maksimum 220 ile beklenenler asagidaki gibi. Sayilar elle
+hesaplandi, koddan okunmadi -- koddan okunan bir beklenti kodun kendisini
+dogrulamaz. */
+check_near(tga_distance_attenuation(0,30,0), 0.46341, 0.001, "30 birim");
+check_near(tga_distance_attenuation(0,50,0), 0.24878, 0.001, "50 birim");
+check_near(tga_distance_attenuation(0,100,0), 0.08780, 0.001, "100 birim");
+check_near(tga_distance_attenuation(0,200,0), 0.00732, 0.001, "200 birim -- neredeyse sessiz");
+check_near(tga_distance_attenuation(0,0,0), 1.0, 0.001, "mesafe 0 -> tam seviye, NaN degil");
+
+section("duyulma menzili ve sizinti");
+/* Kullanicinin sorusu: menzilin otesinden ses geliyor mu. Saf 1/r asla
+sifira inmiyordu -- 1000 birimde -36 dB, 100000 birimde -76 dB. Cok kaynakla
+birikir ve mesafenin birincil ipucu oldugu bir oyunda her yerden duyulan bir
+ses kusurdur. */
+check_near(tga_get_max_distance(), 220.0, 0.001, "varsayilan maksimum mesafe 220");
+check(tga_distance_attenuation(0,219,0)>0.0, "sinirin hemen icinde hala duyulur");
+check(tga_distance_attenuation(0,220,0)==0.0, "maksimum mesafede TAM sifir");
+check(tga_distance_attenuation(0,300,0)==0.0, "otesinde sifir -- sizinti yok");
+check(tga_distance_attenuation(0,100000,0)==0.0, "cok uzakta sifir");
+/* Sifira yumusak variyor: sinirin hemen icindeki kazanc kucuk, yani siniri
+gecmek bir basamak uretmiyor. Sert bir kesme, o anki kazanc kadar bir
+basamak demek olurdu. */
+check(tga_distance_attenuation(0,215,0)<0.01, "sinira yaklasirken kazanc kuculuyor (sert kesme yok)");
+
+section("referans ve maksimum ayarlanabilir");
+tga_set_rolloff(30.0);
+check_near(tga_distance_attenuation(0,30,0), 1.0, 0.001, "referans 30 olunca 30 birim tam seviye");
+tga_set_rolloff(15.0);
+tga_set_max_distance(100.0);
+check(tga_distance_attenuation(0,100,0)==0.0, "maksimum 100 olunca 100 birimde sifir");
+check(tga_distance_attenuation(0,150,0)==0.0, "maksimum 100 olunca 150 birimde sifir");
+tga_set_max_distance(220.0);
+tga_engine_shutdown();
+
+section("yakin ve uzak");
+render_mesafe("out/08_yakin.wav", 2.0, 300);
+check(true, "2 birim render tamamlandi");
+render_mesafe("out/08_uzak.wav", 50.0, 300);
+check(true, "50 birim render tamamlandi");
+
+section("buyuk ve negatif koordinat -- Review Focus 5");
+/* Oyunda su altinda z -100'e kadar iniyor. */
+tga_engine_init_offline("out/08_negatif.wav");
+tga_set_listener(0,0,0,0);
+sound@ n=sound();
+n.load("audio/tone440_st_48k.wav");
+n.volume=-6.0;
+n.set_position(0,0,-100);
+n.play();
+tga_render(300);
+n.close();
+/* Iddia motor KAPANMADAN once: kapandiktan sonra sorgu 0 doner ve bu testin
+ilk surumu tam o yuzden basarisiz oldu. */
+check_near(tga_distance_attenuation(0,0,-100), 0.08780, 0.001, "z=-100 kazanci modele uyuyor");
+tga_engine_shutdown();
+check(true, "z=-100 render tamamlandi");
+
+section("referans ve maksimum CIFT olarak dogrulaniyor");
+/* Her ikisi de yalnizca kendi argumanini sifira karsi kontrol ediyordu ve
+hicbiri ref < maxd oldugunu kontrol etmiyordu. tga_set_rolloff(300) ile
+varsayilan 220 birlikte sinirsiz dala dusuyordu ve menzil disi sizintiyi
+sessizce geri getiriyordu. */
+tga_set_rolloff(300.0);
+check(tga_get_max_distance()>tga_get_rolloff(), "referans maksimumu asarsa maksimum itiliyor");
+check(tga_distance_attenuation(0,100000,0)==0.0, "ters sirada ayarlanınca da sizinti yok");
+tga_set_rolloff(15.0); tga_set_max_distance(220.0);
+tga_set_max_distance(10.0);
+check(tga_get_rolloff()<tga_get_max_distance(), "maksimum referansin altina inerse referans itiliyor");
+check(tga_distance_attenuation(0,100000,0)==0.0, "bu sirada da sizinti yok");
+tga_set_rolloff(15.0); tga_set_max_distance(220.0);
+
+section("mesafe sicramasi -- interpolasyon varsayimi");
+/* 2 birimden 50 birime ANI gecis. Kazanc 0.88'den 0.23'e dusuyor, yani
+interpole edilmezse buyuk bir basamak olusur ve yeri bilinir: ~200 ms. */
+tga_engine_init_offline("out/08_sicrama.wav");
+tga_set_listener(0,0,0,0);
+sound@ j=sound();
+j.load("audio/tone440_st_48k.wav");
+j.volume=-6.0;
+j.set_position(0,2,0);
+j.play();
+tga_render(200);
+j.set_position(0,50,0);
+tga_render(200);
+j.close();
+tga_engine_shutdown();
+check(true, "sicrama render tamamlandi");
+
+ozet();
+}

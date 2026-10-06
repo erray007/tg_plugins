@@ -19,3 +19,5 @@ build/
 *.probe_backup
 *.session_baseline
 *.orijinal
+tg_audio/tests/__pycache__/
+tg_audio/tests/out/

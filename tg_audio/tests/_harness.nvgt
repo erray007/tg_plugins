@@ -1,0 +1,27 @@
+/* Minimal assertion helpers for tg_audio tests. Prints one line per check
+and a summary; exit code is not used because nvgt.exe does not propagate it
+reliably, so the expected stdout is the contract. */
+int g_pass=0;
+int g_fail=0;
+void section(string ad)
+{
+println("");
+println("-- "+ad);
+}
+void check(bool kosul, string ad)
+{
+if(kosul){g_pass++; println("OK   "+ad);}
+else {g_fail++; println("FAIL "+ad);}
+}
+void check_near(double deger, double hedef, double pay, string ad)
+{
+double d=deger-hedef;
+if(d<0) d=-d;
+if(d<=pay){g_pass++; println("OK   "+ad+" ("+deger+")");}
+else {g_fail++; println("FAIL "+ad+" (beklenen "+hedef+" +/- "+pay+", gelen "+deger+")");}
+}
+void ozet()
+{
+println("");
+println("SONUC pass="+g_pass+" fail="+g_fail);
+}

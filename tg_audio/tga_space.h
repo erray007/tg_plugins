@@ -1,0 +1,152 @@
+/* Position state shared between the game thread and the audio thread.
+ *
+ * This file knows nothing about FMOD or Steam Audio. The game thread writes;
+ * the audio thread reads. Nothing is smoothed or filtered here: the previous
+ * engine kept its own smoothing layer between the game and the spatialiser,
+ * and every layer of that kind was eliminated as a suspect or found guilty.
+ *
+ * Atomics rather than a mutex, deliberately. The audio thread must never wait
+ * on a lock the game thread holds - that is how an audio callback turns into a
+ * hang. A relaxed load of a float is a read of whatever the game last wrote,
+ * which is exactly what a spatialiser wants: the newest position, never a
+ * blocked mixer.
+ */
+
+#pragma once
+#include <atomic>
+#include <cmath>
+#include <memory>
+
+/* Shared ownership, and the reason is a measured use-after-free.
+ *
+ * The DSP state holds a pointer to this snapshot and the audio thread reads
+ * it every block. When it was a MEMBER of tga_sound, dropping the last script
+ * handle to a playing sound ran close() - which leaves the DSP attached to a
+ * channel still finishing its 10 ms stop fade - and then deleted the sound,
+ * so the audio thread kept reading freed heap for the rest of the fade. The
+ * hottest idiom in the game does exactly that:
+ *
+ *     sound@ s=sound(); s.load("step.wav"); s.set_position(x,y,z); s.play();
+ *
+ * with the handle dropping when the function returns. Every footstep.
+ *
+ * A shared_ptr makes the snapshot outlive whichever of the two goes first.
+ * It is never dereferenced through the shared_ptr on the audio thread - the
+ * DSP state holds its own copy, so the refcount cannot reach zero while a
+ * callback is running. */
+struct tga_space_snapshot {
+	std::atomic<float> x{0.0f};
+	std::atomic<float> y{0.0f};
+	std::atomic<float> z{0.0f};
+	std::atomic<bool> positioned{false};
+};
+
+static std::atomic<float> g_tga_lx{0.0f};
+static std::atomic<float> g_tga_ly{0.0f};
+static std::atomic<float> g_tga_lz{0.0f};
+static std::atomic<float> g_tga_lrot{0.0f};
+
+static void tga_set_listener(double x, double y, double z, double rotation) {
+	g_tga_lx.store((float)x, std::memory_order_relaxed);
+	g_tga_ly.store((float)y, std::memory_order_relaxed);
+	g_tga_lz.store((float)z, std::memory_order_relaxed);
+	g_tga_lrot.store((float)rotation, std::memory_order_relaxed);
+}
+
+static double tga_listener_x() { return g_tga_lx.load(std::memory_order_relaxed); }
+static double tga_listener_y() { return g_tga_ly.load(std::memory_order_relaxed); }
+static double tga_listener_z() { return g_tga_lz.load(std::memory_order_relaxed); }
+static double tga_listener_rotation() { return g_tga_lrot.load(std::memory_order_relaxed); }
+
+/* Source direction in listener space, as a UNIT vector.
+ *
+ * Steam Audio's binaural effect takes a unit direction; handing it an
+ * unnormalised vector makes its gain depend on the vector's length, which is
+ * the direct effect's job and would then be applied twice.
+ *
+ * Axes: Steam Audio uses +x right, +y up, -z ahead. The listener's basis comes
+ * from the game's own convention - ahead is {sin(rot), cos(rot), 0} and up is
+ * {0, 0, 1}, so with rotation 0 the game's +y is forward and +x is to the
+ * right.
+ *
+ * A source exactly at the listener has no direction at all: the difference
+ * vector is zero and normalising it yields NaN. That matters more than it
+ * sounds - a NaN entering a convolution poisons its internal state for good,
+ * and it cannot be detected by a range check afterwards because every
+ * comparison against NaN is false. Straight ahead is returned instead.
+ */
+static void tga_relative_direction(float sx, float sy, float sz,
+	float& ox, float& oy, float& oz) {
+	const float lx = g_tga_lx.load(std::memory_order_relaxed);
+	const float ly = g_tga_ly.load(std::memory_order_relaxed);
+	const float lz = g_tga_lz.load(std::memory_order_relaxed);
+	const float rot = g_tga_lrot.load(std::memory_order_relaxed);
+
+	const float dx = sx - lx;
+	const float dy = sy - ly;
+	const float dz = sz - lz;
+
+	const float ax = sinf(rot), ay = cosf(rot);
+	/* right = ahead rotated -90 degrees in the xy plane */
+	const float rx = ay, ry = -ax;
+
+	const float px = dx * rx + dy * ry;
+	const float py = dz;
+	const float pz = -(dx * ax + dy * ay);
+
+	/* PRE-SCALE BEFORE SQUARING.
+	
+	MEASURED: without this, a coordinate of 2e19 - finite, representable,
+	reachable from any script arithmetic with a near-zero divisor - squares to
+	infinity in float32. len becomes inf, px/len becomes 0, and the guard
+	below passes because inf > 1e-6 is true. A ZERO-LENGTH direction then
+	entered the binaural effect and it emitted output not derived from its
+	input: peak 1.000000 with RMS 0.968 in both ears, a sustained clipped
+	blast from a source whose own attenuation was exactly 0. For a player in
+	headphones that is a safety problem, not a wrong sound.
+	
+	Dividing by the largest component first keeps the squares inside float32
+	for any finite input, and costs three fabs and a divide. */
+	float enb = fabsf(px);
+	if (fabsf(py) > enb) enb = fabsf(py);
+	if (fabsf(pz) > enb) enb = fabsf(pz);
+	float qx = px, qy = py, qz = pz;
+	if (enb > 1.0f) { qx = px / enb; qy = py / enb; qz = pz / enb; }
+
+	const float len = sqrtf(qx * qx + qy * qy + qz * qz);
+	/* Written as !(len > eps) so a NaN length also takes the safe branch:
+	NaN > eps is false, and so is NaN <= eps. An infinite length cannot reach
+	here any more, but the form is kept because an infinite or NaN INPUT
+	still produces NaN through the basis multiply above. */
+	if (!(len > 1e-6f)) { ox = 0.0f; oy = 0.0f; oz = -1.0f; return; }
+	ox = qx / len; oy = qy / len; oz = qz / len;
+	/* Last line of defence: the result must be a unit vector. Anything else
+	means an input this function did not anticipate, and handing a non-unit
+	direction to Steam Audio makes its gain depend on the vector length. */
+	const float son = ox * ox + oy * oy + oz * oz;
+	if (!(son > 0.9f && son < 1.1f)) { ox = 0.0f; oy = 0.0f; oz = -1.0f; }
+}
+
+/* Script-facing single components of the direction.
+ *
+ * Test and diagnostic surface. A test that had to infer the direction from a
+ * rendered stereo file would be reading HRTF gains, not the vector, and could
+ * not distinguish a wrong axis from a quiet one. The game also wants this: the
+ * previous engine needed a dump key added mid-hunt to answer "where does the
+ * engine think this sound is", and it is cheaper to have the query from the
+ * start than to add it under pressure. */
+static double tga_dir_x(double sx, double sy, double sz) {
+	float a, b, c;
+	tga_relative_direction((float)sx, (float)sy, (float)sz, a, b, c);
+	return a;
+}
+static double tga_dir_y(double sx, double sy, double sz) {
+	float a, b, c;
+	tga_relative_direction((float)sx, (float)sy, (float)sz, a, b, c);
+	return b;
+}
+static double tga_dir_z(double sx, double sy, double sz) {
+	float a, b, c;
+	tga_relative_direction((float)sx, (float)sy, (float)sz, a, b, c);
+	return c;
+}
