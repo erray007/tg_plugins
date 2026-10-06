@@ -38,14 +38,26 @@ def main():
                 if "system exception" in l or "ERROR" in l]
         """These render instead of asserting in-script; the assertion lives
         in python because only python can read the wav back."""
-        render = {"04b_stop_fade": "out/04b_kesme.wav",
-                  "04c_shutdown_fade": "out/04c_kapanis.wav"}
-        if ad in render:
-            cikti2 = kos([sys.executable, "basamak_kontrol.py", render[ad]])
-            sonuc = [l for l in cikti2.splitlines() if l.startswith("SONUC")]
-            kotu += [l for l in cikti2.splitlines() if l.startswith("  BASAMAK")]
-        satir = sonuc[0] if sonuc else "SONUC YOK"
-        if sonuc and "fail=0" in satir and not kotu:
+        ek = {"04b_stop_fade": ["basamak_kontrol.py", "out/04b_kesme.wav"],
+              "04c_shutdown_fade": ["basamak_kontrol.py", "out/04c_kapanis.wav"],
+              "07_hrtf_direction": ["yon_kontrol.py"]}
+        if ad in ek:
+            cikti2 = kos([sys.executable] + ek[ad])
+            """Both results are COMBINED, not replaced. Replacing hid the
+            script's own checks entirely: a check added to 07 never showed up
+            in the total because the python checker's line overwrote it."""
+            sonuc += [l for l in cikti2.splitlines() if l.startswith("SONUC")]
+            kotu += [l for l in cikti2.splitlines()
+                     if l.startswith("  BASAMAK") or l.startswith("FAIL")]
+        gp = gf = 0
+        for l in sonuc:
+            for parca in l.split():
+                if parca.startswith("pass="):
+                    gp += int(parca[5:])
+                elif parca.startswith("fail="):
+                    gf += int(parca[5:])
+        satir = "SONUC pass=%d fail=%d" % (gp, gf) if sonuc else "SONUC YOK"
+        if sonuc and gf == 0 and not kotu:
             gecen += 1
             print("OK    %-22s %s" % (ad, satir))
         else:

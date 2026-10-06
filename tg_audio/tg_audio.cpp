@@ -10,12 +10,14 @@
 #include "tga_engine.h"
 #include "tga_render.h"
 #include "tga_space.h"
+#include "tga_dsp.h"
 #include "tga_sound.h"
 
 static std::string tga_version() { return "tg_audio 0.1"; }
 
 plugin_main(nvgt_plugin_shared* shared) {
 	prepare_plugin(shared);
+	tga_dsp_init_desc();
 	asIScriptEngine* e = shared->script_engine;
 	e->RegisterGlobalFunction("string tg_audio_version()", asFUNCTION(tga_version), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_engine_init()", asFUNCTION(tga_engine_init), asCALL_CDECL);
@@ -28,6 +30,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool tga_phonon_ready()", asFUNCTION(tga_phonon_ready), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_phonon_frame_size()", asFUNCTION(tga_phonon_frame_size), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_phonon_sample_rate()", asFUNCTION(tga_phonon_sample_rate), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_passthrough_reset()", asFUNCTION(tga_passthrough_reset), asCALL_CDECL);
 	/* The sound type.
 	
 	EVERY script that loads this plugin must open with

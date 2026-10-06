@@ -16,6 +16,7 @@
 #include <cmath>
 #include "tga_engine.h"
 #include "tga_space.h"
+#include "tga_dsp.h"
 
 static float tga_db_to_linear(double db) {
 	if (db <= -100.0) return 0.0f;
@@ -29,8 +30,9 @@ struct tga_sound {
 	std::string path;
 	double volume_db;
 	tga_space_snapshot space;
+	FMOD_DSP* dsp;
 
-	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0) {}
+	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0), dsp(nullptr) {}
 
 	void add_ref() { refcount++; }
 	void release() { if (--refcount < 1) { close(); delete this; } }
@@ -54,7 +56,7 @@ struct tga_sound {
 		dropped WITHOUT calling FMOD. Measured: a sound still loaded at
 		shutdown threw a system exception here when the script released its
 		handle at teardown. Every accessor below carries the same guard. */
-		if (!g_tga_system) { channel = nullptr; snd = nullptr; path.clear(); return true; }
+		if (!g_tga_system) { channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true; }
 		tga_drain_pending(false);
 		if (channel) {
 			/* Fade the channel exactly as stop() does, then hand the sound to
@@ -64,6 +66,7 @@ struct tga_sound {
 			if (snd) { g_tga_pending.push_back(tga_pending_release{ snd, ch }); snd = nullptr; }
 		}
 		if (snd) { FMOD_Sound_Release(snd); snd = nullptr; }
+		if (dsp) { FMOD_DSP_Release(dsp); dsp = nullptr; }
 		path.clear();
 		return true;
 	}
@@ -79,6 +82,20 @@ struct tga_sound {
 		/* Ramp enabled: FMOD interpolates the gain over the first block rather
 		than applying it as a step. */
 		FMOD_Channel_SetVolumeRamp(channel, 1);
+		/* THE SPATIALISER IS ATTACHED WHILE THE CHANNEL IS STILL PAUSED.
+		
+		Attaching it after unpausing lets the mixer run one or more blocks
+		before the DSP exists, so the sound starts unspatialised and then
+		switches to HRTF output - a jump in both amplitude and delay, heard as
+		a pop at the start of every sound. The user heard it; the offline tests
+		CANNOT see it, because in NRT mode nothing is mixed until update() is
+		called, so the attach always lands before the first block there. On a
+		real device the mixer never stops. This is the same blind spot as a
+		thread-timing bug: an offline render has no second thread to race.
+		
+		Attaching while paused makes the race impossible by construction
+		rather than unlikely. */
+		attach_dsp();
 		return FMOD_Channel_SetPaused(channel, false) == FMOD_OK;
 	}
 
@@ -156,6 +173,26 @@ struct tga_sound {
 		space.y.store((float)y, std::memory_order_relaxed);
 		space.z.store((float)z, std::memory_order_relaxed);
 		space.positioned.store(true, std::memory_order_relaxed);
+		attach_dsp();
+	}
+
+	/* The spatialiser is attached the first time the sound is both positioned
+	and playing, whichever happens last - the game may position before play or
+	after it. Index 0 is the head of the channel's chain, so the spatialiser
+	runs after the channel's own fader. */
+	void attach_dsp() {
+		if (dsp || !channel) return;
+		if (!space.positioned.load(std::memory_order_relaxed)) return;
+		/* Reached either from play() while still paused - the normal path - or
+		from set_position on a sound that is already playing. The second path
+		does change the signal mid-stream; that is the game positioning a
+		sound it had already started, and the alternative would be to give
+		every sound an HRTF it may not want. */
+		if (!tga_dsp_create(&dsp, &space)) { dsp = nullptr; return; }
+		if (FMOD_Channel_AddDSP(channel, 0, dsp) != FMOD_OK) {
+			FMOD_DSP_Release(dsp);
+			dsp = nullptr;
+		}
 	}
 
 	double get_volume() const { return volume_db; }
