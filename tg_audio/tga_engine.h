@@ -154,8 +154,14 @@ static void tga_system_update() {
 static void tga_drain_pending(bool zorla) {
 	if (!g_tga_system) { g_tga_pending.clear(); return; }
 	/* Deferred destruction runs here, which is what lets the loop below see a
-	channel as finished and what makes the release callbacks fire at all. */
-	FMOD_System_Update(g_tga_system);
+	channel as finished and what makes the release callbacks fire at all.
+	
+	DEVICE ONLY. In NRT, update() also ADVANCES THE MIXER, so calling it from
+	the drain made every play(), load() and close() render a block - which
+	shifted where the audio sits in an offline render and broke a test that
+	assumed the first 150 ms was already playing. Offline does not need the
+	safety net anyway: tga_render calls update() on every block. */
+	if (!g_tga_nrt) FMOD_System_Update(g_tga_system);
 	for (size_t i = 0; i < g_tga_pending.size(); ) {
 		bool bitti = zorla;
 		if (!bitti) {
