@@ -34,4 +34,6 @@ static void tga_render(int ms) {
 	int adim = (int)((double)ms / blok_ms + 0.5);
 	if (adim < 1) adim = 1;
 	for (int i = 0; i < adim; i++) FMOD_System_Update(g_tga_system);
+	/* Sounds whose fade has finished can now be released. */
+	tga_drain_pending(false);
 }

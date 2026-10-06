@@ -11,10 +11,49 @@
 #pragma once
 #include <fmod.h>
 #include <fmod_errors.h>
+#include <vector>
 
 FMOD_SYSTEM* g_tga_system = nullptr;
 static int g_tga_rate = 0;
 static int g_tga_block = 0;
+
+/* DEFERRED SOUND RELEASE.
+ *
+ * close() has to fade the channel for the same reason stop() does (measured:
+ * a close while playing left a 0.4754 step where the legitimate maximum was
+ * 0.0484), but releasing the FMOD_SOUND cuts the fading channel off and the
+ * step comes straight back. So the sound is parked here with the channel that
+ * is still fading on it, and released once that channel reports it has
+ * stopped.
+ *
+ * Drained from load, play, close and tga_render. A game loop that only plays
+ * and never loads would hold a few sounds longer than necessary; that is a
+ * bounded delay, not a leak, and Phase 3 gives the game a per-frame call that
+ * drains it.
+ */
+struct tga_pending_release {
+	FMOD_SOUND* snd;
+	FMOD_CHANNEL* ch;
+};
+static std::vector<tga_pending_release> g_tga_pending;
+
+static void tga_drain_pending(bool zorla) {
+	if (!g_tga_system) { g_tga_pending.clear(); return; }
+	for (size_t i = 0; i < g_tga_pending.size(); ) {
+		bool bitti = zorla;
+		if (!bitti) {
+			FMOD_BOOL p = 0;
+			if (!g_tga_pending[i].ch) bitti = true;
+			else if (FMOD_Channel_IsPlaying(g_tga_pending[i].ch, &p) != FMOD_OK || !p) bitti = true;
+		}
+		if (bitti) {
+			if (g_tga_pending[i].snd) FMOD_Sound_Release(g_tga_pending[i].snd);
+			g_tga_pending.erase(g_tga_pending.begin() + i);
+		} else {
+			i++;
+		}
+	}
+}
 
 /* One init path for both the real device and the offline renderer, so the two
 cannot drift apart. A test that ran through a different init than the game
@@ -54,6 +93,9 @@ static bool tga_engine_init() {
 
 static void tga_engine_shutdown() {
 	if (!g_tga_system) return;
+	/* Force-release anything still waiting on a fade: FMOD_System_Close would
+	invalidate those sounds and the pending entries would dangle. */
+	tga_drain_pending(true);
 	FMOD_System_Close(g_tga_system);
 	FMOD_System_Release(g_tga_system);
 	g_tga_system = nullptr;

@@ -65,6 +65,22 @@ def main():
     kol0 = ornek[0::kanal] if kanal else []
     print("ilk_basamak=%.6f" % enbuyuk_atlama(kol0[:64]))
     print("son_basamak=%.6f" % enbuyuk_atlama(kol0[-64:]))
+    """The first/last window only catches a boundary at the very ends of the
+    file. A sound stopped in the MIDDLE of the waveform jumps from its
+    instantaneous value to zero somewhere inside the stream, and that step is
+    invisible to the two windows above - a measurement hole found by listening
+    to repeated start/stop. This reports the largest jump anywhere, and where
+    it is, so a step can be located rather than only detected."""
+    en = 0.0
+    nerede = 0
+    for j in range(1, len(kol0)):
+        dd = abs(kol0[j] - kol0[j - 1])
+        if dd > en:
+            en = dd
+            nerede = j
+    print("max_basamak=%.6f" % en)
+    print("max_basamak_kare=%d" % nerede)
+    print("max_basamak_ms=%.1f" % (1000.0 * nerede / hiz if hiz else 0.0))
 
 
 if __name__ == "__main__":
