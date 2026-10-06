@@ -1,0 +1,7 @@
+# tg_audio kaynaklari calisma agacinda LF kalir.
+#
+# Nedeni olculdu: git varsayilan olarak checkout'ta CRLF'e cevirdi ve
+# birlestirmeden sonra 46 dosyanin HEPSI derleme konumundan farkli gorundu --
+# icerik farki sifir, hepsi satir sonu. Bu iki konumu senkron tutan betigi
+# sonsuz calkantiya sokar ve CRLF dosyalari derleme konumuna tasir.
+tg_audio/** text eol=lf
