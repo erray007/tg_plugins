@@ -15,6 +15,7 @@
 
 static std::string tga_version() { return "tg_audio 0.1"; }
 
+
 plugin_main(nvgt_plugin_shared* shared) {
 	prepare_plugin(shared);
 	tga_dsp_init_desc();
@@ -34,6 +35,14 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool tga_get_hrtf_rms()", asFUNCTION(tga_get_hrtf_rms), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_passthrough_reset()", asFUNCTION(tga_passthrough_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_dsp_created()", asFUNCTION(tga_dsp_created), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_dsp_create_us_total()", asFUNCTION(tga_dsp_create_us_total), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_dsp_create_us_avg()", asFUNCTION(tga_dsp_create_us_avg), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_dsp_create_us_max()", asFUNCTION(tga_dsp_create_us_max), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_dsp_stats_reset()", asFUNCTION(tga_dsp_stats_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_us_binaural()", asFUNCTION(tga_us_binaural), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_us_direct()", asFUNCTION(tga_us_direct), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_us_fmod()", asFUNCTION(tga_us_fmod), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_rolloff(double)", asFUNCTION(tga_set_rolloff), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_get_rolloff()", asFUNCTION(tga_get_rolloff), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_distance_attenuation(double, double, double)", asFUNCTION(tga_distance_attenuation), asCALL_CDECL);

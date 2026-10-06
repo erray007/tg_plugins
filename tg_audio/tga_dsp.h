@@ -26,6 +26,7 @@
 #include <fmod.h>
 #include <string.h>
 #include <atomic>
+#include <chrono>
 #include "tga_phonon.h"
 #include "tga_space.h"
 
@@ -38,6 +39,61 @@
  * other test passed. A counter turns that silent degradation into something a
  * test can assert on. */
 static std::atomic<unsigned int> g_tga_passthrough{0};
+
+/* COST OF CREATING A SPATIALISER, measured rather than assumed.
+ *
+ * Every play() of a positioned sound builds a binaural effect, a direct
+ * effect and three audio buffers. That happens on the game thread, so it is
+ * not a correctness problem - but in this game footsteps and animal voices
+ * retrigger several times a second, and with a hundred sources the cost per
+ * frame is what decides whether "it stutters" gets blamed on the effects
+ * later. The review flagged it as worth measuring BEFORE the game is
+ * connected, not after: once a hundred sources are live, a stutter cannot be
+ * attributed to a layer.
+ *
+ * Accumulated in microseconds with a steady clock. Counted separately so the
+ * average is derivable and so a growing average - which would mean the cost
+ * is not constant - is visible. */
+static std::atomic<unsigned int> g_tga_dsp_created{0};
+static std::atomic<unsigned long long> g_tga_dsp_us{0};
+static std::atomic<unsigned int> g_tga_dsp_us_max{0};
+/* Per-stage worst case, because the total does not say WHERE the time went.
+A spike spread across all three stages is the thread being preempted and
+nothing to fix here; a spike concentrated in one call is that call. */
+static std::atomic<unsigned int> g_tga_us_binaural{0};
+static std::atomic<unsigned int> g_tga_us_direct{0};
+static std::atomic<unsigned int> g_tga_us_fmod{0};
+
+static void tga_en_buyuk(std::atomic<unsigned int>& hedef, unsigned int v) {
+	unsigned int eski = hedef.load(std::memory_order_relaxed);
+	while (v > eski && !hedef.compare_exchange_weak(eski, v, std::memory_order_relaxed)) {}
+}
+static double tga_us_binaural() { return (double)g_tga_us_binaural.load(std::memory_order_relaxed); }
+static double tga_us_direct() { return (double)g_tga_us_direct.load(std::memory_order_relaxed); }
+static double tga_us_fmod() { return (double)g_tga_us_fmod.load(std::memory_order_relaxed); }
+
+static unsigned int tga_dsp_created() {
+	return g_tga_dsp_created.load(std::memory_order_relaxed);
+}
+static double tga_dsp_create_us_total() {
+	return (double)g_tga_dsp_us.load(std::memory_order_relaxed);
+}
+static double tga_dsp_create_us_avg() {
+	const unsigned int n = g_tga_dsp_created.load(std::memory_order_relaxed);
+	if (!n) return 0.0;
+	return (double)g_tga_dsp_us.load(std::memory_order_relaxed) / (double)n;
+}
+static double tga_dsp_create_us_max() {
+	return (double)g_tga_dsp_us_max.load(std::memory_order_relaxed);
+}
+static void tga_dsp_stats_reset() {
+	g_tga_dsp_created.store(0, std::memory_order_relaxed);
+	g_tga_dsp_us.store(0, std::memory_order_relaxed);
+	g_tga_dsp_us_max.store(0, std::memory_order_relaxed);
+	g_tga_us_binaural.store(0, std::memory_order_relaxed);
+	g_tga_us_direct.store(0, std::memory_order_relaxed);
+	g_tga_us_fmod.store(0, std::memory_order_relaxed);
+}
 
 /* Reference distance for the inverse-distance model: no attenuation closer
 than this, inverse falloff beyond it.
@@ -322,21 +378,28 @@ static void tga_dsp_init_desc() {
 
 static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> space) {
 	if (!g_tga_system || !tga_phonon_ready() || !out) return false;
+	const auto t0 = std::chrono::steady_clock::now();
 	tga_dsp_state* st = new tga_dsp_state();
 	st->space = std::move(space);
 	st->frame = g_tga_ipl_settings.frameSize;
 
+	const auto tb0 = std::chrono::steady_clock::now();
 	IPLBinauralEffectSettings bs{};
 	bs.hrtf = g_tga_hrtf;
-	if (iplBinauralEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &bs, &st->binaural)
-		!= IPL_STATUS_SUCCESS) {
+	const IPLerror bres = iplBinauralEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &bs, &st->binaural);
+	tga_en_buyuk(g_tga_us_binaural, (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - tb0).count());
+	if (bres != IPL_STATUS_SUCCESS) {
 		delete st;
 		return false;
 	}
+	const auto td0 = std::chrono::steady_clock::now();
 	IPLDirectEffectSettings ds{};
 	ds.numChannels = 1;
-	if (iplDirectEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &ds, &st->direct)
-		!= IPL_STATUS_SUCCESS) {
+	const IPLerror dres = iplDirectEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &ds, &st->direct);
+	tga_en_buyuk(g_tga_us_direct, (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - td0).count());
+	if (dres != IPL_STATUS_SUCCESS) {
 		/* Without the direct effect there is no distance attenuation, so every
 		sound would play at full level however far away it is. That is a
 		failure, not a degradation worth limping along with. */
@@ -360,8 +423,12 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 		return false;
 	}
 
+	const auto tf0 = std::chrono::steady_clock::now();
 	FMOD_DSP* dsp = nullptr;
-	if (FMOD_System_CreateDSP(g_tga_system, &g_tga_dsp_desc, &dsp) != FMOD_OK) {
+	const FMOD_RESULT fres = FMOD_System_CreateDSP(g_tga_system, &g_tga_dsp_desc, &dsp);
+	tga_en_buyuk(g_tga_us_fmod, (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - tf0).count());
+	if (fres != FMOD_OK) {
 		iplAudioBufferFree(g_tga_ipl, &st->mono_in);
 		iplAudioBufferFree(g_tga_ipl, &st->direct_out);
 		iplAudioBufferFree(g_tga_ipl, &st->stereo_out);
@@ -391,5 +458,11 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 	the binaural effect two channels and change what it does. */
 	FMOD_DSP_SetChannelFormat(dsp, 0, 2, FMOD_SPEAKERMODE_STEREO);
 	*out = dsp;
+	const auto us = (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - t0).count();
+	g_tga_dsp_created.fetch_add(1, std::memory_order_relaxed);
+	g_tga_dsp_us.fetch_add(us, std::memory_order_relaxed);
+	unsigned int eski = g_tga_dsp_us_max.load(std::memory_order_relaxed);
+	while (us > eski && !g_tga_dsp_us_max.compare_exchange_weak(eski, us, std::memory_order_relaxed)) {}
 	return true;
 }
