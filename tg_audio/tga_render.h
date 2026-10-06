@@ -1,0 +1,37 @@
+/* Offline rendering for tests.
+ *
+ * FMOD's WAVWRITER_NRT output does not touch the sound card: the mixer only
+ * advances when update() is called, and the master output is written to a wav
+ * file. That makes a test deterministic - the same script produces the same
+ * samples - which is what lets a test assert on direction and attenuation
+ * instead of only asserting that nothing crashed.
+ *
+ * This matters more than it looks. Three detectors were written against this
+ * game's crackle and none of them measured what was audible; the one thing
+ * that kept being wrong was the measurement, not the hypothesis. A rendered
+ * file that is byte-identical across runs removes that whole class of error
+ * from every test below.
+ */
+
+#pragma once
+#include <string>
+#include "tga_engine.h"
+
+/* Held in a static so the pointer handed to FMOD_System_Init stays valid for
+the duration of the call. */
+static std::string g_tga_render_path;
+
+static bool tga_engine_init_offline(const std::string& yol) {
+	g_tga_render_path = yol;
+	return tga_engine_init_ex(FMOD_OUTPUTTYPE_WAVWRITER_NRT, g_tga_render_path.c_str());
+}
+
+static void tga_render(int ms) {
+	if (!g_tga_system || ms <= 0 || g_tga_block <= 0 || g_tga_rate <= 0) return;
+	/* One update() advances the mixer by one block. The loop count is derived
+	from the real block size and rate rather than assumed. */
+	const double blok_ms = 1000.0 * (double)g_tga_block / (double)g_tga_rate;
+	int adim = (int)((double)ms / blok_ms + 0.5);
+	if (adim < 1) adim = 1;
+	for (int i = 0; i < adim; i++) FMOD_System_Update(g_tga_system);
+}

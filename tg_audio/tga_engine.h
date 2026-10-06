@@ -16,9 +16,17 @@ FMOD_SYSTEM* g_tga_system = nullptr;
 static int g_tga_rate = 0;
 static int g_tga_block = 0;
 
-static bool tga_engine_init() {
+/* One init path for both the real device and the offline renderer, so the two
+cannot drift apart. A test that ran through a different init than the game
+would be measuring a different engine. */
+static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	if (g_tga_system) return true;
 	if (FMOD_System_Create(&g_tga_system, FMOD_VERSION) != FMOD_OK) {
+		g_tga_system = nullptr;
+		return false;
+	}
+	if (FMOD_System_SetOutput(g_tga_system, cikis) != FMOD_OK) {
+		FMOD_System_Release(g_tga_system);
 		g_tga_system = nullptr;
 		return false;
 	}
@@ -27,7 +35,7 @@ static bool tga_engine_init() {
 	because every Steam Audio effect is created for that many samples:
 	guessing it would mean every effect in the engine is built for the wrong
 	frame length. */
-	if (FMOD_System_Init(g_tga_system, 512, FMOD_INIT_NORMAL, nullptr) != FMOD_OK) {
+	if (FMOD_System_Init(g_tga_system, 512, FMOD_INIT_NORMAL, (void*)wav) != FMOD_OK) {
 		FMOD_System_Release(g_tga_system);
 		g_tga_system = nullptr;
 		return false;
@@ -38,6 +46,10 @@ static bool tga_engine_init() {
 	FMOD_System_GetDSPBufferSize(g_tga_system, &blocksize, &numblocks);
 	g_tga_block = (int)blocksize;
 	return true;
+}
+
+static bool tga_engine_init() {
+	return tga_engine_init_ex(FMOD_OUTPUTTYPE_AUTODETECT, nullptr);
 }
 
 static void tga_engine_shutdown() {

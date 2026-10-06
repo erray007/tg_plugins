@@ -8,6 +8,7 @@
 #include <string>
 #include "../../src/nvgt_plugin.h"
 #include "tga_engine.h"
+#include "tga_render.h"
 
 static std::string tga_version() { return "tg_audio 0.1"; }
 
@@ -20,5 +21,7 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool get_TGA_AVAILABLE() property", asFUNCTION(tga_available), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_sample_rate()", asFUNCTION(tga_sample_rate), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_block_size()", asFUNCTION(tga_block_size), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_engine_init_offline(const string&in)", asFUNCTION(tga_engine_init_offline), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_render(int)", asFUNCTION(tga_render), asCALL_CDECL);
 	return true;
 }
