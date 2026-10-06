@@ -80,7 +80,7 @@ struct tga_sound {
 			if (snd) { g_tga_pending.push_back(tga_pending_release{ snd, nullptr, ch }); snd = nullptr; }
 		}
 		if (snd) { FMOD_Sound_Release(snd); snd = nullptr; }
-		if (dsp) { FMOD_DSP_Release(dsp); dsp = nullptr; }
+		if (dsp) { tga_live_dsp_remove(dsp); FMOD_DSP_Release(dsp); dsp = nullptr; }
 		path.clear();
 		return true;
 	}
@@ -177,6 +177,9 @@ struct tga_sound {
 		here either, since the channel is still fading, so it waits in the
 		pending list. */
 		if (dsp) {
+			/* Leaves the live list and joins the pending one: ownership moves,
+			it is never in both. */
+			tga_live_dsp_remove(dsp);
 			g_tga_pending.push_back(tga_pending_release{ nullptr, dsp, channel });
 			dsp = nullptr;
 		}
@@ -242,7 +245,9 @@ struct tga_sound {
 		if (FMOD_Channel_AddDSP(channel, 0, dsp) != FMOD_OK) {
 			FMOD_DSP_Release(dsp);
 			dsp = nullptr;
+			return;
 		}
+		tga_live_dsp_add(dsp, channel);
 	}
 
 	double get_volume() const { return volume_db; }

@@ -27,6 +27,10 @@
 #include <string.h>
 #include <atomic>
 #include <chrono>
+#include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "tga_phonon.h"
 #include "tga_space.h"
 
@@ -64,6 +68,68 @@ static std::atomic<unsigned int> g_tga_us_binaural{0};
 static std::atomic<unsigned int> g_tga_us_direct{0};
 static std::atomic<unsigned int> g_tga_us_fmod{0};
 
+/* WHICH THREAD RUNS THE DSP RELEASE CALLBACK?
+ *
+ * This decides the design of the effect pool. If the callback always runs on
+ * the thread that called FMOD_DSP_Release - the game thread, from the drain -
+ * then the pool is touched by one thread only and needs no synchronisation at
+ * all. If FMOD can defer the release to the mixer thread, the pool must never
+ * be written from the callback, because the audio thread must not wait on a
+ * lock the game thread holds.
+ *
+ * Measured rather than assumed: the drain only releases a DSP after
+ * FMOD_Channel_IsPlaying reports its channel finished, so the DSP is idle and
+ * a synchronous release is plausible - but plausible is not measured, and the
+ * three blockers the review found were all in this area. */
+static std::atomic<unsigned long long> g_tga_release_thread{0};
+static std::atomic<unsigned long long> g_tga_game_thread{0};
+static std::atomic<unsigned int> g_tga_release_other{0};
+/* Releases actually completed. Compared against creations: anything that was
+created and never released is leaked Steam Audio state - a binaural effect, a
+direct effect and three buffers per play(). */
+static std::atomic<unsigned int> g_tga_dsp_released{0};
+
+/* WALL TIME AGAINST CPU CYCLES, for the worst binaural creation.
+ *
+ * The spike was attributed to iplBinauralEffectCreate because that is where
+ * the elapsed time landed. That reasoning has a hole: the binaural call is
+ * about 90% of the total, so a thread descheduled at a random moment lands
+ * inside it almost every time, purely by probability. "The time is there"
+ * is not "the work is there".
+ *
+ * QueryThreadCycleTime gives the cycles this thread actually burned, at high
+ * resolution - unlike GetThreadTimes, which only updates on the scheduler
+ * tick and is useless for a 70 us call. Comparing the two separates the two
+ * explanations: normal cycles with high wall time means the thread was off
+ * the CPU; high cycles means the work really took that long. */
+static std::atomic<unsigned long long> g_tga_worst_wall_us{0};
+static std::atomic<unsigned long long> g_tga_worst_cycles{0};
+static std::atomic<unsigned long long> g_tga_typ_cycles{0};
+static std::atomic<unsigned int> g_tga_typ_count{0};
+
+static unsigned long long tga_cycles_now() {
+#ifdef _WIN32
+	ULONG64 c = 0;
+	if (QueryThreadCycleTime(GetCurrentThread(), &c)) return (unsigned long long)c;
+#endif
+	return 0;
+}
+static double tga_worst_wall_us() { return (double)g_tga_worst_wall_us.load(std::memory_order_relaxed); }
+static double tga_worst_cycles() { return (double)g_tga_worst_cycles.load(std::memory_order_relaxed); }
+static double tga_typ_cycles() {
+	const unsigned int n = g_tga_typ_count.load(std::memory_order_relaxed);
+	if (!n) return 0.0;
+	return (double)g_tga_typ_cycles.load(std::memory_order_relaxed) / (double)n;
+}
+
+static unsigned long long tga_bu_iplik() {
+	return (unsigned long long)std::hash<std::thread::id>{}(std::this_thread::get_id());
+}
+static double tga_release_thread_id() { return (double)g_tga_release_thread.load(std::memory_order_relaxed); }
+static double tga_game_thread_id() { return (double)g_tga_game_thread.load(std::memory_order_relaxed); }
+static unsigned int tga_release_other_thread() { return g_tga_release_other.load(std::memory_order_relaxed); }
+static unsigned int tga_dsp_released() { return g_tga_dsp_released.load(std::memory_order_relaxed); }
+
 static void tga_en_buyuk(std::atomic<unsigned int>& hedef, unsigned int v) {
 	unsigned int eski = hedef.load(std::memory_order_relaxed);
 	while (v > eski && !hedef.compare_exchange_weak(eski, v, std::memory_order_relaxed)) {}
@@ -93,6 +159,11 @@ static void tga_dsp_stats_reset() {
 	g_tga_us_binaural.store(0, std::memory_order_relaxed);
 	g_tga_us_direct.store(0, std::memory_order_relaxed);
 	g_tga_us_fmod.store(0, std::memory_order_relaxed);
+	g_tga_dsp_released.store(0, std::memory_order_relaxed);
+	g_tga_worst_wall_us.store(0, std::memory_order_relaxed);
+	g_tga_worst_cycles.store(0, std::memory_order_relaxed);
+	g_tga_typ_cycles.store(0, std::memory_order_relaxed);
+	g_tga_typ_count.store(0, std::memory_order_relaxed);
 }
 
 /* Reference distance for the inverse-distance model: no attenuation closer
@@ -251,6 +322,14 @@ struct tga_dsp_state {
 };
 
 static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
+	{
+		const unsigned long long bu = tga_bu_iplik();
+		g_tga_release_thread.store(bu, std::memory_order_relaxed);
+		const unsigned long long oyun = g_tga_game_thread.load(std::memory_order_relaxed);
+		if (oyun != 0 && bu != oyun)
+			g_tga_release_other.fetch_add(1, std::memory_order_relaxed);
+	}
+	g_tga_dsp_released.fetch_add(1, std::memory_order_relaxed);
 	tga_dsp_state* st = nullptr;
 	if (FMOD_DSP_GETUSERDATA(dsp_state, (void**)&st) != FMOD_OK || !st) return FMOD_OK;
 	if (st->mono_in.data) iplAudioBufferFree(g_tga_ipl, &st->mono_in);
@@ -378,17 +457,34 @@ static void tga_dsp_init_desc() {
 
 static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> space) {
 	if (!g_tga_system || !tga_phonon_ready() || !out) return false;
+	/* The creating thread is the game thread by definition: this is only ever
+	reached from play() or set_position(). */
+	g_tga_game_thread.store(tga_bu_iplik(), std::memory_order_relaxed);
 	const auto t0 = std::chrono::steady_clock::now();
 	tga_dsp_state* st = new tga_dsp_state();
 	st->space = std::move(space);
 	st->frame = g_tga_ipl_settings.frameSize;
 
 	const auto tb0 = std::chrono::steady_clock::now();
+	const unsigned long long cyc0 = tga_cycles_now();
 	IPLBinauralEffectSettings bs{};
 	bs.hrtf = g_tga_hrtf;
 	const IPLerror bres = iplBinauralEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &bs, &st->binaural);
-	tga_en_buyuk(g_tga_us_binaural, (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
-		std::chrono::steady_clock::now() - tb0).count());
+	const unsigned long long cyc = tga_cycles_now() - cyc0;
+	const unsigned long long duvar = (unsigned long long)
+		std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - tb0).count();
+	tga_en_buyuk(g_tga_us_binaural, (unsigned int)duvar);
+	/* Typical cycles accumulate only for fast calls, so the average is not
+	skewed by the very spikes it is the baseline for. */
+	if (duvar < 300) {
+		g_tga_typ_cycles.fetch_add(cyc, std::memory_order_relaxed);
+		g_tga_typ_count.fetch_add(1, std::memory_order_relaxed);
+	}
+	if (duvar > g_tga_worst_wall_us.load(std::memory_order_relaxed)) {
+		g_tga_worst_wall_us.store(duvar, std::memory_order_relaxed);
+		g_tga_worst_cycles.store(cyc, std::memory_order_relaxed);
+	}
 	if (bres != IPL_STATUS_SUCCESS) {
 		delete st;
 		return false;

@@ -26,6 +26,13 @@ static bool tga_engine_init_offline(const std::string& yol) {
 	return tga_engine_init_ex(FMOD_OUTPUTTYPE_WAVWRITER_NRT, g_tga_render_path.c_str());
 }
 
+/* The per-frame hook the game calls. Separate from tga_render because
+rendering only exists offline; this one is what a device needs. */
+static void tga_update() {
+	tga_system_update();
+	tga_drain_pending(false);
+}
+
 static void tga_render(int ms) {
 	if (!g_tga_system || ms <= 0 || g_tga_block <= 0 || g_tga_rate <= 0) return;
 	/* One update() advances the mixer by one block. The loop count is derived
