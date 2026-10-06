@@ -77,7 +77,7 @@ struct tga_sound {
 			the pending list so the fade is not cut off by its release. */
 			FMOD_CHANNEL* ch = channel;
 			stop();
-			if (snd) { g_tga_pending.push_back(tga_pending_release{ snd, nullptr, ch }); snd = nullptr; }
+			if (snd) { g_tga_pending.push_back(tga_pending_release{ snd, nullptr, ch, 0 }); snd = nullptr; }
 		}
 		if (snd) { FMOD_Sound_Release(snd); snd = nullptr; }
 		if (dsp) { tga_live_dsp_remove(dsp); FMOD_DSP_Release(dsp); dsp = nullptr; }
@@ -149,20 +149,62 @@ struct tga_sound {
 	zero gradually, and it is far too short to be felt as latency. */
 	static const int STOP_FADE_MS = 10;
 
+	/* Diagnostic: which parts of the stop actually run.
+
+	Stopping one source - even one out of range and already silent - disturbs a
+	SURVIVING source for about 390 samples and leaves its stream permanently 32
+	samples late, bit-identical at that lag. Eliminated so far: the deferred
+	release (the shift persists with the drain switched off entirely), channel
+	virtualisation (it persists at SANAL 0), the pass-through fallback (all six
+	legs zero), and split blocks (the DSP is always handed exactly 512). The
+	user also confirmed by ear that the pop is there on a tone and absent on
+	broadband noise, which matches the measurement: 6.05x the shape ratio on a
+	tone, invisible against noise.
+
+	That leaves the three FMOD calls below, so each is made separately
+	switchable. Modes 1 and 2 are DIAGNOSTIC ONLY and leak channels on purpose
+	- 1 never stops the channel and 2 never fades it - so nothing but a probe
+	may select them. */
+	static const int STOP_TAM = 0;        /* fade points + delay (normal) */
+	static const int STOP_SADECE_FADE = 1;
+	static const int STOP_SADECE_DELAY = 2;
+	static const int STOP_DUZ = 3;        /* plain FMOD_Channel_Stop */
+	/* The ORIGINAL behaviour, fade points plus SetDelay, kept selectable so the
+	defect can be demonstrated side by side with the fix - by ear as well as by
+	measurement. Nothing but a probe may select it. */
+	static const int STOP_ESKI = 4;
+
 	bool stop() {
 		if (olu()) { channel = nullptr; dsp = nullptr; return false; }
 		if (!channel) return false;
 		unsigned long long parentclock = 0;
-		if (g_tga_rate > 0 &&
+		/* Non-zero once a fade is pending, so the drain knows to stop the
+		channel rather than release it while it is still sounding. */
+		unsigned long long dur_saati = 0;
+		if (g_tga_stop_mod == STOP_DUZ) {
+			FMOD_Channel_Stop(channel);
+		} else if (g_tga_rate > 0 &&
 			FMOD_Channel_GetDSPClock(channel, nullptr, &parentclock) == FMOD_OK) {
 			const unsigned long long n =
 				(unsigned long long)g_tga_rate * (unsigned long long)STOP_FADE_MS / 1000ULL;
 			/* Fade points and the delay both run on the PARENT clock. */
-			FMOD_Channel_AddFadePoint(channel, parentclock, 1.0f);
-			FMOD_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
-			/* stopchannels = true: the channel stops itself once the delay end
-			is reached, so the fade is never cut short by us. */
-			FMOD_Channel_SetDelay(channel, 0, parentclock + n, true);
+			if (g_tga_stop_mod != STOP_SADECE_DELAY) {
+				FMOD_Channel_AddFadePoint(channel, parentclock, 1.0f);
+				FMOD_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
+			}
+			/* The stop is NOT scheduled with FMOD_Channel_SetDelay. Doing
+			that shifted the output of every other channel by 32 samples -
+			see the note on tga_pending_release::dur_saati for the
+			measurement that isolated it. The drain stops this channel once
+			the parent clock passes the fade's end instead, which keeps the
+			fade intact and leaves other channels untouched.
+
+			Mode 2 keeps the old call so the defect stays reproducible. */
+			if (g_tga_stop_mod == STOP_SADECE_DELAY || g_tga_stop_mod == STOP_ESKI) {
+				FMOD_Channel_SetDelay(channel, 0, parentclock + n, true);
+			} else {
+				dur_saati = parentclock + n;
+			}
 		} else {
 			FMOD_Channel_Stop(channel);
 		}
@@ -180,8 +222,12 @@ struct tga_sound {
 			/* Leaves the live list and joins the pending one: ownership moves,
 			it is never in both. */
 			tga_live_dsp_remove(dsp);
-			g_tga_pending.push_back(tga_pending_release{ nullptr, dsp, channel });
+			g_tga_pending.push_back(tga_pending_release{ nullptr, dsp, channel, dur_saati });
 			dsp = nullptr;
+		} else if (dur_saati) {
+			/* No DSP to hand over, but the channel still owes a fade: it has
+			to reach the drain or it would play its fade tail forever. */
+			g_tga_pending.push_back(tga_pending_release{ nullptr, nullptr, channel, dur_saati });
 		}
 		channel = nullptr;
 		return true;

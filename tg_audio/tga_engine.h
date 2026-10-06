@@ -14,6 +14,7 @@
 #include <vector>
 #include <thread>
 #include <chrono>
+#include <atomic>
 #include "tga_phonon.h"
 
 FMOD_SYSTEM* g_tga_system = nullptr;
@@ -91,6 +92,26 @@ struct tga_pending_release {
 	FMOD_SOUND* snd;
 	FMOD_DSP* dsp;
 	FMOD_CHANNEL* ch;
+	/* Parent-clock tick from which this channel may be stopped - the end of
+	its fade. Zero means there is nothing to stop and the entry is waiting
+	only to be released.
+
+	This exists because FMOD_Channel_SetDelay cannot be used to end the fade.
+	MEASURED by disabling each part of stop() separately, on two renders that
+	differ only in whether a silent out-of-range source stops:
+	    fade points + SetDelay   survivor ends up 32 samples late
+	    fade points alone        survivor BIT-IDENTICAL to the reference
+	    SetDelay alone           32 samples late again, same sample
+	    plain Channel_Stop       aligned
+	So scheduling a stop with SetDelay shifts the output of OTHER channels by
+	32 samples. A 32-sample step in a stream is a click, and the user hears it
+	on tonal material and not on broadband material - which is what the
+	measurement says too (shape ratio 6.05x on a tone, invisible in noise).
+	Ruled out before reaching this: the deferred release itself (drain
+	disabled, shift persisted), virtualisation (persisted at SANAL 0), the
+	pass-through fallback (six legs zero) and split blocks (the DSP always gets
+	exactly 512 samples). */
+	unsigned long long dur_saati;
 };
 static std::vector<tga_pending_release> g_tga_pending;
 
@@ -151,8 +172,84 @@ static void tga_system_update() {
 	if (g_tga_system) FMOD_System_Update(g_tga_system);
 }
 
+static unsigned int tga_pending_size() { return (unsigned int)g_tga_pending.size(); }
+
+/* HOW LONG THE DRAIN BLOCKS THE GAME THREAD.
+ *
+ * The user hears the scratch at mass-teardown moments - once when 400 sources
+ * were closed, once at the very end when 800 were - on a machine with memory
+ * freed, so it is not paging. FMODs CPU figure shows nothing, which fits: the
+ * suspicion is not load but BLOCKING. A drain releasing hundreds of sounds in
+ * one call takes FMODs internal locks hundreds of times, and if that holds up
+ * the mixer the output gets a gap - which is what a scratch is.
+ *
+ * A drain taking milliseconds while the mixer needs a block every 10.7 ms is
+ * the mechanism; one taking microseconds is not. */
+static std::atomic<unsigned int> g_tga_drain_us_max{0};
+static std::atomic<unsigned int> g_tga_drain_max_count{0};
+static std::atomic<unsigned long long> g_tga_drain_us_total{0};
+static std::atomic<unsigned int> g_tga_drain_calls{0};
+
+static double tga_drain_us_max() { return (double)g_tga_drain_us_max.load(std::memory_order_relaxed); }
+static double tga_drain_max_count() { return (double)g_tga_drain_max_count.load(std::memory_order_relaxed); }
+static double tga_drain_us_avg() {
+	const unsigned int n = g_tga_drain_calls.load(std::memory_order_relaxed);
+	if (!n) return 0.0;
+	return (double)g_tga_drain_us_total.load(std::memory_order_relaxed) / (double)n;
+}
+/* Per-release cost, sound and DSP counted apart - they are different FMOD
+ * objects taking different locks, and a fix aimed at the wrong one is wasted. */
+static std::atomic<unsigned int> g_tga_snd_rel_n{0};
+static std::atomic<unsigned long long> g_tga_snd_rel_us_total{0};
+static std::atomic<unsigned int> g_tga_snd_rel_us_max{0};
+static std::atomic<unsigned int> g_tga_dsp_rel_n{0};
+static std::atomic<unsigned long long> g_tga_dsp_rel_us_total{0};
+static std::atomic<unsigned int> g_tga_dsp_rel_us_max{0};
+
+static unsigned int tga_snd_rel_us_max() { return g_tga_snd_rel_us_max.load(std::memory_order_relaxed); }
+static unsigned int tga_dsp_rel_us_max() { return g_tga_dsp_rel_us_max.load(std::memory_order_relaxed); }
+static double tga_snd_rel_us_avg() {
+	const unsigned int n = g_tga_snd_rel_n.load(std::memory_order_relaxed);
+	return n ? (double)g_tga_snd_rel_us_total.load(std::memory_order_relaxed) / (double)n : 0.0;
+}
+static double tga_dsp_rel_us_avg() {
+	const unsigned int n = g_tga_dsp_rel_n.load(std::memory_order_relaxed);
+	return n ? (double)g_tga_dsp_rel_us_total.load(std::memory_order_relaxed) / (double)n : 0.0;
+}
+
+static void tga_drain_stats_reset() {
+	g_tga_drain_us_max.store(0, std::memory_order_relaxed);
+	g_tga_snd_rel_n.store(0, std::memory_order_relaxed);
+	g_tga_snd_rel_us_total.store(0, std::memory_order_relaxed);
+	g_tga_snd_rel_us_max.store(0, std::memory_order_relaxed);
+	g_tga_dsp_rel_n.store(0, std::memory_order_relaxed);
+	g_tga_dsp_rel_us_total.store(0, std::memory_order_relaxed);
+	g_tga_dsp_rel_us_max.store(0, std::memory_order_relaxed);
+	g_tga_drain_max_count.store(0, std::memory_order_relaxed);
+	g_tga_drain_us_total.store(0, std::memory_order_relaxed);
+	g_tga_drain_calls.store(0, std::memory_order_relaxed);
+}
+
+/* Diagnostic switch for the drain, so stopping can be separated from
+ * releasing. They were assumed separable by calling stop() instead of close(),
+ * which was wrong: stop() parks the DSP and tga_render calls the drain
+ * (tga_render.h:45), so the release happened in both families and the
+ * measurement that "cleared" it never excluded it at all.
+ *
+ * The forced drain is deliberately NOT gated. Shutdown must still release
+ * everything or the switch would turn a diagnostic into a leak. */
+static bool g_tga_drain_enabled = true;
+/* Which parts of stop() run; see the STOP_* constants in tga_sound.h. Modes
+ * other than 0 leak channels by design and exist only for probes. */
+static int g_tga_stop_mod = 0;
+static void tga_set_stop_mod(int m) { if (m >= 0 && m <= 4) g_tga_stop_mod = m; }
+static int tga_get_stop_mod() { return g_tga_stop_mod; }
+static void tga_drain_enable(bool e) { g_tga_drain_enabled = e; }
+static bool tga_drain_enabled() { return g_tga_drain_enabled; }
+
 static void tga_drain_pending(bool zorla) {
 	if (!g_tga_system) { g_tga_pending.clear(); return; }
+	if (!zorla && !g_tga_drain_enabled) return;
 	/* Deferred destruction runs here, which is what lets the loop below see a
 	channel as finished and what makes the release callbacks fire at all.
 	
@@ -162,16 +259,112 @@ static void tga_drain_pending(bool zorla) {
 	assumed the first 150 ms was already playing. Offline does not need the
 	safety net anyway: tga_render calls update() on every block. */
 	if (!g_tga_nrt) FMOD_System_Update(g_tga_system);
+	/* STOP WHAT HAS FINISHED FADING, before the release pass below.
+
+	Uncapped on purpose, unlike the releases: FMOD_Channel_Stop costs a couple
+	of microseconds while a single FMOD_Sound_Release was measured at up to 8
+	ms, so there is nothing here to spread across frames. Leaving a faded
+	channel running would hold its slot and keep its DSP in the graph for no
+	benefit.
+
+	The clock is read from the master group rather than from each channel: it
+	is the same parent clock the fade was anchored to, one call serves every
+	entry, and it stays valid after a channel handle does not. */
+	if (!g_tga_pending.empty()) {
+		FMOD_CHANNELGROUP* master = nullptr;
+		unsigned long long simdi = 0;
+		if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) == FMOD_OK && master &&
+			FMOD_ChannelGroup_GetDSPClock(master, &simdi, nullptr) == FMOD_OK) {
+			for (size_t i = 0; i < g_tga_pending.size(); i++) {
+				if (!g_tga_pending[i].ch || !g_tga_pending[i].dur_saati) continue;
+				if (zorla || simdi >= g_tga_pending[i].dur_saati) {
+					FMOD_Channel_Stop(g_tga_pending[i].ch);
+					g_tga_pending[i].dur_saati = 0;
+				}
+			}
+		} else {
+			/* No clock, no schedule to honour: stop them rather than leave
+			them playing forever. */
+			for (size_t i = 0; i < g_tga_pending.size(); i++) {
+				if (g_tga_pending[i].ch && g_tga_pending[i].dur_saati) {
+					FMOD_Channel_Stop(g_tga_pending[i].ch);
+					g_tga_pending[i].dur_saati = 0;
+				}
+			}
+		}
+	}
+	const auto drain_t0 = std::chrono::steady_clock::now();
+	unsigned int drain_n = 0;
+	/* WORK PER CALL IS BOUNDED, and this is the fix for the artefact the user
+	kept hearing at mass-teardown moments.
+	
+	MEASURED, closing every source in one loop and timing each drain:
+	     50 sources    6 888 us   releasing 100
+	    100 sources   15 335 us   releasing 200
+	    400 sources   85 700 us   releasing 518
+	    800 sources  3 385 701 us  releasing 680      -- 3.4 SECONDS
+	The mixer needs a block every 10.7 ms. FMOD_Sound_Release takes the
+	system lock and the mixer needs the same lock, so a drain holding it for
+	tens of milliseconds stalls the mixer and the output gets a gap - heard as
+	a scratch. At 100 sources it already exceeds the budget.
+	
+	FMOD's CPU figure showed nothing throughout, which fits: the problem was
+	never load, it was blocking. That is also why the previous engine's hunt
+	never found it - CPU was the only thing anyone thought to look at, and it
+	was innocent.
+	
+	Eight per call keeps the worst case near a single release (measured
+	average 111-267 us for small counts) while 800 sources drain over about a
+	hundred frames, which at a 5 ms loop is half a second and inaudible: a
+	sound whose fade has finished is already silent, so holding its handle
+	longer costs nothing. A forced drain - shutdown - is unbounded, because
+	there is no next frame to spread into. */
+	const size_t TUR_SINIRI = 8;
+	size_t bu_turda = 0;
 	for (size_t i = 0; i < g_tga_pending.size(); ) {
+		if (!zorla && bu_turda >= TUR_SINIRI) break;
 		bool bitti = zorla;
 		if (!bitti) {
 			FMOD_BOOL p = 0;
-			if (!g_tga_pending[i].ch) bitti = true;
+			if (g_tga_pending[i].dur_saati) bitti = false;
+			else if (!g_tga_pending[i].ch) bitti = true;
 			else if (FMOD_Channel_IsPlaying(g_tga_pending[i].ch, &p) != FMOD_OK || !p) bitti = true;
 		}
 		if (bitti) {
-			if (g_tga_pending[i].snd) FMOD_Sound_Release(g_tga_pending[i].snd);
-			if (g_tga_pending[i].dsp) FMOD_DSP_Release(g_tga_pending[i].dsp);
+			drain_n++;
+			bu_turda++;
+			/* EACH release is timed on its own, because the per-call total does
+			not answer the question that decides the fix. Capping the call at 8
+			cut the worst drain from 3.4 s to tens of milliseconds, but 400
+			sources still produced calls of 16.8 and 22.8 ms against a 10.7 ms
+			mixer budget, and the user still hears a single pop per teardown.
+
+			If eight releases each cost ~2 ms, a cap of 2 fits the budget and
+			the fix is a smaller cap. If ONE release can cost 16 ms, no cap can
+			ever fit and the release has to leave the game thread entirely.
+			The totals cannot tell these apart; only the per-release worst can. */
+			if (g_tga_pending[i].snd) {
+				const auto t0 = std::chrono::steady_clock::now();
+				FMOD_Sound_Release(g_tga_pending[i].snd);
+				const unsigned int us = (unsigned int)std::chrono::duration_cast<
+					std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+				g_tga_snd_rel_n.fetch_add(1, std::memory_order_relaxed);
+				g_tga_snd_rel_us_total.fetch_add(us, std::memory_order_relaxed);
+				if (us > g_tga_snd_rel_us_max.load(std::memory_order_relaxed)) {
+					g_tga_snd_rel_us_max.store(us, std::memory_order_relaxed);
+				}
+			}
+			if (g_tga_pending[i].dsp) {
+				const auto t0 = std::chrono::steady_clock::now();
+				FMOD_DSP_Release(g_tga_pending[i].dsp);
+				const unsigned int us = (unsigned int)std::chrono::duration_cast<
+					std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+				g_tga_dsp_rel_n.fetch_add(1, std::memory_order_relaxed);
+				g_tga_dsp_rel_us_total.fetch_add(us, std::memory_order_relaxed);
+				if (us > g_tga_dsp_rel_us_max.load(std::memory_order_relaxed)) {
+					g_tga_dsp_rel_us_max.store(us, std::memory_order_relaxed);
+				}
+			}
 			g_tga_pending.erase(g_tga_pending.begin() + i);
 		} else {
 			i++;
@@ -184,6 +377,14 @@ static void tga_drain_pending(bool zorla) {
 	callback, leaking their state objects - harmless at process end, but
 	"mostly released" is not a lifetime anyone can reason about later. */
 	if (zorla && g_tga_system) FMOD_System_Update(g_tga_system);
+	const unsigned int drain_us = (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - drain_t0).count();
+	g_tga_drain_calls.fetch_add(1, std::memory_order_relaxed);
+	g_tga_drain_us_total.fetch_add(drain_us, std::memory_order_relaxed);
+	if (drain_us > g_tga_drain_us_max.load(std::memory_order_relaxed)) {
+		g_tga_drain_us_max.store(drain_us, std::memory_order_relaxed);
+		g_tga_drain_max_count.store(drain_n, std::memory_order_relaxed);
+	}
 }
 
 /* One init path for both the real device and the offline renderer, so the two

@@ -43,6 +43,45 @@
  * other test passed. A counter turns that silent degradation into something a
  * test can assert on. */
 static std::atomic<unsigned int> g_tga_passthrough{0};
+/* WHICH leg of the pass-through condition fired, counted separately.
+ *
+ * The aggregate counter proves a sound went dry but not why, and the condition
+ * has six legs. The user described the artefact as the sound "coming to the
+ * centre and going back", which is what a dry block sounds like next to a
+ * binaural one - so the leg that fires is the whole diagnosis, and guessing
+ * between six would be exactly the mistake this project keeps paying for.
+ *
+ * en_uzun_blok records the largest block FMOD ever asked for, against the
+ * frame the HRTF was built for: if FMOD's block length varies above that
+ * frame, the dry/binaural switch oscillates with it. */
+static std::atomic<unsigned int> g_tga_pt_durum{0};
+static std::atomic<unsigned int> g_tga_pt_binaural{0};
+static std::atomic<unsigned int> g_tga_pt_hrtf{0};
+static std::atomic<unsigned int> g_tga_pt_tampon{0};
+static std::atomic<unsigned int> g_tga_pt_kanal{0};
+static std::atomic<unsigned int> g_tga_pt_uzunluk{0};
+static std::atomic<unsigned int> g_tga_en_uzun_blok{0};
+/* PARTIAL BLOCKS, which the arithmetic says are the mechanism behind the
+ * 32-sample stream shift.
+ *
+ * MEASURED: stopping a single source - even one that is out of range and
+ * already silent - delays a surviving sound's stream by exactly 32 samples
+ * from the next block onward, bit-identical at that lag. The release was ruled
+ * out by disabling the drain entirely; the shift persisted.
+ *
+ * 10 ms of fade at 48 kHz is 480 samples and the block is 512. To end a fade
+ * sample-accurately FMOD has to split that block at 480, which leaves 32:
+ * 512 - 480 = 32, the shift exactly. A DSP handed 480 and then 32 samples
+ * while Steam Audio advances by its own frame would drift by that remainder.
+ *
+ * So the distinct lengths are recorded rather than argued about. If 480 and 32
+ * appear at the event, the mechanism is established without changing any
+ * behaviour. */
+static std::atomic<unsigned int> g_tga_en_kisa_blok{0xFFFFFFFFu};
+static std::atomic<unsigned int> g_tga_kismi_sayi{0};
+static std::atomic<unsigned int> g_tga_kismi_son{0};
+static std::atomic<unsigned int> g_tga_kismi_onceki{0};
+static std::atomic<int> g_tga_son_kare{0};
 /* How many times the read callback ran, and how many frames it processed.
  *
  * The question this answers: at 100 and at 800 sources only 64 channels are
@@ -382,8 +421,30 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	/* mono_in.data is checked as well: iplAudioBufferAllocate can fail and its
 	return was ignored, which left a null dereference on the MIXER thread
 	under memory pressure - the one unguarded path in this callback. */
+	if (length > g_tga_en_uzun_blok.load(std::memory_order_relaxed)) {
+		g_tga_en_uzun_blok.store(length, std::memory_order_relaxed);
+	}
+	if (length < g_tga_en_kisa_blok.load(std::memory_order_relaxed)) {
+		g_tga_en_kisa_blok.store(length, std::memory_order_relaxed);
+	}
+	/* A block shorter than the engine's own block size is a split block. The
+	two most recent are kept because the pair is what the arithmetic predicts
+	(480 then 32), and a single value would not show the pairing. */
+	if (g_tga_block > 0 && (int)length != g_tga_block) {
+		g_tga_kismi_sayi.fetch_add(1, std::memory_order_relaxed);
+		g_tga_kismi_onceki.store(g_tga_kismi_son.load(std::memory_order_relaxed),
+			std::memory_order_relaxed);
+		g_tga_kismi_son.store(length, std::memory_order_relaxed);
+	}
+	if (st) g_tga_son_kare.store(st->frame, std::memory_order_relaxed);
 	if (!st || !st->binaural || !g_tga_hrtf || !st->mono_in.data || !st->stereo_out.data
 		|| outch != 2 || (int)length > st->frame) {
+		if (!st) g_tga_pt_durum.fetch_add(1, std::memory_order_relaxed);
+		else if (!st->binaural) g_tga_pt_binaural.fetch_add(1, std::memory_order_relaxed);
+		else if (!g_tga_hrtf) g_tga_pt_hrtf.fetch_add(1, std::memory_order_relaxed);
+		else if (!st->mono_in.data || !st->stereo_out.data) g_tga_pt_tampon.fetch_add(1, std::memory_order_relaxed);
+		else if (outch != 2) g_tga_pt_kanal.fetch_add(1, std::memory_order_relaxed);
+		else g_tga_pt_uzunluk.fetch_add(1, std::memory_order_relaxed);
 		/* PASS THROUGH, never silence. If an assumption here is wrong the
 		result should be an unspatialised sound - audible as "no direction" -
 		rather than a dropout. A dropout in a game played by ear reads as the
@@ -525,7 +586,33 @@ static unsigned int tga_passthrough_count() {
 }
 static void tga_passthrough_reset() {
 	g_tga_passthrough.store(0, std::memory_order_relaxed);
+	g_tga_pt_durum.store(0, std::memory_order_relaxed);
+	g_tga_pt_binaural.store(0, std::memory_order_relaxed);
+	g_tga_pt_hrtf.store(0, std::memory_order_relaxed);
+	g_tga_pt_tampon.store(0, std::memory_order_relaxed);
+	g_tga_pt_kanal.store(0, std::memory_order_relaxed);
+	g_tga_pt_uzunluk.store(0, std::memory_order_relaxed);
+	g_tga_en_uzun_blok.store(0, std::memory_order_relaxed);
+	g_tga_en_kisa_blok.store(0xFFFFFFFFu, std::memory_order_relaxed);
+	g_tga_kismi_sayi.store(0, std::memory_order_relaxed);
+	g_tga_kismi_son.store(0, std::memory_order_relaxed);
+	g_tga_kismi_onceki.store(0, std::memory_order_relaxed);
 }
+static unsigned int tga_pt_durum() { return g_tga_pt_durum.load(std::memory_order_relaxed); }
+static unsigned int tga_pt_binaural() { return g_tga_pt_binaural.load(std::memory_order_relaxed); }
+static unsigned int tga_pt_hrtf() { return g_tga_pt_hrtf.load(std::memory_order_relaxed); }
+static unsigned int tga_pt_tampon() { return g_tga_pt_tampon.load(std::memory_order_relaxed); }
+static unsigned int tga_pt_kanal() { return g_tga_pt_kanal.load(std::memory_order_relaxed); }
+static unsigned int tga_pt_uzunluk() { return g_tga_pt_uzunluk.load(std::memory_order_relaxed); }
+static unsigned int tga_en_uzun_blok() { return g_tga_en_uzun_blok.load(std::memory_order_relaxed); }
+static unsigned int tga_en_kisa_blok() {
+	const unsigned int v = g_tga_en_kisa_blok.load(std::memory_order_relaxed);
+	return (v == 0xFFFFFFFFu) ? 0u : v;
+}
+static unsigned int tga_kismi_sayi() { return g_tga_kismi_sayi.load(std::memory_order_relaxed); }
+static unsigned int tga_kismi_son() { return g_tga_kismi_son.load(std::memory_order_relaxed); }
+static unsigned int tga_kismi_onceki() { return g_tga_kismi_onceki.load(std::memory_order_relaxed); }
+static int tga_son_kare() { return g_tga_son_kare.load(std::memory_order_relaxed); }
 
 static FMOD_DSP_DESCRIPTION g_tga_dsp_desc{};
 
