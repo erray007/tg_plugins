@@ -63,7 +63,7 @@ struct tga_sound {
 			the pending list so the fade is not cut off by its release. */
 			FMOD_CHANNEL* ch = channel;
 			stop();
-			if (snd) { g_tga_pending.push_back(tga_pending_release{ snd, ch }); snd = nullptr; }
+			if (snd) { g_tga_pending.push_back(tga_pending_release{ snd, nullptr, ch }); snd = nullptr; }
 		}
 		if (snd) { FMOD_Sound_Release(snd); snd = nullptr; }
 		if (dsp) { FMOD_DSP_Release(dsp); dsp = nullptr; }
@@ -131,7 +131,18 @@ struct tga_sound {
 		}
 		/* The handle is dropped now even though the channel finishes its fade:
 		FMOD owns the rest. playing therefore reports false immediately, which
-		is what a caller asking for a stop means. */
+		is what a caller asking for a stop means.
+		
+		The DSP goes with the channel it was attached to. Keeping it would make
+		the next play() silently run without a spatialiser, because attach_dsp
+		returns early when dsp is already set - measured as full-scale output
+		from sources that should have been inaudible. It cannot be released
+		here either, since the channel is still fading, so it waits in the
+		pending list. */
+		if (dsp) {
+			g_tga_pending.push_back(tga_pending_release{ nullptr, dsp, channel });
+			dsp = nullptr;
+		}
 		channel = nullptr;
 		return true;
 	}

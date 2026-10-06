@@ -1,0 +1,91 @@
+"""Asserts the distance behaviour of 08_distance's renders.
+
+Three things, and the third is the one the engine's design rests on.
+
+1) The level follows the model. The engine normalises Steam Audio's physical
+   1/r law so the gain is 1.0 within the reference distance; at 2 and 50 units
+   with reference 15 that is 1.0 and 0.3, a difference of 10.46 dB.
+
+2) A source at z = -100 stays finite. The game goes that deep underwater.
+
+3) A SUDDEN distance change leaves no step. This is the measurement that
+   justifies handing the gain to Steam Audio instead of applying it
+   ourselves: the previous engine wrote the distance gain to the channel at
+   game-frame rate and the mixer broke it at block resolution, a staircase in
+   the roughness band. If the direct effect did not interpolate, this test
+   would fail and the ramp would have to be ours.
+"""
+import math
+import sys
+
+from wav_kontrol import oku
+
+REF = 15.0
+MAXD = 220.0
+GENLIK = 0.25
+FREKANS = 440.0
+
+
+def model(r):
+    """Bounded inverse law, written out here independently of the engine:
+    a expectation read back from the code under test verifies nothing."""
+    tepe = 1.0 / REF
+    dip = 1.0 / MAXD
+    raw = 1.0 / max(r, REF)
+    return max(0.0, (raw - dip) / (tepe - dip))
+
+
+def rms(yol):
+    kanal, hiz, ornek = oku(yol)
+    kol = ornek[0::kanal]
+    return (sum(x * x for x in kol) / len(kol)) ** 0.5 if kol else 0.0
+
+
+def main():
+    gecen = basarisiz = 0
+
+    def kontrol(kosul, ad):
+        nonlocal gecen, basarisiz
+        if kosul:
+            gecen += 1
+            print("OK   " + ad)
+        else:
+            basarisiz += 1
+            print("FAIL " + ad)
+
+    y = rms("out/08_yakin.wav")
+    u = rms("out/08_uzak.wav")
+    n = rms("out/08_negatif.wav")
+
+    bek = 20.0 * math.log10(model(2.0) / model(50.0))
+    olc = 20.0 * math.log10((y + 1e-9) / (u + 1e-9))
+    print("     2 birim rms %.6f, 50 birim rms %.6f" % (y, u))
+    print("     fark olculen %.2f dB, model %.2f dB" % (olc, bek))
+    kontrol(abs(olc - bek) < 0.5, "mesafe zayiflatmasi modele uyuyor (+/- 0.5 dB)")
+    kontrol(y > 0.001, "yakin kaynak sessiz degil")
+
+    """Range check, not a not-NaN check: every comparison against NaN is
+    false, so 'inside a sane range' is the only form that catches it."""
+    kontrol(0.0 <= n < 4.0, "z=-100 sonlu ve makul (%.6f)" % n)
+
+    kanal, hiz, ornek = oku("out/08_sicrama.wav")
+    kol = ornek[0::kanal]
+    mesru = GENLIK * 2.0 * math.pi * FREKANS / hiz
+    en = 0.0
+    nerede = 0
+    for j in range(1, len(kol)):
+        d = abs(kol[j] - kol[j - 1])
+        if d > en:
+            en = d
+            nerede = j
+    print("     sicramada en buyuk atlama %.4f @ %.1f ms, mesru maksimum %.4f"
+          % (en, 1000.0 * nerede / hiz, mesru))
+    kontrol(en <= 2.0 * mesru,
+            "mesafe sicramasi basamak uretmiyor (Steam Audio interpole ediyor)")
+
+    print("SONUC pass=%d fail=%d" % (gecen, basarisiz))
+    return 1 if basarisiz else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

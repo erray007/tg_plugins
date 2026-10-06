@@ -29,6 +29,20 @@ static int g_tga_block = 0;
  * is still fading on it, and released once that channel reports it has
  * stopped.
  *
+ * The DSP is parked here too, and for a sharper reason. A DSP belongs to the
+ * channel it was added to, so when stop() ends a channel the spatialiser has
+ * to go with it. It cannot be released immediately - the channel is still
+ * fading and would lose its spatialiser mid-fade - so it waits here with the
+ * sound.
+ *
+ * MEASURED, and this is why it matters: keeping the DSP across a stop meant
+ * that play() created a fresh channel while attach_dsp() saw a non-null dsp
+ * and returned early, so the second and every later playback of a sound ran
+ * with NO spatialiser at all - full level, no direction, no distance. Twenty
+ * out-of-range sources churned through stop/play peaked at FULL SCALE where
+ * they should have been silent. In a game that is every footstep, every shot
+ * and every animal voice after its first play.
+ *
  * Drained from load, play, close and tga_render. A game loop that only plays
  * and never loads would hold a few sounds longer than necessary; that is a
  * bounded delay, not a leak, and Phase 3 gives the game a per-frame call that
@@ -36,6 +50,7 @@ static int g_tga_block = 0;
  */
 struct tga_pending_release {
 	FMOD_SOUND* snd;
+	FMOD_DSP* dsp;
 	FMOD_CHANNEL* ch;
 };
 static std::vector<tga_pending_release> g_tga_pending;
@@ -51,6 +66,7 @@ static void tga_drain_pending(bool zorla) {
 		}
 		if (bitti) {
 			if (g_tga_pending[i].snd) FMOD_Sound_Release(g_tga_pending[i].snd);
+			if (g_tga_pending[i].dsp) FMOD_DSP_Release(g_tga_pending[i].dsp);
 			g_tga_pending.erase(g_tga_pending.begin() + i);
 		} else {
 			i++;

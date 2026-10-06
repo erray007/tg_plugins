@@ -30,8 +30,15 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool tga_phonon_ready()", asFUNCTION(tga_phonon_ready), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_phonon_frame_size()", asFUNCTION(tga_phonon_frame_size), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_phonon_sample_rate()", asFUNCTION(tga_phonon_sample_rate), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_hrtf_rms(bool)", asFUNCTION(tga_set_hrtf_rms), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_get_hrtf_rms()", asFUNCTION(tga_get_hrtf_rms), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_passthrough_reset()", asFUNCTION(tga_passthrough_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_rolloff(double)", asFUNCTION(tga_set_rolloff), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_get_rolloff()", asFUNCTION(tga_get_rolloff), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_distance_attenuation(double, double, double)", asFUNCTION(tga_distance_attenuation), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_max_distance(double)", asFUNCTION(tga_set_max_distance), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_get_max_distance()", asFUNCTION(tga_get_max_distance), asCALL_CDECL);
 	/* The sound type.
 	
 	EVERY script that loads this plugin must open with

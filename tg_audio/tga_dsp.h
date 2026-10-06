@@ -39,21 +39,147 @@
  * test can assert on. */
 static std::atomic<unsigned int> g_tga_passthrough{0};
 
+/* Reference distance for the inverse-distance model: no attenuation closer
+than this, inverse falloff beyond it.
+ *
+ * NO SIMULATOR. Steam Audio's simulator exists to serve occlusion and
+ * reflections, which belong to the geometry layer and are not in this phase.
+ * Bringing it up now would add a source registry, a commit step, a mutex and
+ * a per-frame simulate() call that nothing here needs, and the one
+ * architectural rule of this engine is not to add a layer before there is a
+ * reason for it. iplDistanceAttenuationCalculate answers the only question
+ * this phase asks, with no state at all. The geometry layer will bring the
+ * simulator and fill these same IPLDirectEffectParams from it; the shape of
+ * the chain does not change. */
+static std::atomic<float> g_tga_rolloff_ref{15.0f};
+
+/* Distance at which a sound is silent.
+ *
+ * MEASURED: the normalised 1/r law never reaches zero. At 500 units it is
+ * still -30 dB, at 1000 units -36 dB, at 100000 units -76 dB. Alone that is
+ * faint; across a map full of sources it accumulates, and in a game where
+ * distance is the primary cue a sound that can be heard from anywhere is a
+ * defect, not a subtlety. The user asked for exactly this: does anything leak
+ * in from beyond the audible range.
+ *
+ * 220 is the previous engine's audible range, kept so the game's sense of
+ * scale carries over. */
+static std::atomic<float> g_tga_max_distance{220.0f};
+
+static void tga_set_max_distance(double d) {
+	g_tga_max_distance.store((d > 0.0) ? (float)d : 220.0f, std::memory_order_relaxed);
+}
+static double tga_get_max_distance() {
+	return g_tga_max_distance.load(std::memory_order_relaxed);
+}
+
+/* NORMALISED inverse-distance attenuation.
+ *
+ * MEASURED on Steam Audio 4.8.0: iplDistanceAttenuationCalculate returns
+ * 1 / max(distance, minDistance). With minDistance 15 that is 1/15 = 0.0667
+ * for anything closer than 15 units, not 1.0.
+ *
+ * The function's own documentation only promises "between 0 and 1", which
+ * 0.0667 satisfies. The minDistance field reads "no distance attenuation is
+ * applied to any sound whose distance from the listener is less than this
+ * value" - that sentence is about what VARIES (the distance is clamped, so
+ * the gain stops rising), not about the absolute scale. A 1/r law does not
+ * equal 1 at r = minDistance unless someone normalises it.
+ *
+ * Worth knowing why this is easy to miss: with minDistance = 1 the raw value
+ * IS 1.0 up close, so nothing looks wrong and no normalisation seems needed.
+ * The scale only becomes visible with a large reference distance. Whether
+ * other Steam Audio versions normalise is untested here - only 4.8.0 was
+ * measured, and the behaviour above is what this engine relies on.
+ *
+ * MEASURED: the chain lost 23.5 dB where the model was expected to be unity,
+ * and 1/15 is exactly -23.5 dB. Left alone, every sound in the game would
+ * have played 23 dB quiet and the symptom would have read as "everything is
+ * too quiet", with the cause three layers down.
+ *
+ * Multiplying by minDistance restores the convention a game expects: full
+ * level within the reference distance, inverse falloff beyond it. The
+ * multiplication is here, in one place, rather than in the caller, so the
+ * query and the DSP can never disagree about it. */
+static float tga_attenuation_for(float sx, float sy, float sz) {
+	if (!g_tga_ipl) return 0.0f;
+	const float ref = g_tga_rolloff_ref.load(std::memory_order_relaxed);
+	IPLDistanceAttenuationModel model{};
+	model.type = IPL_DISTANCEATTENUATIONTYPE_INVERSEDISTANCE;
+	model.minDistance = ref;
+	const float raw = iplDistanceAttenuationCalculate(g_tga_ipl,
+		IPLVector3{ sx, sy, sz },
+		IPLVector3{ g_tga_lx.load(std::memory_order_relaxed),
+			g_tga_ly.load(std::memory_order_relaxed),
+			g_tga_lz.load(std::memory_order_relaxed) },
+		&model);
+	/* BOUNDED inverse law: 1 within the reference distance, exactly 0 at the
+	maximum distance, continuous in between.
+	
+	    att = (1/max(r,ref) - 1/maxd) / (1/ref - 1/maxd)
+	
+	Shifting and rescaling the curve rather than cutting it off is what keeps
+	the boundary silent AND clickless: a hard cut to zero at maxd would be a
+	step the size of whatever the gain was just inside it. Here the gain
+	arrives at zero on its own, so crossing the boundary is inaudible.
+	
+	raw is 1/max(r,ref), which is what Steam Audio returned; the distance is
+	recovered from it rather than computed again, so the clamp at ref stays
+	exactly where Steam Audio put it. */
+	const float maxd = g_tga_max_distance.load(std::memory_order_relaxed);
+	float att;
+	if (!(maxd > ref)) {
+		/* Degenerate configuration: no usable range. Fall back to the
+		normalised unbounded law rather than producing silence. */
+		att = raw * ref;
+	} else {
+		const float dip = 1.0f / maxd;
+		const float tepe = 1.0f / ref;
+		att = (raw - dip) / (tepe - dip);
+	}
+	if (att > 1.0f) att = 1.0f;
+	/* Written as !(att >= 0) so a NaN also takes the safe branch, and so
+	anything beyond the maximum distance - where raw < dip - becomes exactly
+	zero rather than negative. */
+	if (!(att >= 0.0f)) att = 0.0f;
+	return att;
+}
+
+/* Script-facing query of the attenuation Steam Audio computes for a position.
+Diagnostic surface, same reasoning as tga_dir_x: a level measured at the end
+of the chain cannot say whether an unexpected loss came from the model, the
+effect or something else. */
+static double tga_distance_attenuation(double sx, double sy, double sz) {
+	return tga_attenuation_for((float)sx, (float)sy, (float)sz);
+}
+
+static void tga_set_rolloff(double ref) {
+	g_tga_rolloff_ref.store((ref > 0.0) ? (float)ref : 15.0f, std::memory_order_relaxed);
+}
+static double tga_get_rolloff() {
+	return g_tga_rolloff_ref.load(std::memory_order_relaxed);
+}
+
 struct tga_dsp_state {
 	tga_space_snapshot* space;
 	IPLBinauralEffect binaural;
+	IPLDirectEffect direct;
 	IPLAudioBuffer mono_in;
+	IPLAudioBuffer direct_out;
 	IPLAudioBuffer stereo_out;
 	int frame;
 
-	tga_dsp_state() : space(nullptr), binaural(nullptr), mono_in{}, stereo_out{}, frame(0) {}
+	tga_dsp_state() : space(nullptr), binaural(nullptr), direct(nullptr),
+		mono_in{}, direct_out{}, stereo_out{}, frame(0) {}
 };
 
 static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
 	tga_dsp_state* st = nullptr;
 	if (FMOD_DSP_GETUSERDATA(dsp_state, (void**)&st) != FMOD_OK || !st) return FMOD_OK;
 	if (st->mono_in.data) iplAudioBufferFree(g_tga_ipl, &st->mono_in);
+	if (st->direct_out.data) iplAudioBufferFree(g_tga_ipl, &st->direct_out);
 	if (st->stereo_out.data) iplAudioBufferFree(g_tga_ipl, &st->stereo_out);
+	if (st->direct) iplDirectEffectRelease(&st->direct);
 	if (st->binaural) iplBinauralEffectRelease(&st->binaural);
 	delete st;
 	return FMOD_OK;
@@ -105,6 +231,31 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 			dx, dy, dz);
 	}
 
+	/* DISTANCE, through iplDirectEffect.
+	
+	The gain is computed here and HANDED TO STEAM AUDIO rather than multiplied
+	in ourselves. That is the whole point: the previous engine wrote the
+	distance gain to the channel at game-frame rate and the mixer ramped it
+	across one block, so the loudest gain in the chain broke at block
+	resolution - a staircase in the roughness band. An effect that owns the
+	gain can interpolate it across the frame. 08_distance measures that
+	rather than trusting it. */
+	IPLAudioBuffer* zincir = &st->mono_in;
+	if (st->direct && st->space) {
+		const float att = tga_attenuation_for(
+			st->space->x.load(std::memory_order_relaxed),
+			st->space->y.load(std::memory_order_relaxed),
+			st->space->z.load(std::memory_order_relaxed));
+		IPLDirectEffectParams dp{};
+		/* Only distance in this phase. Occlusion, air absorption and
+		transmission arrive with the geometry layer. */
+		dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
+		dp.distanceAttenuation = att;
+		st->direct_out.numSamples = (int)length;
+		iplDirectEffectApply(st->direct, &dp, &st->mono_in, &st->direct_out);
+		zincir = &st->direct_out;
+	}
+
 	IPLBinauralEffectParams bp{};
 	bp.direction = IPLVector3{ dx, dy, dz };
 	bp.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
@@ -113,7 +264,7 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	the first confirmed cause of the crackle. */
 	bp.spatialBlend = 1.0f;
 	bp.hrtf = g_tga_hrtf;
-	iplBinauralEffectApply(st->binaural, &bp, &st->mono_in, &st->stereo_out);
+	iplBinauralEffectApply(st->binaural, &bp, zincir, &st->stereo_out);
 
 	for (unsigned int i = 0; i < length; i++) {
 		outbuffer[i * 2 + 0] = st->stereo_out.data[0][i];
@@ -157,13 +308,27 @@ static bool tga_dsp_create(FMOD_DSP** out, tga_space_snapshot* space) {
 		delete st;
 		return false;
 	}
+	IPLDirectEffectSettings ds{};
+	ds.numChannels = 1;
+	if (iplDirectEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &ds, &st->direct)
+		!= IPL_STATUS_SUCCESS) {
+		/* Without the direct effect there is no distance attenuation, so every
+		sound would play at full level however far away it is. That is a
+		failure, not a degradation worth limping along with. */
+		iplBinauralEffectRelease(&st->binaural);
+		delete st;
+		return false;
+	}
 	iplAudioBufferAllocate(g_tga_ipl, 1, st->frame, &st->mono_in);
+	iplAudioBufferAllocate(g_tga_ipl, 1, st->frame, &st->direct_out);
 	iplAudioBufferAllocate(g_tga_ipl, 2, st->frame, &st->stereo_out);
 
 	FMOD_DSP* dsp = nullptr;
 	if (FMOD_System_CreateDSP(g_tga_system, &g_tga_dsp_desc, &dsp) != FMOD_OK) {
 		iplAudioBufferFree(g_tga_ipl, &st->mono_in);
+		iplAudioBufferFree(g_tga_ipl, &st->direct_out);
 		iplAudioBufferFree(g_tga_ipl, &st->stereo_out);
+		iplDirectEffectRelease(&st->direct);
 		iplBinauralEffectRelease(&st->binaural);
 		delete st;
 		return false;

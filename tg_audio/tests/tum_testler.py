@@ -40,7 +40,12 @@ def main():
         in python because only python can read the wav back."""
         ek = {"04b_stop_fade": ["basamak_kontrol.py", "out/04b_kesme.wav"],
               "04c_shutdown_fade": ["basamak_kontrol.py", "out/04c_kapanis.wav"],
-              "07_hrtf_direction": ["yon_kontrol.py"]}
+              "07_hrtf_direction": ["yon_kontrol.py"],
+              "07b_motion": ["hareket_kontrol.py"],
+              "07c_listener_motion": ["dinleyici_kontrol.py"],
+              "08_distance": ["mesafe_kontrol.py"],
+              "08b_out_of_range": ["menzil_kontrol.py"],
+              "08c_stress": ["yuk_kontrol.py"]}
         if ad in ek:
             cikti2 = kos([sys.executable] + ek[ad])
             """Both results are COMBINED, not replaced. Replacing hid the
