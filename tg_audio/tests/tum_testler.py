@@ -36,10 +36,12 @@ def main():
         sonuc = [l for l in cikti.splitlines() if l.startswith("SONUC")]
         kotu = [l for l in cikti.splitlines()
                 if "system exception" in l or "ERROR" in l]
-        if ad == "04b_stop_fade":
-            """This one renders; the assertion lives in python because only
-            python can read the wav back."""
-            cikti2 = kos([sys.executable, "kesme_kontrol.py"])
+        """These render instead of asserting in-script; the assertion lives
+        in python because only python can read the wav back."""
+        render = {"04b_stop_fade": "out/04b_kesme.wav",
+                  "04c_shutdown_fade": "out/04c_kapanis.wav"}
+        if ad in render:
+            cikti2 = kos([sys.executable, "basamak_kontrol.py", render[ad]])
             sonuc = [l for l in cikti2.splitlines() if l.startswith("SONUC")]
             kotu += [l for l in cikti2.splitlines() if l.startswith("  BASAMAK")]
         satir = sonuc[0] if sonuc else "SONUC YOK"

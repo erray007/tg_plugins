@@ -12,6 +12,8 @@
 #include <fmod.h>
 #include <fmod_errors.h>
 #include <vector>
+#include <thread>
+#include <chrono>
 
 FMOD_SYSTEM* g_tga_system = nullptr;
 static int g_tga_rate = 0;
@@ -91,8 +93,46 @@ static bool tga_engine_init() {
 	return tga_engine_init_ex(FMOD_OUTPUTTYPE_AUTODETECT, nullptr);
 }
 
+/* Fades the master bus to silence before the engine goes away.
+ *
+ * MEASURED: shutting down while a sound played left a 0.4826 jump to zero at
+ * exactly the moment shutdown was called, where the signal's own largest
+ * legitimate per-sample change was 0.0484 - ten times the maximum, the same
+ * defect class as an unfaded stop. The user reported this on the previous
+ * engine as a pop when the game closed.
+ *
+ * This is a fade on the MASTER group, which is the one and only thing ever
+ * attached there, and it is torn down immediately afterwards - the empty
+ * master rule in the header comment is about the signal path of a RUNNING
+ * engine, and this is the engine ending.
+ *
+ * The loop both advances the mixer and sleeps: update() is what renders the
+ * fade in NRT mode, and the sleep is what lets a real device's audio thread
+ * consume it. Doing only one of the two would work in only one of the two
+ * modes - and an offline test that could not see the fade would have reported
+ * this as still broken.
+ */
+static void tga_master_fade_out(int ms) {
+	if (!g_tga_system || g_tga_rate <= 0 || ms <= 0) return;
+	FMOD_CHANNELGROUP* master = nullptr;
+	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) != FMOD_OK || !master) return;
+	unsigned long long clock = 0;
+	if (FMOD_ChannelGroup_GetDSPClock(master, &clock, nullptr) != FMOD_OK) return;
+	const unsigned long long n =
+		(unsigned long long)g_tga_rate * (unsigned long long)ms / 1000ULL;
+	FMOD_ChannelGroup_AddFadePoint(master, clock, 1.0f);
+	FMOD_ChannelGroup_AddFadePoint(master, clock + n, 0.0f);
+	int adim = 2;
+	if (g_tga_block > 0) adim = (int)(n / (unsigned long long)g_tga_block) + 2;
+	for (int i = 0; i < adim; i++) {
+		FMOD_System_Update(g_tga_system);
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+}
+
 static void tga_engine_shutdown() {
 	if (!g_tga_system) return;
+	tga_master_fade_out(10);
 	/* Force-release anything still waiting on a fade: FMOD_System_Close would
 	invalidate those sounds and the pending entries would dangle. */
 	tga_drain_pending(true);
