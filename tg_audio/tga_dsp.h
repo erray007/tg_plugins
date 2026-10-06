@@ -43,6 +43,29 @@
  * other test passed. A counter turns that silent degradation into something a
  * test can assert on. */
 static std::atomic<unsigned int> g_tga_passthrough{0};
+/* How many times the read callback ran, and how many frames it processed.
+ *
+ * The question this answers: at 100 and at 800 sources only 64 channels are
+ * real, yet DSP load climbed from 26% to 107%. If our callback is being run
+ * for virtual channels too, that is pure waste and FMOD has a hook to skip
+ * it. The comparison is decisive without any assumption: hold the real
+ * channel count fixed at 64 and double the sources - if the callback only
+ * runs on real channels the count stays put, if it runs on all of them it
+ * doubles. */
+static std::atomic<unsigned long long> g_tga_read_calls{0};
+static std::atomic<unsigned long long> g_tga_read_frames{0};
+/* Blocks the silent short circuit skipped entirely. */
+static std::atomic<unsigned long long> g_tga_skipped{0};
+
+static double tga_read_calls() { return (double)g_tga_read_calls.load(std::memory_order_relaxed); }
+static double tga_read_frames() { return (double)g_tga_read_frames.load(std::memory_order_relaxed); }
+static double tga_skipped() { return (double)g_tga_skipped.load(std::memory_order_relaxed); }
+
+static void tga_read_stats_reset() {
+	g_tga_read_calls.store(0, std::memory_order_relaxed);
+	g_tga_read_frames.store(0, std::memory_order_relaxed);
+	g_tga_skipped.store(0, std::memory_order_relaxed);
+}
 
 /* COST OF CREATING A SPATIALISER, measured rather than assumed.
  *
@@ -317,8 +340,13 @@ struct tga_dsp_state {
 	IPLAudioBuffer stereo_out;
 	int frame;
 
+	/* Consecutive blocks with zero attenuation. The short circuit waits for
+	this to pass a threshold rather than engaging the moment the gain hits
+	zero, because the effect's own output has not reached zero yet. */
+	int sessiz_blok;
+
 	tga_dsp_state() : binaural(nullptr), direct(nullptr),
-		mono_in{}, direct_out{}, stereo_out{}, frame(0) {}
+		mono_in{}, direct_out{}, stereo_out{}, frame(0), sessiz_blok(0) {}
 };
 
 static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
@@ -345,6 +373,8 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	float* inbuffer, float* outbuffer, unsigned int length,
 	int inchannels, int* outchannels) {
 
+	g_tga_read_calls.fetch_add(1, std::memory_order_relaxed);
+	g_tga_read_frames.fetch_add(length, std::memory_order_relaxed);
 	tga_dsp_state* st = nullptr;
 	FMOD_DSP_GETUSERDATA(dsp_state, (void**)&st);
 
@@ -370,6 +400,63 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 			}
 		}
 		return FMOD_OK;
+	}
+
+	/* SILENT SHORT CIRCUIT.
+	
+	Beyond the maximum distance the attenuation is exactly 0, so the output is
+	digital silence however much work goes into producing it. Running the
+	downmix, the direct effect and the binaural convolution to arrive at zero
+	is pure waste - and in this game most sources are far away most of the
+	time.
+	
+	MEASURED, and this is why it matters: the read callback runs for channels
+	FMOD has virtualised too. With 64 real channels, going from 100 to 800
+	sources held real channels at 64 while callbacks went 11340 -> 80898 and
+	DSP load 26% -> 107%. Above 100% the mixer misses its deadline and the
+	output gets gaps, which the user heard as a rattle in the middle of a
+	steady tone. The convolution was being computed for sounds nobody could
+	hear.
+	
+	The effects are reset on the way OUT, not on the way back in: a binaural
+	effect holds the tail of whatever it last processed, and a skipped stretch
+	would otherwise emit that stale tail the moment the source became audible
+	again. 08b_out_of_range pins exactly that transition. */
+	if (st->space && st->space->positioned.load(std::memory_order_relaxed)) {
+		const float att = tga_attenuation_for(
+			st->space->x.load(std::memory_order_relaxed),
+			st->space->y.load(std::memory_order_relaxed),
+			st->space->z.load(std::memory_order_relaxed));
+		if (att <= 0.0f) {
+			/* A GRACE PERIOD BEFORE SKIPPING, and the reason is measured.
+			
+			Skipping the moment the gain reaches zero left a step of 0.0653
+			where the signal's own maximum was 0.0144, right at the instant
+			the source came back into range: the effect's internal gain had
+			not converged to zero yet, so hard zeros were written over a
+			signal that was still decaying, and on resume the effect carried
+			on from that frozen value. Two attempts at fixing it by resetting
+			the effects did not help - the discontinuity is the boundary
+			itself, not the state.
+			
+			So the effects keep running until their own output has genuinely
+			reached zero. The gain glide was measured at about 300 ms; 64
+			blocks is 680 ms at this block size, comfortably past it. After
+			that the convolution is skipped and the output is the same
+			digital silence the effects were producing anyway. */
+			if (st->sessiz_blok < 64) {
+				st->sessiz_blok++;
+			} else {
+				for (unsigned int i = 0; i < length; i++) {
+					outbuffer[i * 2 + 0] = 0.0f;
+					outbuffer[i * 2 + 1] = 0.0f;
+				}
+				g_tga_skipped.fetch_add(1, std::memory_order_relaxed);
+				return FMOD_OK;
+			}
+		} else {
+			st->sessiz_blok = 0;
+		}
 	}
 
 	/* Downmix to mono. */

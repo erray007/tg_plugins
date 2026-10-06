@@ -28,6 +28,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_block_size()", asFUNCTION(tga_block_size), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_playing_channels()", asFUNCTION(tga_playing_channels), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_real_channels()", asFUNCTION(tga_real_channels), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_cpu_dsp()", asFUNCTION(tga_cpu_dsp), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_cpu_update()", asFUNCTION(tga_cpu_update), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_cpu_stream()", asFUNCTION(tga_cpu_stream), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_max_channels(int)", asFUNCTION(tga_set_max_channels), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_get_max_channels()", asFUNCTION(tga_get_max_channels), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_software_channels(int)", asFUNCTION(tga_set_software_channels), asCALL_CDECL);
@@ -42,6 +45,10 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool tga_get_hrtf_rms()", asFUNCTION(tga_get_hrtf_rms), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_passthrough_reset()", asFUNCTION(tga_passthrough_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_read_calls()", asFUNCTION(tga_read_calls), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_read_frames()", asFUNCTION(tga_read_frames), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_read_stats_reset()", asFUNCTION(tga_read_stats_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_skipped()", asFUNCTION(tga_skipped), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_dsp_created()", asFUNCTION(tga_dsp_created), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_dsp_create_us_total()", asFUNCTION(tga_dsp_create_us_total), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_dsp_create_us_avg()", asFUNCTION(tga_dsp_create_us_avg), asCALL_CDECL);

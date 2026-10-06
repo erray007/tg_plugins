@@ -366,6 +366,41 @@ static int tga_real_channels() {
 	return gercek;
 }
 
+/* FMOD'S OWN CPU LOAD, and why it matters more than it looks.
+ *
+ * The user hears a buzz in the MIDDLE of a steady tone with many sources -
+ * start and end clean. That is the signature of the mixer missing its
+ * real-time deadline: an underrun produces repeated short gaps, which read as
+ * a rattle rather than a single click.
+ *
+ * AN OFFLINE RENDER CAN NEVER SHOW THIS. In NRT there is no deadline; the
+ * mixer always keeps up by definition. That is the sixth thing today the
+ * offline path has been blind to - and this one is the very artefact class
+ * the whole hunt started from. The previous engine's crackle was chased for
+ * hours without ever reading this number.
+ *
+ * dsp is the share of the mixer budget spent in DSP processing. Near or above
+ * 100 means the mixer cannot finish a block in time and the output will have
+ * gaps. update is the game-thread cost of System::update. */
+static double tga_cpu_dsp() {
+	if (!g_tga_system) return 0.0;
+	FMOD_CPU_USAGE u{};
+	if (FMOD_System_GetCPUUsage(g_tga_system, &u) != FMOD_OK) return 0.0;
+	return (double)u.dsp;
+}
+static double tga_cpu_update() {
+	if (!g_tga_system) return 0.0;
+	FMOD_CPU_USAGE u{};
+	if (FMOD_System_GetCPUUsage(g_tga_system, &u) != FMOD_OK) return 0.0;
+	return (double)u.update;
+}
+static double tga_cpu_stream() {
+	if (!g_tga_system) return 0.0;
+	FMOD_CPU_USAGE u{};
+	if (FMOD_System_GetCPUUsage(g_tga_system, &u) != FMOD_OK) return 0.0;
+	return (double)u.stream;
+}
+
 static bool tga_available() { return g_tga_system != nullptr; }
 static int tga_sample_rate() { return g_tga_rate; }
 static int tga_block_size() { return g_tga_block; }
