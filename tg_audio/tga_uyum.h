@@ -90,9 +90,18 @@ static bool tga_sound_set_position9(tga_sound* s,
 	float lx, float ly, float lz, float sx, float sy, float sz,
 	float rotation, float pan_step, float volume_step) {
 	if (!s) return false;
-	if (pan_step != 1.0f || volume_step != 1.0f) tga_stub_hit("set_position(pan/volume_step)");
 	tga_set_listener(lx, ly, lz, rotation * 0.01745329251994329577);
 	s->set_position(sx, sy, sz);
+	/* Stored before the position would be read by the mixer anyway, but the
+	order matters for a sound that is already playing: the DSP reads both from
+	the same snapshot, so writing the scalars after the position means one
+	block can see the new place with the old law. A block is 10.7 ms and the
+	law is continuous either way, so this is a seam rather than a step - noted
+	because it is the kind of thing that is invisible until it is not. */
+	if (s->space) {
+		s->space->pan_step.store(pan_step, std::memory_order_relaxed);
+		s->space->volume_step.store(volume_step, std::memory_order_relaxed);
+	}
 	return true;
 }
 

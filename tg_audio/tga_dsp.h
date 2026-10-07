@@ -367,9 +367,15 @@ static double tga_get_blend_distance() {
  * oscillated between dry and binaural; legacy computes it from the position
  * every block and bypasses only at exactly (0,0,0), and legacy is clean.
  * Nothing here lags and nothing here has an edge to sit on. */
-static float tga_blend_for(float sx, float sy, float sz) {
-	const float bd = g_tga_blend_distance.load(std::memory_order_relaxed);
+static float tga_blend_for(float sx, float sy, float sz, float pan_step = 1.0f) {
+	/* pan_step DIVIDES the blend distance, so 0.2 moves full spatialisation
+	from 3 units out to 15. Zero is legacy's "never spatialise" rather than a
+	division to guard: its blend formula multiplies by pan_step, so zero makes
+	the blend zero. */
+	if (!(pan_step > 0.0f)) return 0.0f;
+	float bd = g_tga_blend_distance.load(std::memory_order_relaxed);
 	if (!(bd > 0.0f)) return 1.0f;
+	bd /= pan_step;
 	const float dx = sx - g_tga_lx.load(std::memory_order_relaxed);
 	const float dy = sy - g_tga_ly.load(std::memory_order_relaxed);
 	const float dz = sz - g_tga_lz.load(std::memory_order_relaxed);
@@ -431,9 +437,16 @@ static double tga_get_max_distance() {
  * level within the reference distance, inverse falloff beyond it. The
  * multiplication is here, in one place, rather than in the caller, so the
  * query and the DSP can never disagree about it. */
-static float tga_attenuation_for(float sx, float sy, float sz) {
+static float tga_attenuation_for(float sx, float sy, float sz,
+	float volume_step = 1.0f) {
 	const float ref = g_tga_rolloff_ref.load(std::memory_order_relaxed);
-	const float maxd = g_tga_max_distance.load(std::memory_order_relaxed);
+	/* volume_step DIVIDES the range, as in legacy's 125.0 / volume_step: 0.05
+	carries a sound to 2500 units, 3.0 cuts it off at about 42. Zero is
+	legacy's infinite range - the denominator goes to infinity and the sound
+	never attenuates - so it is honoured rather than guarded against. */
+	float maxd = g_tga_max_distance.load(std::memory_order_relaxed);
+	if (volume_step > 0.0f) maxd /= volume_step;
+	else return 1.0f;
 
 	const float dx = sx - g_tga_lx.load(std::memory_order_relaxed);
 	const float dy = sy - g_tga_ly.load(std::memory_order_relaxed);
@@ -657,7 +670,8 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 		const float att = tga_attenuation_for(
 			st->space->x.load(std::memory_order_relaxed),
 			st->space->y.load(std::memory_order_relaxed),
-			st->space->z.load(std::memory_order_relaxed));
+			st->space->z.load(std::memory_order_relaxed),
+			st->space->volume_step.load(std::memory_order_relaxed));
 		if (att <= 0.0f) {
 			/* A GRACE PERIOD BEFORE SKIPPING, and the reason is measured.
 			
@@ -733,7 +747,8 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 		const float att = tga_attenuation_for(
 			st->space->x.load(std::memory_order_relaxed),
 			st->space->y.load(std::memory_order_relaxed),
-			st->space->z.load(std::memory_order_relaxed));
+			st->space->z.load(std::memory_order_relaxed),
+			st->space->volume_step.load(std::memory_order_relaxed));
 		IPLDirectEffectParams dp{};
 		/* Only distance in this phase. Occlusion, air absorption and
 		transmission arrive with the geometry layer. */
@@ -792,7 +807,8 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	bp.spatialBlend = tga_blend_for(
 		st->space ? st->space->x.load(std::memory_order_relaxed) : 0.0f,
 		st->space ? st->space->y.load(std::memory_order_relaxed) : 0.0f,
-		st->space ? st->space->z.load(std::memory_order_relaxed) : 0.0f);
+		st->space ? st->space->z.load(std::memory_order_relaxed) : 0.0f,
+		st->space ? st->space->pan_step.load(std::memory_order_relaxed) : 1.0f);
 	bp.hrtf = g_tga_hrtf;
 	iplBinauralEffectApply(st->binaural, &bp, zincir, &st->stereo_out);
 

@@ -42,6 +42,15 @@ struct tga_space_snapshot {
 	/* Pan, on the game's -100..100 scale, applied as a rotation of the
 	direction rather than as a second pan law. See tga_pan_rotate. */
 	std::atomic<float> pan{0.0f};
+	/* The last two arguments of the game's set_position, carried per sound
+	because the game runs several pools at once with different values.
+
+	Each divides a reference distance, exactly as in legacy: volume_step
+	divides the range (0.05 turns 125 units into 2500) and pan_step divides
+	the distance at which the near-field blend saturates (3 units becomes 15
+	at 0.2). 1.0 is the identity for both. */
+	std::atomic<float> pan_step{1.0f};
+	std::atomic<float> volume_step{1.0f};
 };
 
 static std::atomic<float> g_tga_lx{0.0f};
