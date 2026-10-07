@@ -266,8 +266,9 @@ static void tga_oyun_sound_set_pan(tga_sound* s, float v) {
 static float tga_oyun_sound_get_pan(tga_sound* s) { return s ? s->get_pan() : 0.0f; }
 
 static void tga_oyun_sound_set_pitch(tga_sound* s, float v) {
-	tga_stub_hit("sound.pitch");
-	if (s) s->oyun_pitch = v;
+	if (!s) return;
+	s->oyun_pitch = v;
+	s->pitch_uygula();
 }
 static float tga_oyun_sound_get_pitch(tga_sound* s) { return s ? s->oyun_pitch : 100.0f; }
 

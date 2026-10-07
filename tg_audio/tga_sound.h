@@ -221,6 +221,9 @@ struct tga_sound {
 		play() has to reach it. */
 		pan_matris = false;
 		pan_uygula();
+		/* The channel is new, so it starts at FMOD's default whatever the game
+		last wrote to us. */
+		pitch_uygula();
 		/* THE SPATIALISER IS ATTACHED WHILE THE CHANNEL IS STILL PAUSED.
 		
 		Attaching it after unpausing lets the mixer run one or more blocks
@@ -249,10 +252,13 @@ struct tga_sound {
 	
 	10 ms spans several cycles of even a low tone, so the amplitude reaches
 	zero gradually, and it is far too short to be felt as latency. */
-	/* pitch is still a stub: stored so the game can read back what it wrote,
-	but not applied. pan is NOT a stub any more -- it lives in the space
-	snapshot, because it reaches the output through the DIRECTION rather than
-	through FMOD's panner (see tga_pan_rotate). */
+	/* Pitch in PERCENT, the unit the game uses: 100 is normal and the pool
+	subtracts behind_pitch_decrease from it to mark a sound as behind. FMOD
+	takes a multiplier, so pitch_uygula() converts.
+
+	pan is NOT a stub any more either -- it lives in the space snapshot,
+	because it reaches the output through the DIRECTION rather than through
+	FMOD's panner (see tga_pan_rotate). */
 	float oyun_pitch = 100.0f;
 	/* True while a pan mix matrix of ours is installed on the channel, so the
 	identity is only written back over a matrix we put there. */
@@ -520,6 +526,25 @@ struct tga_sound {
 	Zeroed actively on the positioned path, not just left alone: the game sets
 	properties on a fresh sound and positions it afterwards, so a pan written
 	while it was still unpositioned would otherwise stay on the channel. */
+	/* Writes the stored pitch to the channel.
+
+	FMOD_Channel_SetPitch is what king used, and it is used here FIRST on
+	purpose: the game's comment blames "the SetPitch call itself" for a
+	discontinuity measured at 75 times the median, and the only way that claim
+	becomes an answer rather than a belief is to run the same call and measure.
+	If FMOD's pitch is clean, the old engine's jump came from the old engine.
+
+	Clamped to 5..400 percent. Zero would stop the sound without stopping it,
+	which is a state nothing above can reason about, and negative is
+	undefined. */
+	void pitch_uygula() {
+		if (!channel) return;
+		float p = oyun_pitch;
+		if (p < 5.0f) p = 5.0f;
+		if (p > 400.0f) p = 400.0f;
+		FMOD_Channel_SetPitch(channel, p * 0.01f);
+	}
+
 	void pan_uygula() {
 		if (olu() || !channel) return;
 

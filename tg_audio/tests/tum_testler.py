@@ -68,6 +68,7 @@ def main():
               "16_paket": [],
               "17_pan": ["pan_kontrol.py"],
               "22_kazanc_modu": ["kazanc_kontrol.py"],
+              "23_pitch": ["pitch_kontrol.py"],
               "18_legacy_mesafe": [],
               "19_yakin_alan": []}
         """04b renders two files: one without a spatialiser and one with.

@@ -125,5 +125,9 @@ if __name__ == "__main__":
     clean verdict on a click that bass content would expose. This file is the
     worst case the material can offer."""
     yaz("audio/tone110_st_48k_10s.wav", 48000, 2, 10.0, 110.0, 0.5, 5.0)
+    """480 Hz because that is the frequency the game's pitch measurement used
+    (sound_pool.nvgt:337), so a reading here is comparable to the 75x jump that
+    comment reports."""
+    yaz("audio/tone480_st_48k_10s.wav", 48000, 2, 10.0, 480.0, 0.5, 5.0)
     # Broadband counterpart, for the questions a tone cannot answer.
     gurultu("audio/gurultu_st_48k_10s.wav", 48000, 2, 10.0)
