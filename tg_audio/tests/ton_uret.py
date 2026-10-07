@@ -112,5 +112,18 @@ if __name__ == "__main__":
     yaz("audio/tone440_st_48k_10s.wav", 48000, 2, 10.0, 440.0, 0.5, 5.0)
     yaz("audio/tone440_fade5.wav", 48000, 2, 10.0, 440.0, 0.5, 5.0)
     yaz("audio/tone440_ani_10s.wav", 48000, 2, 10.0, 440.0, 0.5, 0.0)
+    """A LOW tone, because a gain step is a multiplicative discontinuity and
+    how much it sticks out depends entirely on the signal's own slope. A 0.8 dB
+    step - what legacy's floored distance produces when the integer distance
+    changes - multiplies the waveform by 0.912 in one sample, a jump of 0.088
+    times the local amplitude. The largest slope a sine produces on its own is
+    A*2*pi*f/r: at 440 Hz that is 0.058A, so the step is only 1.5 times the
+    signal's own motion and hides inside it. At 110 Hz it is 0.0131A and the
+    same step is 6.7 times the signal's motion.
+
+    So 440 Hz is the WRONG material for judging a gain step and would return a
+    clean verdict on a click that bass content would expose. This file is the
+    worst case the material can offer."""
+    yaz("audio/tone110_st_48k_10s.wav", 48000, 2, 10.0, 110.0, 0.5, 5.0)
     # Broadband counterpart, for the questions a tone cannot answer.
     gurultu("audio/gurultu_st_48k_10s.wav", 48000, 2, 10.0)

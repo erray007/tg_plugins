@@ -112,7 +112,10 @@ check_near(tga_distance_attenuation(0,30,0), 0.06310, 0.001, "bayrak kapandi, es
 tga_engine_shutdown();
 
 section("yakin ve uzak");
-render_mesafe("out/08_yakin.wav", 2.0, 300);
+/* 5, not 2: the near-field blend is active below 3 units, so a render at 2
+would mix a dry signal into the result and this test would be measuring the
+blend rather than the distance law. The near field has its own test. */
+render_mesafe("out/08_yakin.wav", 5.0, 300);
 check(true, "2 birim render tamamlandi");
 render_mesafe("out/08_uzak.wav", 50.0, 300);
 check(true, "50 birim render tamamlandi");

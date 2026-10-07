@@ -71,9 +71,11 @@ def main():
     u = rms("out/08_uzak.wav")
     n = rms("out/08_negatif.wav")
 
-    bek = 20.0 * math.log10(model(2.0) / model(50.0))
+    """5 units, matching the render: below 3 the near-field blend mixes in a dry
+    signal and the measurement would be of the blend, not of the law."""
+    bek = 20.0 * math.log10(model(5.0) / model(50.0))
     olc = 20.0 * math.log10((y + 1e-9) / (u + 1e-9))
-    print("     2 birim rms %.6f, 50 birim rms %.6f" % (y, u))
+    print("     5 birim rms %.6f, 50 birim rms %.6f" % (y, u))
     print("     fark olculen %.2f dB, model %.2f dB" % (olc, bek))
     kontrol(abs(olc - bek) < 0.5, "mesafe zayiflatmasi modele uyuyor (+/- 0.5 dB)")
     kontrol(y > 0.001, "yakin kaynak sessiz degil")

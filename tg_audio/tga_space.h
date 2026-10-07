@@ -39,6 +39,9 @@ struct tga_space_snapshot {
 	std::atomic<float> y{0.0f};
 	std::atomic<float> z{0.0f};
 	std::atomic<bool> positioned{false};
+	/* Pan, on the game's -100..100 scale, applied as a rotation of the
+	direction rather than as a second pan law. See tga_pan_rotate. */
+	std::atomic<float> pan{0.0f};
 };
 
 static std::atomic<float> g_tga_lx{0.0f};
@@ -75,6 +78,42 @@ static double tga_listener_rotation() { return g_tga_lrot.load(std::memory_order
  * and it cannot be detected by a range check afterwards because every
  * comparison against NaN is false. Straight ahead is returned instead.
  */
+/* Rotates a listener-space direction sideways by a pan value.
+ *
+ * This is how pan reaches the output: through the DIRECTION, so Steam Audio
+ * produces an already-panned binaural image and no second pan law is applied
+ * on top of a finished one. FMOD's channel panner would be exactly that
+ * second law - it runs after this engine's DSP, which sits at the head of the
+ * chain - and king applies it to every 3D sound unguarded
+ * (sound_pool.nvgt:164). legacy avoids the problem by never running both: its
+ * amplitude pan lives in a separate DSP whose comment is "no hrtf positional
+ * dsp". Folding pan into the direction avoids it by construction instead.
+ *
+ * Steam Audio's listener space has +X right, +Y up and -Z forward, so this is
+ * a rotation about the up axis: forward (0,0,-1) becomes (sin t, 0, -cos t).
+ *
+ * pan -100..100 maps to -90..+90 degrees. The game only ever uses +/-20 and
+ * +/-25 (buffer navigation and menu sounds), which become +/-18 and +/-22.5
+ * degrees - clearly lateral without being extreme. Those sounds are
+ * stationary, so their direction is otherwise degenerate and they sit dead
+ * centre; this is the whole gain. */
+static void tga_pan_rotate(float pan, float& ox, float& oy, float& oz) {
+	if (pan == 0.0f) return;
+	if (pan < -100.0f) pan = -100.0f;
+	if (pan > 100.0f) pan = 100.0f;
+	const float t = pan * 0.9f * 0.01745329251994329577f;
+	const float c = cosf(t), s = sinf(t);
+	const float nx = ox * c - oz * s;
+	const float nz = ox * s + oz * c;
+	ox = nx;
+	oz = nz;
+	/* Renormalised rather than trusted: a rotation preserves length in exact
+	arithmetic, and the binaural effect is handed this vector directly. */
+	const float len = sqrtf(ox * ox + oy * oy + oz * oz);
+	if (len > 1e-6f) { ox /= len; oy /= len; oz /= len; }
+	else { ox = 0.0f; oy = 0.0f; oz = -1.0f; }
+}
+
 static void tga_relative_direction(float sx, float sy, float sz,
 	float& ox, float& oy, float& oz) {
 	const float lx = g_tga_lx.load(std::memory_order_relaxed);

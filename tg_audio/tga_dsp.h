@@ -267,6 +267,125 @@ static std::atomic<float> g_tga_max_distance{125.0f};
  * run on, and a default that disagreed with king would quietly change how
  * every distance in the game feels. */
 static std::atomic<bool> g_tga_realistic_distance{false};
+
+/* Floors the distance before the law is applied, which is what legacy does
+ * (legacy_sound/sound.cpp:173) and what makes its gain step in whole units.
+ * Default OFF, matching king (g_distance_quantize = false): turning it on
+ * coarsens the sense of distance, and in a game played entirely by ear that
+ * is a real trade rather than a detail. */
+static std::atomic<bool> g_tga_distance_quantize{false};
+
+/* The distance at which a source is FULLY spatialised. Below it the binaural
+ * image is mixed with the unprocessed signal, because a source at the
+ * listener has no meaningful direction - measured, a source 0.01 units away
+ * can point anywhere on the sphere, and a hundredth of a unit of movement
+ * swings it 180 degrees.
+ *
+ * 3 units, which is what legacy and king both use. */
+/* HOW THE DISTANCE GAIN IS APPLIED.
+ *
+ *   0 EFEKT   iplDirectEffect owns it, with Steam Audio's own interpolation
+ *   1 DUZ     a flat multiply, no interpolation at all (diagnostic)
+ *   2 RAMPA   a flat multiply with a per-sample ramp across one block
+ *
+ * MEASURED, source moving outward at 2 units/s on 110 Hz material, largest
+ * sample-to-sample jump as a multiple of the signal's own per-sample slope:
+ *
+ *     EFEKT + continuous distance   1.02
+ *     EFEKT + floored distance      1.02
+ *     DUZ   + continuous distance   1.10
+ *     DUZ   + floored distance      5.06     <- legacy's exact method
+ *
+ * The material is 110 Hz on purpose. A gain step displaces the waveform by a
+ * fraction of the local amplitude while the signal's own largest motion is
+ * A*2*pi*f/r, so the same step reads 1.5 at 440 Hz and 6.7 at 110 Hz. Judging
+ * this on 440 Hz returns a clean verdict on a click that bass content exposes.
+ *
+ * EFEKT costs what this whole investigation started from: its interpolation is
+ * a 355 ms glide, so the chain's output does not reach true zero for 363 ms
+ * after the gain does, and the out-of-range short circuit has to wait out 64
+ * blocks - 683 ms of full downmix, direct effect and binaural convolution per
+ * source, to produce digital silence. Measured at 300 sources, a block inside
+ * that grace period costs 7.05 ms against 6.98 ms for the same sources in
+ * range, and 0.75 ms once the short circuit engages.
+ *
+ * DUZ with a floored distance is what legacy does (sound.cpp:220, the !s.env
+ * branch) and it has no glide at all - but the floor makes the gain jump 0.8 dB
+ * at every integer crossing, 1/125 of the range, and a flat multiply puts that
+ * jump in one sample.
+ *
+ * RAMPA keeps legacy's gain values and spreads each jump across the block it
+ * belongs to. One multiply-add per sample, against a 355 ms tail. */
+static const int TGA_KAZANC_EFEKT = 0;
+static const int TGA_KAZANC_DUZ = 1;
+static const int TGA_KAZANC_RAMPA = 2;
+static std::atomic<int> g_tga_gain_mode{TGA_KAZANC_RAMPA};
+
+/* HOW LONG THE OUT-OF-RANGE SHORT CIRCUIT WAITS, in blocks, per gain mode.
+ *
+ * The chain keeps emitting a decaying signal for a while after the gain
+ * reaches zero, and cutting to hard zeros before it finishes leaves a step at
+ * the moment the source becomes audible again - measured once at 0.0653
+ * against a signal maximum of 0.0144. So the skip waits out the tail.
+ *
+ * MEASURED tail, gain to last non-zero sample:
+ *     EFEKT   363.2 ms   34.1 blocks
+ *     DUZ       8.0 ms    0.7 blocks
+ *     RAMPA    18.2 ms    1.7 blocks
+ * and 18.2 is arithmetic: one block of ramp plus the HRTF's 8 ms tail.
+ *
+ * A single constant had to be sized for the worst of these, so every mode paid
+ * EFEKT's bill: 64 blocks of full convolution per source leaving the range, to
+ * produce silence. Offline at 300 sources that block costs 7.05 ms - the same
+ * 6.98 ms the sources cost IN RANGE - against 0.75 ms once skipping starts. */
+static int tga_lutuf_blok() {
+	switch (g_tga_gain_mode.load(std::memory_order_relaxed)) {
+	case TGA_KAZANC_DUZ: return 3;
+	case TGA_KAZANC_RAMPA: return 4;
+	default: return 64;
+	}
+}
+static void tga_set_gain_mode(int m) {
+	if (m >= 0 && m <= 2) g_tga_gain_mode.store(m, std::memory_order_relaxed);
+}
+static int tga_get_gain_mode() { return g_tga_gain_mode.load(std::memory_order_relaxed); }
+
+static std::atomic<float> g_tga_blend_distance{3.0f};
+static void tga_set_blend_distance(double d) {
+	float v = (float)d;
+	if (!(v >= 0.0f)) v = 0.0f;
+	g_tga_blend_distance.store(v, std::memory_order_relaxed);
+}
+static double tga_get_blend_distance() {
+	return (double)g_tga_blend_distance.load(std::memory_order_relaxed);
+}
+
+/* INSTANT function of position: no smoothing, no threshold.
+ *
+ * That is the whole difference from the engine this replaced. king smoothed
+ * this value and then thresholded it, so a lagging number sat on an edge and
+ * oscillated between dry and binaural; legacy computes it from the position
+ * every block and bypasses only at exactly (0,0,0), and legacy is clean.
+ * Nothing here lags and nothing here has an edge to sit on. */
+static float tga_blend_for(float sx, float sy, float sz) {
+	const float bd = g_tga_blend_distance.load(std::memory_order_relaxed);
+	if (!(bd > 0.0f)) return 1.0f;
+	const float dx = sx - g_tga_lx.load(std::memory_order_relaxed);
+	const float dy = sy - g_tga_ly.load(std::memory_order_relaxed);
+	const float dz = sz - g_tga_lz.load(std::memory_order_relaxed);
+	float d = sqrtf(dx * dx + dy * dy + dz * dz);
+	if (!(d >= 0.0f)) return 1.0f;   /* NaN takes the spatialised branch */
+	float b = d / bd;
+	if (b > 1.0f) b = 1.0f;
+	if (!(b >= 0.0f)) b = 0.0f;
+	return b;
+}
+static void tga_set_distance_quantize(bool v) {
+	g_tga_distance_quantize.store(v, std::memory_order_relaxed);
+}
+static bool tga_get_distance_quantize() {
+	return g_tga_distance_quantize.load(std::memory_order_relaxed);
+}
 static void tga_set_realistic_distance(bool v) {
 	g_tga_realistic_distance.store(v, std::memory_order_relaxed);
 }
@@ -321,6 +440,10 @@ static float tga_attenuation_for(float sx, float sy, float sz) {
 	const float dz = sz - g_tga_lz.load(std::memory_order_relaxed);
 	float d = sqrtf(dx * dx + dy * dy + dz * dz);
 	if (!(d >= 0.0f)) d = 0.0f;   /* also catches NaN */
+	/* Floored BEFORE the law, exactly where legacy floors it: flooring the
+	result instead would quantise the gain rather than the distance and give a
+	different set of steps. */
+	if (g_tga_distance_quantize.load(std::memory_order_relaxed)) d = floorf(d);
 
 	/* TWO MODELS, and the default is the one the game actually uses.
 
@@ -376,6 +499,10 @@ static float tga_attenuation_for(float sx, float sy, float sz) {
 	return att;
 }
 
+static double tga_blend_at(double sx, double sy, double sz) {
+	return (double)tga_blend_for((float)sx, (float)sy, (float)sz);
+}
+
 /* Script-facing query of the attenuation Steam Audio computes for a position.
 Diagnostic surface, same reasoning as tga_dir_x: a level measured at the end
 of the chain cannot say whether an unexpected loss came from the model, the
@@ -422,6 +549,10 @@ struct tga_dsp_state {
 	this to pass a threshold rather than engaging the moment the gain hits
 	zero, because the effect's own output has not reached zero yet. */
 	int sessiz_blok;
+	/* Last block's distance gain, for the RAMPA mode's interpolation.
+	Negative means "no previous block", so a sound's first block applies its
+	gain flat instead of ramping up from silence. */
+	float son_att = -1.0f;
 
 	tga_dsp_state() : binaural(nullptr), direct(nullptr),
 		mono_in{}, direct_out{}, stereo_out{}, frame(0), sessiz_blok(0) {}
@@ -539,12 +670,18 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 			the effects did not help - the discontinuity is the boundary
 			itself, not the state.
 			
-			So the effects keep running until their own output has genuinely
-			reached zero. The gain glide was measured at about 300 ms; 64
-			blocks is 680 ms at this block size, comfortably past it. After
-			that the convolution is skipped and the output is the same
-			digital silence the effects were producing anyway. */
-			if (st->sessiz_blok < 64) {
+			So the chain keeps running until its own output has genuinely
+			reached zero, and tga_lutuf_blok() says how long that is for the
+			gain mode in use - because the answer differs by a factor of
+			twenty. Steam Audio's interpolation glides for 355 of a 363 ms
+			tail; our own one-block ramp leaves 18.2 ms, which is the ramp plus
+			the HRTF's 8 ms filter tail. A single constant meant every mode
+			waited out the slowest one.
+
+			After the wait the convolution is skipped and the output is the
+			same digital silence the chain was producing anyway - at a ninth of
+			the cost, measured. */
+			if (st->sessiz_blok < tga_lutuf_blok()) {
 				st->sessiz_blok++;
 			} else {
 				for (unsigned int i = 0; i < length; i++) {
@@ -576,6 +713,10 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 			st->space->y.load(std::memory_order_relaxed),
 			st->space->z.load(std::memory_order_relaxed),
 			dx, dy, dz);
+		/* Pan is applied HERE, to the direction, and nowhere else. FMOD's
+		channel panner is never touched, so a pan can never stack on top of a
+		finished binaural image. */
+		tga_pan_rotate(st->space->pan.load(std::memory_order_relaxed), dx, dy, dz);
 	}
 
 	/* DISTANCE, through iplDirectEffect.
@@ -599,17 +740,59 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 		dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
 		dp.distanceAttenuation = att;
 		st->direct_out.numSamples = (int)length;
-		iplDirectEffectApply(st->direct, &dp, &st->mono_in, &st->direct_out);
+		const int kmod = g_tga_gain_mode.load(std::memory_order_relaxed);
+		if (kmod == TGA_KAZANC_EFEKT) {
+			iplDirectEffectApply(st->direct, &dp, &st->mono_in, &st->direct_out);
+		} else if (kmod == TGA_KAZANC_DUZ) {
+			/* Flat, no interpolation: legacy's method, and the one that
+			measured 5.06 with a floored distance. Kept for the A/B. */
+			for (unsigned int i = 0; i < length; i++) {
+				st->direct_out.data[0][i] = st->mono_in.data[0][i] * att;
+			}
+			st->son_att = att;
+		} else {
+			/* RAMPA: legacy's gain, interpolated across this block.
+
+			son_att starts negative so the first block of a sound applies its
+			gain flat rather than ramping up from zero - a ramp from nothing
+			would be an envelope the sound does not have, and it would land on
+			every onset. */
+			float basla = (st->son_att < 0.0f) ? att : st->son_att;
+			if (length > 0) {
+				const float adim = (att - basla) / (float)length;
+				float g = basla;
+				for (unsigned int i = 0; i < length; i++) {
+					st->direct_out.data[0][i] = st->mono_in.data[0][i] * g;
+					g += adim;
+				}
+			}
+			st->son_att = att;
+		}
 		zincir = &st->direct_out;
 	}
 
 	IPLBinauralEffectParams bp{};
 	bp.direction = IPLVector3{ dx, dy, dz };
 	bp.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
-	/* Fixed at 1: there is no blend parameter in this engine. The previous one
-	drove spatialBlend from distance and smoothed it, and that smoothing was
-	the first confirmed cause of the crackle. */
-	bp.spatialBlend = 1.0f;
+	/* NEAR-FIELD BLEND, an instant function of position.
+
+	The comment that stood here claimed the previous engine's distance-driven
+	blend was "the first confirmed cause of the crackle". That was wrong and
+	worth correcting rather than deleting: the fix to it measured an
+	improvement but the artefact SURVIVED it, which is why the engine was
+	rewritten at all. What actually made king's version dangerous was that the
+	value was SMOOTHED and then THRESHOLDED - a lagging number sitting on an
+	edge oscillates across it. legacy drives the same parameter straight from
+	the position, with no smoothing and no threshold, and legacy is clean.
+
+	Without any blend this engine left the near field unprotected: measured, a
+	source 0.01 units from the listener can point anywhere on the sphere, and a
+	hundredth of a unit of movement swings the image 180 degrees. The game
+	reaches that state - the src box clips the source onto the listener. */
+	bp.spatialBlend = tga_blend_for(
+		st->space ? st->space->x.load(std::memory_order_relaxed) : 0.0f,
+		st->space ? st->space->y.load(std::memory_order_relaxed) : 0.0f,
+		st->space ? st->space->z.load(std::memory_order_relaxed) : 0.0f);
 	bp.hrtf = g_tga_hrtf;
 	iplBinauralEffectApply(st->binaural, &bp, zincir, &st->stereo_out);
 

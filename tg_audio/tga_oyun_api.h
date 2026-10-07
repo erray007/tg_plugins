@@ -257,11 +257,13 @@ static bool tga_oyun_play_looped(tga_sound* s) {
 
 static bool tga_oyun_seek(tga_sound*, float) { tga_stub_hit("sound.seek"); return false; }
 
+/* No longer a stub: the value reaches the spatialiser as a direction offset.
+ * FMOD_Channel_SetPan is deliberately NOT called - see tga_pan_rotate. */
 static void tga_oyun_sound_set_pan(tga_sound* s, float v) {
-	tga_stub_hit("sound.pan");
-	if (s) s->oyun_pan = v;
+	if (!s) return;
+	s->set_pan(v);
 }
-static float tga_oyun_sound_get_pan(tga_sound* s) { return s ? s->oyun_pan : 0.0f; }
+static float tga_oyun_sound_get_pan(tga_sound* s) { return s ? s->get_pan() : 0.0f; }
 
 static void tga_oyun_sound_set_pitch(tga_sound* s, float v) {
 	tga_stub_hit("sound.pitch");

@@ -154,7 +154,7 @@ static std::string tga_env_debug() {
 
 static bool g_tgu_hrtf_valve = false;
 static bool g_tgu_occlusion_resonant = false;
-static bool g_tgu_distance_quantize = false;
+
 static bool g_tgu_phonon_propagation = false;
 static float g_tgu_near_radius = 0.0f;
 static float g_tgu_raw_peak = 0.0f;
@@ -171,8 +171,10 @@ static bool tgu_get_hrtf_valve() { return g_tgu_hrtf_valve; }
 static void tgu_set_hrtf_valve(bool v) { g_tgu_hrtf_valve = v; }
 static bool tgu_get_occlusion_resonant() { return g_tgu_occlusion_resonant; }
 static void tgu_set_occlusion_resonant(bool v) { g_tgu_occlusion_resonant = v; }
-static bool tgu_get_distance_quantize() { return g_tgu_distance_quantize; }
-static void tgu_set_distance_quantize(bool v) { g_tgu_distance_quantize = v; }
+/* WIRED THROUGH, not stored and ignored: it chooses between legacy's stepped
+ * distance and a continuous one, which is audible. */
+static bool tgu_get_distance_quantize() { return tga_get_distance_quantize(); }
+static void tgu_set_distance_quantize(bool v) { tga_set_distance_quantize(v); }
 static bool tgu_get_phonon_propagation() { return g_tgu_phonon_propagation; }
 static void tgu_set_phonon_propagation(bool v) { g_tgu_phonon_propagation = v; }
 static float tgu_get_near_radius() { return g_tgu_near_radius; }

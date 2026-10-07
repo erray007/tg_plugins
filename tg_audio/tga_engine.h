@@ -132,6 +132,10 @@ struct tga_pending_pause {
 };
 static std::vector<tga_pending_pause> g_tga_pending_pause;
 
+/* Where the next drain resumes its scan. See TARAMA_SINIRI: the scan is
+ * bounded, so the cursor is what keeps every entry getting looked at. */
+static size_t g_tga_imlec = 0;
+
 static void tga_pause_iptal(FMOD_CHANNEL* ch) {
 	for (size_t i = 0; i < g_tga_pending_pause.size(); i++) {
 		if (g_tga_pending_pause[i].ch == ch) {
@@ -213,6 +217,14 @@ static unsigned int tga_pending_size() { return (unsigned int)g_tga_pending.size
  * the mechanism; one taking microseconds is not. */
 static std::atomic<unsigned int> g_tga_drain_us_max{0};
 static std::atomic<unsigned int> g_tga_drain_max_count{0};
+/* How many drain calls have run over the ceiling, and the longest the list
+ * ever got. Diagnostics, but load-bearing ones: a valve that never engages
+ * and a valve that engages perfectly look identical from outside, because
+ * both leave a short list behind. */
+static std::atomic<unsigned int> g_tga_acil_n{0};
+static std::atomic<unsigned int> g_tga_pending_max{0};
+static unsigned int tga_valf_sayisi() { return g_tga_acil_n.load(std::memory_order_relaxed); }
+static unsigned int tga_pending_max() { return g_tga_pending_max.load(std::memory_order_relaxed); }
 static std::atomic<unsigned long long> g_tga_drain_us_total{0};
 static std::atomic<unsigned int> g_tga_drain_calls{0};
 
@@ -254,6 +266,8 @@ static void tga_drain_stats_reset() {
 	g_tga_drain_max_count.store(0, std::memory_order_relaxed);
 	g_tga_drain_us_total.store(0, std::memory_order_relaxed);
 	g_tga_drain_calls.store(0, std::memory_order_relaxed);
+	g_tga_acil_n.store(0, std::memory_order_relaxed);
+	g_tga_pending_max.store(0, std::memory_order_relaxed);
 }
 
 /* Diagnostic switch for the drain, so stopping can be separated from
@@ -272,6 +286,67 @@ static void tga_drain_stats_reset() {
 static bool tga_capture_stop();
 static void tga_capture_drain();
 static bool tga_capture_running();
+
+/* Releases per drain call. 8 by default, and the default is measured rather
+ * than chosen: a single FMOD_Sound_Release was timed at up to 10 ms, so an
+ * uncapped drain blocked the game thread for 3.4 seconds with 800 sources.
+ * Settable so the trade - worst single hitch against how many frames a
+ * teardown spreads over - can be measured instead of argued. */
+/* 32, MEASURED. 800 sources closing at once, same scene, four limits:
+ *     limit    teardown           worst drain call   of a 10700 us budget
+ *         8    1361 ms / 202 fr          2481 us      23%
+ *        32     497 ms /  53 fr          5828 us      54%
+ *        64     313 ms /  26 fr          8220 us      77%
+ *       128     238 ms /  15 fr         14363 us     134%  -- over budget
+ * 128 exceeds the mixer budget outright and 64 leaves almost no headroom,
+ * which matters because a single release was once timed at 18 ms under load:
+ * the limit protects the common case, not the worst one, so it needs room.
+ * 32 cuts the teardown to a third and stays at about half the budget. */
+static int g_tga_drain_limit = 256;
+
+/* THE REAL LIMIT: how long the drain may hold the game thread, in
+ * microseconds. The count above is now only a ceiling.
+ *
+ * A count was always a proxy. What matters is the time, and a budget measures
+ * it directly - so it adapts to how fast releases are on this machine, to how
+ * many entries happen to be ready, and to a slow release (one 18 ms outlier
+ * was measured; under a budget it ends the call instead of being followed by
+ * thirty-one more).
+ *
+ * 2000 us against a 10.7 ms mixer budget leaves the mixer four fifths of its
+ * time. For comparison, the fixed count of 32 produced calls of 3.2-4.6 ms. */
+static int g_tga_drain_budget_us = 2000;
+
+/* THE SAFETY VALVE: how many entries may wait before the budget stops
+ * applying. Above this, the drain releases everything that is ready in one
+ * call, whatever it costs.
+ *
+ * The budget spreads release work across frames, which is correct for bursts
+ * and wrong as the only policy, because it gives the drain a THROUGHPUT -
+ * budget divided by the cost of one release, measured at about twelve sounds
+ * per frame. A game closing sounds faster than that for long enough grows the
+ * list by the difference every frame, and every entry holds its sound's
+ * memory. Measured at 50 closes per frame: the list reached 22,000 entries of
+ * a 1.9 MB sound each, about 42 GB, and the machine ran out of memory.
+ *
+ * So the spread gets a hard stop. Above the ceiling the cost lands as a
+ * visible hitch instead of an allocation - and a hitch is something a player
+ * can report, while an exhausted machine is not.
+ *
+ * 1024 sits above the worst real burst in this game (800 sources closing at an
+ * area transition, which the budget path drains in 471 ms) and far below
+ * anything that threatens memory. */
+static int g_tga_pending_ceiling = 1024;
+static void tga_set_pending_ceiling(int n) {
+	if (n >= 16 && n <= 1000000) g_tga_pending_ceiling = n;
+}
+static int tga_get_pending_ceiling() { return g_tga_pending_ceiling; }
+static void tga_set_drain_budget(int us) {
+	if (us >= 50 && us <= 100000) g_tga_drain_budget_us = us;
+}
+static int tga_get_drain_budget() { return g_tga_drain_budget_us; }
+static void tga_set_drain_limit(int n) { if (n >= 1 && n <= 4096) g_tga_drain_limit = n; }
+static int tga_get_drain_limit() { return g_tga_drain_limit; }
 
 static bool g_tga_drain_enabled = true;
 /* Which parts of stop() run; see the STOP_* constants in tga_sound.h. Modes
@@ -375,10 +450,63 @@ static void tga_drain_pending(bool zorla) {
 	sound whose fade has finished is already silent, so holding its handle
 	longer costs nothing. A forced drain - shutdown - is unbounded, because
 	there is no next frame to spread into. */
-	const size_t TUR_SINIRI = 8;
+	const size_t TUR_SINIRI = (size_t)g_tga_drain_limit;
+	/* THE SCAN IS BOUNDED TOO, and this is what removes the floor under the
+	release limit.
+
+	MEASURED, 800 sources closing at once, varying only the release limit:
+	    limit     teardown             worst call
+	        1     9412 ms / 1602 fr      2267 us
+	        2     4811 ms /  801 fr      1404 us
+	        8     1373 ms /  202 fr      2454 us
+	       32      511 ms /   53 fr      4627 us
+	Below 8 the worst call stops improving while the teardown grows sevenfold:
+	the cost was the scan, which walked every pending entry asking FMOD about
+	it regardless of how many this call was allowed to release.
+
+	Four times the release limit, so a call can still find enough finished
+	entries to fill its quota when most of the list is ready, while a list full
+	of still-fading entries costs a bounded amount. The cursor rotates, so
+	nothing is starved. */
+	const size_t TARAMA_SINIRI = TUR_SINIRI * 4;
 	size_t bu_turda = 0;
-	for (size_t i = 0; i < g_tga_pending.size(); ) {
-		if (!zorla && bu_turda >= TUR_SINIRI) break;
+	size_t bakilan = 0;
+	if (g_tga_imlec >= g_tga_pending.size()) g_tga_imlec = 0;
+	/* OVER THE CEILING the three bounds below stop applying, because the list
+	is growing faster than they allow it to shrink and every entry it holds is
+	a sound's worth of memory. See g_tga_pending_ceiling.
+
+	Note what this does NOT change: `bitti` below still decides what may be
+	released, so a sound whose fade is unfinished is as safe here as anywhere.
+	Urgency is about how much work one call does, never about cutting a sound
+	short. */
+	const bool acil = !zorla && g_tga_pending.size() > (size_t)g_tga_pending_ceiling;
+	const bool sinirsiz = zorla || acil;
+	if (acil) g_tga_acil_n.fetch_add(1, std::memory_order_relaxed);
+	/* The high water mark is sampled HERE rather than by the caller, because a
+	caller can only look between frames and the list peaks inside one - every
+	close since the last drain is already on it. */
+	if (g_tga_pending.size() > (size_t)g_tga_pending_max.load(std::memory_order_relaxed)) {
+		g_tga_pending_max.store((unsigned int)g_tga_pending.size(), std::memory_order_relaxed);
+	}
+	/* From the head when urgent: there is no scan bound to resume from, and one
+	sweep of the whole list sheds the most entries. */
+	size_t i = acil ? 0 : g_tga_imlec;
+	for (; i < g_tga_pending.size(); ) {
+		if (!sinirsiz && bu_turda >= TUR_SINIRI) break;
+		if (!sinirsiz && bakilan >= TARAMA_SINIRI) break;
+		/* THE BUDGET, checked after at least one release has happened.
+
+		One release is always allowed: on a machine where a single release
+		exceeds the budget, refusing to do any would stop the list ever
+		draining and turn a cost into a leak. */
+		if (!sinirsiz && bu_turda > 0) {
+			const unsigned int gecen = (unsigned int)
+				std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - drain_t0).count();
+			if (gecen >= (unsigned int)g_tga_drain_budget_us) break;
+		}
+		bakilan++;
 		bool bitti = zorla;
 		if (!bitti) {
 			FMOD_BOOL p = 0;
@@ -426,6 +554,16 @@ static void tga_drain_pending(bool zorla) {
 			i++;
 		}
 	}
+	/* Where the next call resumes: the index the loop actually reached.
+
+	Taken from the loop rather than derived, because deriving it got this
+	wrong. The arithmetic was (imlec + bakilan), one place per entry LOOKED
+	AT - but a release erases at i and leaves i alone, so a released entry
+	advances the loop by nothing. The cursor therefore ran ahead by exactly
+	the number of releases and skipped that many entries, which then waited
+	for it to come round again. Using i cannot drift however the releases and
+	skips fall. */
+	g_tga_imlec = (g_tga_pending.empty() || acil) ? 0 : i % g_tga_pending.size();
 	/* A forced drain runs at shutdown, and the releases it just issued are
 	themselves deferred. Without one more update those callbacks never fire:
 	measured 300 of 310 released, the missing ten being the sounds that were

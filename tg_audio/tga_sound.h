@@ -77,7 +77,19 @@ struct tga_sound {
 		so by then the system exists. */
 		if (!g_tga_system && !tga_engine_init()) return false;
 		close();
-		tga_drain_pending(false);
+		/* NO DRAIN HERE, the last of the three per-sound drains to go.
+
+		close() and play() lost theirs when mass teardown was measured at 1936
+		ms of blocked game thread; this one survived because load() looked like
+		a reasonable place to reclaim the handle close() had just parked. It is
+		not: the pending list is drained once per frame by tga_update() and once
+		per block by tga_render(), and doing it here only moves other sounds'
+		release cost onto whoever is loading.
+
+		MEASURED, 200 sounds closing and loading per frame: the average drain
+		call was 922 us and there was one per LOAD, so every load carried most
+		of a millisecond of unrelated release work. A transition that loads a
+		few hundred sounds paid that a few hundred times. */
 		tga_pack_base* etkin = pack ? pack : g_tga_default_pack;
 		if (etkin && etkin->acik() && etkin->var(p)) {
 			std::vector<char> bellek;
@@ -120,7 +132,20 @@ struct tga_sound {
 		including active() - which did not, so a sound reported itself active
 		with a dangling handle after a shutdown. */
 		if (olu()) { channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true; }
-		tga_drain_pending(false);
+		/* NO DRAIN HERE EITHER, and this was the expensive one.
+
+		MEASURED on the device, closing every sound in one loop:
+		      1 sound       0 ms
+		     50 sounds      1 ms
+		    200 sounds      8 ms
+		    800 sounds   1936 ms      <- the game thread, blocked solid
+		Four times the sounds for 242 times the time, because each close ran a
+		drain and each drain scanned a pending list that was growing with every
+		close - roughly 640,000 FMOD_Channel_IsPlaying calls to do work that
+		one drain per frame does for free.
+
+		This sound still joins the pending list below; only the draining moves
+		to where it belongs. */
 		if (channel) {
 			/* Fade the channel exactly as stop() does, then hand the sound to
 			the pending list so the fade is not cut off by its release. */
@@ -149,7 +174,11 @@ struct tga_sound {
 
 	bool play_ex(bool dongu) {
 		if (olu() || !snd) return false;
-		tga_drain_pending(false);
+		/* NO DRAIN HERE. It used to drain on every play, and the drain scans
+		the whole pending list with an FMOD call per entry - so starting a
+		crowd of sounds was quadratic in the crowd size, exactly as closing one
+		was (measured: 800 closes took 1936 ms of game thread). The drain
+		belongs in tga_update(), once per frame. */
 		/* THE DSP'S LIFETIME BELONGS TO ITS CHANNEL, NOT TO stop().
 		
 		A new channel is about to replace whatever the channel field holds, and the
@@ -188,6 +217,10 @@ struct tga_sound {
 		/* Ramp enabled: FMOD interpolates the gain over the first block rather
 		than applying it as a step. */
 		FMOD_Channel_SetVolumeRamp(channel, 1);
+		/* A fresh channel carries no matrix of ours, and a pan set before
+		play() has to reach it. */
+		pan_matris = false;
+		pan_uygula();
 		/* THE SPATIALISER IS ATTACHED WHILE THE CHANNEL IS STILL PAUSED.
 		
 		Attaching it after unpausing lets the mixer run one or more blocks
@@ -216,11 +249,14 @@ struct tga_sound {
 	
 	10 ms spans several cycles of even a low tone, so the amplitude reaches
 	zero gradually, and it is far too short to be felt as latency. */
-	/* Values the game sets through pan and pitch. STORED but not applied:
-	they are Phase 3 stubs, and a setter that forgot its value would make the
-	game disagree with itself when it read the property back. */
-	float oyun_pan = 0.0f;
+	/* pitch is still a stub: stored so the game can read back what it wrote,
+	but not applied. pan is NOT a stub any more -- it lives in the space
+	snapshot, because it reaches the output through the DIRECTION rather than
+	through FMOD's panner (see tga_pan_rotate). */
 	float oyun_pitch = 100.0f;
+	/* True while a pan mix matrix of ours is installed on the channel, so the
+	identity is only written back over a matrix we put there. */
+	bool pan_matris = false;
 
 	/* True between a pause request and the moment the fade finishes and
 	FMOD is actually told. The accessors answer from intent during that
@@ -462,11 +498,98 @@ struct tga_sound {
 	belongs - the game only calls in when something changed (measured in this
 	game: a walk past a source ticked the sound pool 636 times and reached
 	the engine 19 times, once per footstep). */
+	/* Pan goes into the space snapshot, where the DSP picks it up and rotates
+	the direction with it. FMOD_Channel_SetPan is never called: it would run
+	after this engine's DSP and apply a stereo pan law on top of a finished
+	binaural image, which is what king does to every 3D sound and what legacy
+	avoids by never running both paths at once. */
+	void set_pan(double pan) {
+		if (space) space->pan.store((float)pan, std::memory_order_relaxed);
+		pan_uygula();
+	}
+
+	/* Sends the pan down whichever route leaves only one pan law in play.
+
+	A positioned sound has a spatialiser, so its pan rotates the direction and
+	FMOD's panner must stay at centre - otherwise a stereo pan law would be
+	applied on top of a finished binaural image, which is what king does to
+	every 3D sound. An unpositioned sound has no spatialiser at all
+	(attach_dsp returns early on it), so there is no binaural image to stack
+	on and FMOD's panner IS the one law.
+
+	Zeroed actively on the positioned path, not just left alone: the game sets
+	properties on a fresh sound and positions it afterwards, so a pan written
+	while it was still unpositioned would otherwise stay on the channel. */
+	void pan_uygula() {
+		if (olu() || !channel) return;
+
+		/* A positioned sound pans through its DIRECTION, so the channel must be
+		left alone entirely. NOT set to centre: FMOD_Channel_SetPan(0) was
+		measured to cost 3 dB (1/sqrt(2) on both channels, equal-power law), so
+		"zeroing" the panner quietly attenuates every spatialised sound - which
+		is exactly what king does to all of them. */
+		const bool konumlu = !space
+			|| space->positioned.load(std::memory_order_relaxed);
+		float pan = space
+			? space->pan.load(std::memory_order_relaxed) / 100.0f : 0.0f;
+		if (pan < -1.0f) pan = -1.0f;
+		if (pan > 1.0f) pan = 1.0f;
+
+		if (konumlu || pan == 0.0f) {
+			/* Only undo a matrix we installed ourselves. Writing an identity to
+			a channel that never had one risks disagreeing with FMOD's own
+			default for that channel count. */
+			if (pan_matris) {
+				float m[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+				FMOD_Channel_SetMixMatrix(channel, m, 2, 2, 0);
+				pan_matris = false;
+			}
+			return;
+		}
+
+		/* LEGACY'S LAW, which the game was built around: the opposite channel
+		is attenuated by 10^(-5*|pan|) and the near one is untouched
+		(legacy_sound/sound.cpp:186-189). pan 0.2 is therefore a 20 dB cue,
+		against 1.76 dB from FMOD's own pan - eleven times stronger, and the
+		difference between a menu position cue that is obvious and one that is
+		nearly subliminal.
+
+		A matrix rather than setPan because setPan cannot express this law, and
+		because its centre is not unity. */
+		const float kisik = powf(10.0f, -5.0f * fabsf(pan));
+		const float gl = (pan > 0.0f) ? kisik : 1.0f;
+		const float gr = (pan < 0.0f) ? kisik : 1.0f;
+		int kanal_sayisi = 2;
+		if (snd) {
+			int ks = 0;
+			if (FMOD_Sound_GetFormat(snd, nullptr, nullptr, &ks, nullptr) == FMOD_OK
+				&& ks > 0) {
+				kanal_sayisi = ks;
+			}
+		}
+		if (kanal_sayisi >= 2) {
+			float m[4] = { gl, 0.0f, 0.0f, gr };
+			FMOD_Channel_SetMixMatrix(channel, m, 2, 2, 0);
+		} else {
+			/* Mono source: both output channels come from the single input, so
+			the law applies to the output levels directly. */
+			float m[2] = { gl, gr };
+			FMOD_Channel_SetMixMatrix(channel, m, 2, 1, 0);
+		}
+		pan_matris = true;
+	}
+	double get_pan() const {
+		return space ? (double)space->pan.load(std::memory_order_relaxed) : 0.0;
+	}
+
 	void set_position(double x, double y, double z) {
 		space->x.store((float)x, std::memory_order_relaxed);
 		space->y.store((float)y, std::memory_order_relaxed);
 		space->z.store((float)z, std::memory_order_relaxed);
 		space->positioned.store(true, std::memory_order_relaxed);
+		/* Routing just changed: the DSP owns panning from here, so FMOD's
+		panner goes back to centre. */
+		pan_uygula();
 		attach_dsp();
 	}
 

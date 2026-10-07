@@ -9,7 +9,9 @@ only a person can judge them; a suite that played audio would also block for
 its duration.
 """
 import glob
+import io
 import os
+import re
 import subprocess
 import sys
 
@@ -25,7 +27,14 @@ def main():
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     for f in glob.glob("out/*.wav"):
         os.remove(f)
-    if not glob.glob("audio/*.wav"):
+    """Regenerated when ANY expected file is missing, not just when the folder
+    is empty. The old check only fired on a fresh checkout, so a newly added
+    tone would never reach a machine that already had the previous set - and
+    the test needing it would fail on a missing file instead of on a finding.
+    The expected names are read from ton_uret.py so the two cannot drift."""
+    beklenen = re.findall(r'yaz\("(audio/[^"]+)"', io.open(
+        "ton_uret.py", encoding="utf-8").read())
+    if not beklenen or any(not os.path.exists(f) for f in beklenen):
         kos([sys.executable, "ton_uret.py"])
 
     betikler = sorted(glob.glob("[0-9]*.nvgt"))
@@ -56,7 +65,11 @@ def main():
               "13_yakalama": ["yakalama_kontrol.py"],
               "14_duraklatma": ["duraklatma_kontrol.py"],
               "15_oyun_api": [],
-              "16_paket": []}
+              "16_paket": [],
+              "17_pan": ["pan_kontrol.py"],
+              "22_kazanc_modu": ["kazanc_kontrol.py"],
+              "18_legacy_mesafe": [],
+              "19_yakin_alan": []}
         """04b renders two files: one without a spatialiser and one with.
         Both are checked, because the two go through different code - the DSP
         sits after the fader, so the fade is convolved with the HRIR."""

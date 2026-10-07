@@ -96,6 +96,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_read_frames()", asFUNCTION(tga_read_frames), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_read_stats_reset()", asFUNCTION(tga_read_stats_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_skipped()", asFUNCTION(tga_skipped), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_gain_mode(int)", asFUNCTION(tga_set_gain_mode), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_get_gain_mode()", asFUNCTION(tga_get_gain_mode), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_dsp_created()", asFUNCTION(tga_dsp_created), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_dsp_create_us_total()", asFUNCTION(tga_dsp_create_us_total), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_dsp_create_us_avg()", asFUNCTION(tga_dsp_create_us_avg), asCALL_CDECL);
@@ -119,6 +121,14 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_drain_us_avg()", asFUNCTION(tga_drain_us_avg), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_drain_stats_reset()", asFUNCTION(tga_drain_stats_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_drain_enable(bool)", asFUNCTION(tga_drain_enable), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_drain_limit(int)", asFUNCTION(tga_set_drain_limit), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_get_drain_limit()", asFUNCTION(tga_get_drain_limit), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_drain_budget(int)", asFUNCTION(tga_set_drain_budget), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_get_drain_budget()", asFUNCTION(tga_get_drain_budget), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_pending_ceiling(int)", asFUNCTION(tga_set_pending_ceiling), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_get_pending_ceiling()", asFUNCTION(tga_get_pending_ceiling), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_valf_sayisi()", asFUNCTION(tga_valf_sayisi), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_pending_max()", asFUNCTION(tga_pending_max), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_start(const string &in, double)", asFUNCTION(tga_capture_start), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_stop()", asFUNCTION(tga_capture_stop), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_running()", asFUNCTION(tga_capture_running), asCALL_CDECL);
@@ -170,6 +180,11 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_listener_y()", asFUNCTION(tga_listener_y), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_listener_z()", asFUNCTION(tga_listener_z), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_listener_rotation()", asFUNCTION(tga_listener_rotation), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_blend_distance(double)", asFUNCTION(tga_set_blend_distance), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_get_blend_distance()", asFUNCTION(tga_get_blend_distance), asCALL_CDECL);
+	/* The blend a position produces, so a test can assert it is a pure
+	function of position rather than inferring it from audio. */
+	e->RegisterGlobalFunction("double tga_blend_at(double, double, double)", asFUNCTION(tga_blend_at), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_dir_x(double, double, double)", asFUNCTION(tga_dir_x), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_dir_y(double, double, double)", asFUNCTION(tga_dir_y), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_dir_z(double, double, double)", asFUNCTION(tga_dir_z), asCALL_CDECL);
