@@ -129,5 +129,14 @@ if __name__ == "__main__":
     (sound_pool.nvgt:337), so a reading here is comparable to the 75x jump that
     comment reports."""
     yaz("audio/tone480_st_48k_10s.wav", 48000, 2, 10.0, 480.0, 0.5, 5.0)
+
+    """2000 Hz, for measuring an ENVELOPE rather than a spectrum. A single
+    Goertzel bin on noise is a one-degree-of-freedom estimate, so a 60 ms
+    window of it swings by its own size - measured, the medium's transition
+    envelope read 2.88 where its neighbours read 0.05, which is the detector
+    and not the signal. A tone well above the submerged cutoff falls smoothly
+    and monotonically as the filter closes, and its level needs no spectral
+    estimate at all."""
+    yaz("audio/tone2000_st_48k_10s.wav", 48000, 2, 10.0, 2000.0, 0.5, 5.0)
     # Broadband counterpart, for the questions a tone cannot answer.
     gurultu("audio/gurultu_st_48k_10s.wav", 48000, 2, 10.0)

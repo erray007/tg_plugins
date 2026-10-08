@@ -492,6 +492,137 @@ static bool tga_biquad_dump(const std::string& yol, double fc, double q, double 
  * straight to BASS_BFX_BQF) - an over-damped filter with no resonance peak at
  * all. Settable because the right value is a listening question. */
 static std::atomic<float> g_tga_occ_q{0.3f};
+
+/* THE LISTENER'S OWN MEDIUM: one value for every world sound, because it is a
+property of the EARS rather than of any path. Submerged, a sound beside the
+listener is muffled although the path to it is zero units long, and no amount
+of walking that path can produce the number.
+
+Separate from the occlusion filter on purpose. Charged through it instead, the
+medium ate the whole cutoff range and every submerged sound read the floor -
+near and far became indistinguishable, which is what the user reported. With
+its own filter the path keeps its range and the two are heard apart.
+
+350 Hz and Q 0.5 are STW's measured values (includes/stw.nvgt:5305,
+"$slp:lowpass:350:0:0.5"), and the game writes them rather than the engine
+choosing: materials belong to the script in this project. Zero is OFF, and
+then the filter is bypassed rather than opened to Nyquist. */
+static std::atomic<float> g_tga_medium_cutoff{0.0f};
+static std::atomic<float> g_tga_medium_q{0.5f};
+/* Per BLOCK, like the occlusion glide and for the same reason: a coefficient
+change can then never land mid-buffer. 0.19 puts the transition at about
+390 ms, which is what STW's staged ramp takes end to end (4 stages at 25 ms,
+14 at 10, 3 at 50). The target is glided in Hz, not in octaves, because STW's
+stages are linear in Hz too. */
+static std::atomic<float> g_tga_medium_glide{0.19f};
+
+/* WHERE THE GLIDE CURRENTLY IS, for the listener rather than for a sound.
+Crossing a surface moves every playing sound together, so there is one value
+and not one per DSP - which is also what STW's bus filter has, a single filter
+instance with a single state.
+
+Kept per-DSP first, and a test refused it: every playing sound's filter opened
+on the same block when the listener submerged, and an opening filter starts AT
+its target, so the entry was a step for all of them. The rule is still right
+for a sound that STARTS submerged - that sweep would belong to the listener and
+not to the sound - and now both cases read this one number instead of guessing
+from local state.
+
+Negative means "never advanced", so the first block adopts the target instead
+of sweeping up from zero Hz. */
+static std::atomic<float> g_tga_medium_now{-1.0f};
+/* Advanced once per mixer block, by whichever sound's callback runs first. */
+static std::atomic<unsigned long long> g_tga_medium_block{0};
+/* WHICH ENGINE THIS POSITION BELONGS TO. g_tga_generation is bumped by every
+init (tga_engine.h:624) exactly so layers above can tell a fresh engine from
+the one they last saw, and sound handles already compare against it. Reading it
+here rather than being called from init keeps the layering the engine was
+written with: tga_engine.h is included first and calls into this file nowhere.
+
+Without it a second offline render inherits where the previous one left the
+sweep - a stale value carried between renders, which has produced a wrong
+conclusion in this project more than once. */
+static std::atomic<unsigned int> g_tga_medium_nesil{0};
+
+/* The free value: where the filter sits when there is no medium. Not Nyquist -
+a biquad degrades exactly there, which is the mistake the old engine made with
+22000 against a 24000 Nyquist. */
+static inline float tga_medium_serbest() { return (float)g_tga_rate * 0.45f; }
+
+/* Returns the cutoff this block should use, 0 meaning bypass. Advances the
+glide if this is the first call of the block. */
+static float tga_medium_ilerlet(FMOD_DSP_STATE* dsp_state) {
+	const float hedef = g_tga_medium_cutoff.load(std::memory_order_relaxed);
+	const float serbest = tga_medium_serbest();
+	unsigned long long clk = 0;
+	if (dsp_state && dsp_state->functions && dsp_state->functions->getclock
+		&& dsp_state->functions->getclock(dsp_state, &clk, nullptr, nullptr) == FMOD_OK) {
+		unsigned long long onceki = g_tga_medium_block.load(std::memory_order_relaxed);
+		/* A new engine restarts the mixer clock, so a stored value from the
+		previous one would be in the future and every block would be skipped.
+		Going BACKWARDS is the signal, and it can only mean that. */
+		if (clk < onceki) {
+			g_tga_medium_block.store(0, std::memory_order_relaxed);
+			onceki = 0;
+		}
+		if (clk > onceki
+			&& g_tga_medium_block.compare_exchange_strong(onceki, clk,
+				std::memory_order_relaxed)) {
+			float simdi = g_tga_medium_now.load(std::memory_order_relaxed);
+			if (g_tga_medium_nesil.load(std::memory_order_relaxed) != g_tga_generation) {
+				g_tga_medium_nesil.store(g_tga_generation, std::memory_order_relaxed);
+				simdi = -1.0f;
+			}
+			if (simdi < 0.0f) {
+				/* First block ever: adopt rather than sweep. */
+				simdi = (hedef > 0.0f) ? hedef : serbest;
+			} else {
+				const float h = (hedef > 0.0f) ? hedef : serbest;
+				simdi += (h - simdi) * g_tga_medium_glide.load(std::memory_order_relaxed);
+			}
+			g_tga_medium_now.store(simdi, std::memory_order_relaxed);
+		}
+	}
+	float simdi = g_tga_medium_now.load(std::memory_order_relaxed);
+	if (simdi < 0.0f) simdi = (hedef > 0.0f) ? hedef : serbest;
+	/* Bypass only once the glide has actually arrived at the top, so the
+	release is as smooth as the onset. */
+	if (hedef <= 0.0f && simdi >= serbest * 0.98f) return 0.0f;
+	return simdi;
+}
+
+static void tga_set_listener_medium(double cutoff_hz, double q) {
+	float c = (float)cutoff_hz;
+	if (!(c > 0.0f)) c = 0.0f;
+	g_tga_medium_cutoff.store(c, std::memory_order_relaxed);
+	float qq = (float)q;
+	/* RBJ resonance starts at the flat value; below it the design degenerates.
+	The old engine passed 0.3 to FMOD, which clamped it silently. */
+	if (!(qq >= 0.1f)) qq = 0.1f;
+	g_tga_medium_q.store(qq, std::memory_order_relaxed);
+}
+static double tga_get_listener_medium_cutoff() {
+	return (double)g_tga_medium_cutoff.load(std::memory_order_relaxed);
+}
+static double tga_get_listener_medium_q() {
+	return (double)g_tga_medium_q.load(std::memory_order_relaxed);
+}
+static void tga_set_listener_medium_glide(double g) {
+	float v = (float)g;
+	if (!(v > 0.0f)) v = 0.0f;
+	if (v > 1.0f) v = 1.0f;
+	g_tga_medium_glide.store(v, std::memory_order_relaxed);
+}
+/* WHERE THE GLIDE IS RIGHT NOW, for diagnosis and for tests. Negative means
+it has not run yet. Added because the transition envelope showed the sweep
+still moving after 900 ms and modelling the tone back to a cutoff was a guess;
+the engine knows the number, so it says it. */
+static double tga_get_listener_medium_now() {
+	return (double)g_tga_medium_now.load(std::memory_order_relaxed);
+}
+static double tga_get_listener_medium_glide() {
+	return (double)g_tga_medium_glide.load(std::memory_order_relaxed);
+}
 static void tga_set_occlusion_q(double q) {
 	if (q > 0.05 && q < 10.0) g_tga_occ_q.store((float)q, std::memory_order_relaxed);
 }
@@ -728,6 +859,13 @@ struct tga_dsp_state {
 	tga_biquad okluzyon;
 	float okluzyon_simdi = 0.0f;
 	bool okluzyon_acik = false;
+
+	/* The medium's cutoff is global - one listener, one surface crossing - but
+	its filter MEMORY cannot be: each sound carries its own signal through it,
+	and sharing the history would mix them. One biquad per sound, one cutoff
+	for all. */
+	tga_biquad ortam;
+	bool ortam_acik = false;
 
 	/* Last block's distance gain, for the RAMPA mode's interpolation.
 	Negative means "no previous block", so a sound's first block applies its
@@ -998,6 +1136,38 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 				for (unsigned int i = 0; i < length; i++) {
 					kanal[i] = st->okluzyon.isle(kanal[i]);
 				}
+			}
+		}
+	}
+
+	/* THE LISTENER'S MEDIUM, after the path and before the HRTF.
+
+	Filters commute, so a lowpass here is identical to the same lowpass on the
+	finished stereo pair and costs half of two.
+
+	The cutoff comes from tga_medium_ilerlet, which advances one glide for the
+	whole mix on the first callback of each block. That is what makes crossing
+	a surface sound like crossing a surface: every playing sound moves together.
+	A sound that starts while the listener is already submerged reads the value
+	where it already is, so it does not sweep down from dry - that envelope
+	belongs to the listener, not to the sound. */
+	if (zincir->data && zincir->data[0]) {
+		const float kesim = tga_medium_ilerlet(dsp_state);
+		if (kesim <= 0.0f) {
+			st->ortam_acik = false;
+		} else {
+			if (!st->ortam_acik) {
+				/* Seeded from the first sample of this block so the filter
+				starts continuous with the waveform; zeroing measured 5.21
+				against the signal's own slope on the occlusion filter. */
+				st->ortam.tohumla(zincir->data[0][0]);
+				st->ortam_acik = true;
+			}
+			st->ortam.kur(kesim,
+				g_tga_medium_q.load(std::memory_order_relaxed), (float)g_tga_rate);
+			float* kanal = zincir->data[0];
+			for (unsigned int i = 0; i < length; i++) {
+				kanal[i] = st->ortam.isle(kanal[i]);
 			}
 		}
 	}

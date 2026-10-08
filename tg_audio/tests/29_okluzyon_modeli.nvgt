@@ -34,44 +34,41 @@ kopyasi degil -- yoksa test gercek kodu olcmez. */
 
 void main()
 {
-section("ORTAM TERIMI MESAFEDEN BAGIMSIZ");
-/* The clap and the footstep: no path at all, and still muffled. */
-check_near(occ_oktav(0.0,0.0,OCC_ORTAM_SU),3.9,0.001,"d=0, yol yok, ortam var -> 3.9 oktav");
-check_near(occ_kesim_hz(occ_oktav(0.0,0.0,OCC_ORTAM_SU)),1339.7,1.0,"su altinda yanimdaki ses 1339.7 Hz");
-check(occ_kesim_hz(occ_oktav(0.0,0.0,OCC_ORTAM_SU))>OCC_ZEMIN,"kesim ZEMINDE degil -- suzgecin verecek seyi var");
-check(occ_kesim_hz(occ_oktav(0.0,0.0,OCC_ORTAM_SU))<OCC_TABAN,"kesim TABANDA da degil -- suzgec gercekten aciliyor");
-check_near(occ_db_of(occ_oktav(0.0,0.0,OCC_ORTAM_SU)),4.5,0.001,"su altinda yanimdaki ses 4.5 dB kisiliyor");
-
-section("SUZGEC YALNIZCA SUZECEK SEY VARKEN ACILIYOR");
-/* Zero is not a cutoff value, it is an instruction: the engine bypasses the
-filter entirely. Karada duvarsiz hicbir ses suzgece girmemeli. */
-check(occ_oktav(0.0,0.0,0.0)==0.0,"karada d=0, hicbir sey -> 0 oktav");
-check(occ_oktav(15.0,0.0,0.0)==0.0,"karada d=15, duvar yok -> 0 oktav");
+section("HAVA YUTUMU YALNIZ ENGEL VARKEN");
+/* Mesafenin kendisi suzmez. Oylece saydirilsa her ses uzaklastikca
+boguklasirdi ve oyunun mesafe yasasi zaten o isi yapiyor. */
+check(occ_oktav(0.0,0.0)==0.0,"d=0, engel yok -> 0 oktav");
+check(occ_oktav(15.0,0.0)==0.0,"d=15, engel yok -> 0 oktav");
+check(occ_oktav(39.0,0.0)==0.0,"kapinin hemen icinde de engel yoksa bedava");
 check(occ_kesim_hz(0.0)==0,"0 oktav -> kesim 0, yani suzgec KAPALI");
-check(occ_oktav(60.0,0.0,0.0)==0.0,"uzak kapinin otesinde de bedava");
+
+section("ENGEL VARKEN DERINLIK MESAFEYLE BUYUYOR");
+check(occ_oktav(5.0,1.5)>occ_oktav(5.0,0.0),"duvar bir sey ucretlendiriyor");
+check(occ_oktav(30.0,1.5)>occ_oktav(5.0,1.5),"ayni duvar daha uzakta daha koyu");
+check_near(occ_oktav(15.0,1.5),1.5+OCC_ROLLOFF*15.0,0.0001,"terim miktar + rolloff*d");
+check_near(occ_kesim_hz(occ_oktav(15.0,1.5)),4787.7,1.0,"havada tek tas duvar 4787.7 Hz");
 
 section("HAVA YUTUMU UZAK KAPIDA DONUYOR");
-/* The sweep, not a spot check: the cutoff must never rise with distance. A
-single reversed pair is the artifact, wherever it sits. */
+/* The sweep, not a spot check: a single reversed pair is the artifact,
+wherever it sits. Dondurulmazsa kesim 40'ta asagi, 40.1'de yukari atlar --
+yani ses UZAKLASTIKCA daha AZ boguk olur. */
 double onceki=OCC_TABAN+1;
 int ters=0;
 for(int i=0;i<=160;i++)
 {
-double d=double(i)*0.5;
-double k=occ_kesim_hz(occ_oktav(d,0.0,OCC_ORTAM_SU));
+double dd=double(i)*0.5;
+double k=occ_kesim_hz(occ_oktav(dd,1.5));
 if(k>onceki+0.0001) ters++;
 onceki=k;
 }
 check(ters==0,"0..80 birim boyunca kesim hic YUKSELMIYOR ("+ters+" ters cift)");
-check_near(occ_oktav(39.99,0.0,OCC_ORTAM_SU),occ_oktav(40.01,0.0,OCC_ORTAM_SU),0.001,"kapinin iki yaninda atlama yok");
-check_near(occ_oktav(80.0,0.0,OCC_ORTAM_SU),occ_oktav(40.0,0.0,OCC_ORTAM_SU),0.001,"kapinin otesinde terim DONMUS");
-check_near(occ_kesim_hz(occ_oktav(40.0,0.0,OCC_ORTAM_SU)),473.7,1.0,"su altinda 40 birimde 473.7 Hz");
+check_near(occ_oktav(39.99,1.5),occ_oktav(40.01,1.5),0.001,"kapinin iki yaninda atlama yok");
+check_near(occ_oktav(80.0,1.5),occ_oktav(40.0,1.5),0.001,"kapinin otesinde terim DONMUS");
 
 section("SEVIYE ESIGI: DUVAR RENGI DEGISTIRIR, SESI KISMAZ");
-/* STW's occlude_vol_start, and the reason for it: charge a doorway in level
-and every doorway reads as distance. */
-check(occ_db_of(occ_oktav(15.0,1.5,0.0))==0,"havada tek tas duvar -> 0 dB kisma");
-check_near(occ_kesim_hz(occ_oktav(15.0,1.5,0.0)),4787.7,1.0,"ama rengi degisiyor: 4787.7 Hz");
+/* STW'nin occlude_vol_start'i, ve sebebi: bir kapi esigini seviyede
+ucretlendirirsen her kapi esigi mesafe gibi duyulur. */
+check(occ_db_of(occ_oktav(15.0,1.5))==0,"havada tek tas duvar -> 0 dB kisma");
 check(occ_db_of(OCC_DB_ESIK)==0,"esigin TAM ustunde hala 0 dB");
 check_near(occ_db_of(OCC_DB_ESIK+1.0),OCC_DB_EGIM,0.001,"esigi 1 oktav asmak OCC_DB_EGIM kadar dB");
 check_near(occ_db_of(100.0),OCC_DB_TAVAN,0.001,"kisma tavanda duruyor");
@@ -80,12 +77,12 @@ section("KIRPMA SINIRLARI");
 check_near(occ_kesim_hz(100.0),OCC_ZEMIN,0.001,"cok buyuk oktav -> ZEMIN");
 check(occ_kesim_hz(0.000001)<=OCC_TABAN,"cok kucuk oktav TABANI asmiyor");
 
-section("ORTAM TABLOSU");
-check_near(occ_ortam_degeri("underwater"),3.9,0.001,"underwater 3.9 oktav");
-check_near(occ_ortam_degeri("water"),3.9,0.001,"water 3.9 oktav");
-check(occ_ortam_degeri("air")==0.0,"air bedava");
-check(occ_ortam_degeri("")==0.0,"bos karo bedava");
-check(occ_ortam_degeri("wallstone")==0.0,"duvar bir ORTAM degil -- o yolun terimi");
+section("ORTAM SABITLERI, motora gidenler");
+/* Degerler burada duruyor cunku bu projede materyalleri script tanimliyor;
+motor yalnizca uyguluyor. 350 Hz ve Q 0.5 STW'nin olculmus degerleri. */
+check_near(OCC_SU_KESIM,350.0,0.001,"su kesimi 350 Hz (STW: $slp:lowpass:350:0:0.5)");
+check_near(OCC_SU_Q,0.5,0.001,"su Q 0.5");
+check(OCC_SU_KESIM>OCC_ZEMIN,"su kesimi ZEMININ ustunde -- suzgecin verecek seyi var");
 
 ozet();
 }

@@ -405,6 +405,18 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_get_nyquist_clamp()", asFUNCTION(tga_get_nyquist_clamp), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_biquad_dump(const string &in yol, double fc, double q, double ton_hz)", asFUNCTION(tga_biquad_dump), asCALL_CDECL);
 	e->RegisterGlobalFunction("void sound_environment_set_distance_gate(float en_az, float en_cok = 0)", asFUNCTION(tga_env_set_distance_gate), asCALL_CDECL);
+	/* THE LISTENER'S OWN MEDIUM: one lowpass for every world sound, because it
+	is a property of the ears and not of any path. STW does the same thing on a
+	bus (game_mix + src_mix[0..9] get "$slp:lowpass:350:0:0.5", ui_mix does
+	not); here the spatialiser DSP exists only for positioned sounds, so the set
+	it reaches is the same one. The VALUES come from the script, like every
+	other material in this project. */
+	e->RegisterGlobalFunction("void sound_environment_set_listener_medium(double cutoff_hz, double q = 0.5)", asFUNCTION(tga_set_listener_medium), asCALL_CDECL);
+	e->RegisterGlobalFunction("double sound_environment_listener_medium_cutoff()", asFUNCTION(tga_get_listener_medium_cutoff), asCALL_CDECL);
+	e->RegisterGlobalFunction("double sound_environment_listener_medium_q()", asFUNCTION(tga_get_listener_medium_q), asCALL_CDECL);
+	e->RegisterGlobalFunction("double sound_environment_listener_medium_now()", asFUNCTION(tga_get_listener_medium_now), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_environment_set_listener_medium_glide(double per_block)", asFUNCTION(tga_set_listener_medium_glide), asCALL_CDECL);
+	e->RegisterGlobalFunction("double sound_environment_listener_medium_glide()", asFUNCTION(tga_get_listener_medium_glide), asCALL_CDECL);
 	e->RegisterGlobalFunction("void sound_environment_reset()", asFUNCTION(tga_env_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("void sound_environment_commit()", asFUNCTION(tga_env_commit), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool get_sound_environment_active() property", asFUNCTION(tga_env_active), asCALL_CDECL);
