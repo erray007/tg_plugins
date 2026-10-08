@@ -1,0 +1,66 @@
+#pragma namespace sound upcoming
+#pragma plugin legacy_sound
+#pragma console
+
+/* DOES THE BOUNDARY CHATTER HAPPEN IN LEGACY TOO?
+ *
+ * Our engine, with flooring on, measured a 0.801 dB envelope tremolo for a
+ * source oscillating +-0.02 units on an integer boundary, against 0.032 dB for
+ * the same motion under a continuous law - 25 times the warranted response.
+ * Half a unit away from a boundary, flooring gave 0.000 dB.
+ *
+ * Flooring is legacy's own method (sound.cpp:219, the !s.env branch), so legacy
+ * should show the same thing - but "should" is what measurement is for, and the
+ * step measurement already produced one surprise this session: our imitation
+ * matched legacy to within measurement noise, which is the only reason the
+ * reproduction could be trusted.
+ *
+ * SAME SCENES as the tg probe: +-0.02 units at 4 Hz, centred on 5.0 (straddling
+ * the threshold) and on 5.5 (nowhere near one). legacy has no switch for the
+ * flooring, so the pair of centres IS the comparison: a law that quantises
+ * responds differently depending on where it sits, and a continuous one does
+ * not care. */
+
+const double GENLIK = 0.02;
+const double FREKANS = 4.0;
+const int SURE_MS = 3000;
+const int ADIM_MS = 5;
+
+void kos(string ad, double merkez)
+{
+sound@ s = sound();
+if (!s.load("audio/tone440_st_48k_10s.wav")) { println("yuklenemedi"); return; }
+s.volume = 0.0;
+s.set_hrtf(false);   /* the HRTF path derives its blend from distance and would move with the thing being measured */
+s.set_position(0, 0, 0, merkez, 0, 0, 0, 1, 1);
+
+string yol = "out/legacy_titreme_" + ad + ".wav";
+if (!sound_capture_start(yol, 8)) { println("yakalama baslamadi"); return; }
+s.play();
+wait(100);
+
+int adim = SURE_MS / ADIM_MS;
+for (int i = 0; i < adim; i++)
+{
+double t = double(i) * ADIM_MS / 1000.0;
+double d = merkez + GENLIK * sin(6.2831853 * FREKANS * t);
+s.set_position(0, 0, 0, d, 0, 0, 0, 1, 1);
+wait(ADIM_MS);
+}
+sound_capture_stop();
+s.close();
+println("  " + ad + ": merkez " + merkez + " +-" + GENLIK + " -> " + yol);
+}
+
+void main()
+{
+sound_global_hrtf = false;
+println(GENLIK + " birim genlikli " + FREKANS + " Hz salinim");
+println("surekli bir yasada degeri: " + (100.0 * 2.0 * GENLIK / 125.0) + " dB");
+println("");
+for (uint i = 0; i < ARGS.length(); i++)
+{
+if (ARGS[i] == "sinir") kos("sinir", 5.0);
+else if (ARGS[i] == "orta") kos("orta", 5.5);
+}
+}

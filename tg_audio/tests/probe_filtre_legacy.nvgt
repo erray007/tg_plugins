@@ -1,0 +1,57 @@
+#pragma namespace sound upcoming
+#pragma plugin legacy_sound
+#pragma console
+
+/* DOES SWEEPING A FILTER'S CUTOFF BREAK THE WAVEFORM? -- BASS side.
+ *
+ * The other half of the comparison. Same tone, same sweep, same step rate as
+ * the FMOD probe; the only difference is the library and therefore the filter
+ * implementation underneath.
+ *
+ * BASS_BFX_BQF is what STW has shipped for years at Q = 0.3
+ * (legacy_sound/sound.cpp:1647), with its cutoff written on every position
+ * update and no crackle reported. If this comes back clean and the FMOD side
+ * does not, the difference between the two libraries IS the mechanism - and
+ * the fix is to stop handing the filter to either of them.
+ *
+ * Q is swept as a second axis for the same reason as on the FMOD side: to tell
+ * "resonance is the problem" apart from "the implementation is". */
+
+const int ADIM = 180;
+const int ADIM_MS = 16;
+
+void kos(string ad, string q)
+{
+sound@ s = sound();
+if (!s.load("audio/tone440_st_48k_10s.wav")) { println("yuklenemedi"); return; }
+s.volume = 0.0;
+s.set_hrtf(false);
+string yol = "out/filtre_legacy_" + ad + ".wav";
+if (!sound_capture_start(yol, 8)) { println("yakalama yok"); return; }
+s.play();
+wait(200);
+for (int i = 0; i < ADIM; i++)
+{
+double f = 20000.0 - (18000.0 * i / ADIM);
+/* The argument order is name:freq:bandwidth:Q, and bandwidth 0 means Q
+decides - exactly how STW calls it. */
+s.set_fx("$oL:lowpass:" + int64(f) + ":0:" + q, 0);
+wait(ADIM_MS);
+}
+sound_capture_stop();
+s.close();
+println("  " + ad + " -> " + yol);
+}
+
+void main()
+{
+sound_global_hrtf = false;
+println("BASS tarafi: 20000 -> 2000 Hz, 16 ms'de bir yeni katsayi");
+println("");
+for (uint i = 0; i < ARGS.length(); i++)
+{
+if (ARGS[i] == "q03") kos("q03", "0.3");
+else if (ARGS[i] == "q07") kos("q07", "0.707");
+else if (ARGS[i] == "q1") kos("q1", "1.0");
+}
+}

@@ -33,6 +33,11 @@ struct tga_sound {
 	fading. Allocated once per sound and never replaced, so the DSP can hold
 	a copy for as long as it needs. */
 	std::shared_ptr<tga_space_snapshot> space;
+	/* FALSE means this is a world sound and belongs on the filtered bus; TRUE
+	exempts it, for an interface sound that is not in the world at all. The
+	default is world, so forgetting to classify a sound makes it behave like
+	its neighbours rather than like the one exception. */
+	bool arayuz = false;
 	FMOD_DSP* dsp;
 	/* The engine generation these handles belong to; see g_tga_generation. */
 	unsigned int nesil;
@@ -202,7 +207,12 @@ struct tga_sound {
 		sound::play() does, so a script retriggering a sound gets one voice
 		rather than a layered second one. */
 		if (channel) stop();
-		if (FMOD_System_PlaySound(g_tga_system, snd, nullptr, true, &channel) != FMOD_OK) {
+		/* ROUTED BEFORE IT STARTS. A channel that begins on the master and is
+		moved afterwards plays its first blocks unfiltered, which on a submerged
+		listener is an audible click into the muffling - the same class of
+		mistake as attaching the spatialiser after unpausing. */
+		FMOD_CHANNELGROUP* grup = arayuz ? nullptr : tga_world_group();
+		if (FMOD_System_PlaySound(g_tga_system, snd, grup, true, &channel) != FMOD_OK) {
 			channel = nullptr;
 			return false;
 		}

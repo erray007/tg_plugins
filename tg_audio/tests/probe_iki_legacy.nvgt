@@ -1,0 +1,61 @@
+#pragma namespace sound upcoming
+#pragma plugin legacy_sound
+#pragma console
+
+/* legacy tarafi. HRTF KAPALI: HRTF yolu blend i mesafeden hesapliyor (sound.cpp:196) ve orani kirletir. */
+
+void main()
+{
+sound_global_hrtf = false;
+sound@ s = sound();
+if (!s.load("audio/tone440_st_48k_10s.wav")) { println("yuklenemedi"); return; }
+s.volume = -6.0;
+s.set_hrtf(false);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+if (!sound_capture_start("out/iki_legacy.wav", 30)) { println("yakalama yok"); return; }
+s.play();
+wait(700);
+s.set_position(0, 0, 0, 0, 1.0, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 1.5, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 2.0, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 5.0, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 10.0, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 10.5, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 20.0, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 20.5, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 50.0, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+s.set_position(0, 0, 0, 0, 50.5, 0, 0, 1, 1);
+wait(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+wait(700);
+sound_capture_stop();
+s.close();
+println("legacy bitti");
+}

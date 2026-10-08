@@ -396,6 +396,12 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "void set_occlusion_cutoff(double) property", asFUNCTION(tga_sound_set_occlusion), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "double get_occlusion_cutoff() const property", asFUNCTION(tga_sound_get_occlusion), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "void set_occlusion_db(double) property", asFUNCTION(tga_sound_set_occlusion_db), asCALL_CDECL_OBJFIRST);
+	/* WORLD OR INTERFACE. The engine cannot tell them apart -- tg plays its own
+	footsteps and its menu clicks through the same pool and the same stationary
+	call -- so the caller says. Default is world, so an unclassified sound
+	behaves like its neighbours instead of being the one that stayed dry. */
+	e->RegisterObjectMethod("sound", "void set_interface_sound(bool) property", asFUNCTION(tga_sound_set_interface), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "bool get_interface_sound() const property", asFUNCTION(tga_sound_get_interface), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "double get_occlusion_db() const property", asFUNCTION(tga_sound_get_occlusion_db), asCALL_CDECL_OBJFIRST);
 	e->RegisterGlobalFunction("void tga_set_occlusion_q(double)", asFUNCTION(tga_set_occlusion_q), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_get_occlusion_q()", asFUNCTION(tga_get_occlusion_q), asCALL_CDECL);

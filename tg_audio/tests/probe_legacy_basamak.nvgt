@@ -1,0 +1,60 @@
+#pragma namespace sound upcoming
+#pragma plugin legacy_sound
+#pragma console
+
+/* DOES LEGACY ITSELF PUT A STEP IN THE OUTPUT?
+ *
+ * This is the measurement that was missing. The step was measured in OUR
+ * engine configured to imitate legacy - floored distance, flat multiply - and
+ * it came out at 5.06 times the signal's own per-sample slope. But an
+ * imitation is not the thing: if legacy is clean and the imitation is not,
+ * then the imitation is wrong somewhere, and the gain formula is the obvious
+ * place to look.
+ *
+ * The formula was checked against the source and the arithmetic holds:
+ *     volume = 1 - floorf(sqrt(x^2+y^2+z^2)) / (125.0 / volume_step)
+ *     amp    = pow(10, (volume * 100 - 100) / 20)
+ * volume_step defaults to 1 (sound.cpp:844) and the game passes 1
+ * (sound_pool.nvgt:80), so the denominator really is 125 and one unit of
+ * distance really is 0.8 dB. That makes the prediction 6.11 at 110 Hz, and
+ * our imitation landing at 5.06 is consistent with it.
+ *
+ * So either legacy has the same step and it has simply never mattered, or
+ * something outside the formula is smoothing it. Only legacy can say.
+ *
+ * SAME CONDITIONS AS THE TG PROBE: same 110 Hz material, same 2 -> 10 unit
+ * travel at 2 units/s, same detector. HRTF is settable because legacy's HRTF
+ * path derives its spatial blend from distance (sound.cpp:197), which moves
+ * with the thing being measured - so the honest reading is both ways. */
+
+const double HIZ_BIRIM_SN = 2.0;
+const int SURE_MS = 4000;
+const int ADIM_MS = 10;
+
+void main()
+{
+bool hrtf = true;
+for (uint i = 0; i < ARGS.length(); i++) if (ARGS[i] == "nohrtf") hrtf = false;
+sound_global_hrtf = hrtf;
+
+sound@ s = sound();
+if (!s.load("audio/tone110_st_48k_10s.wav")) { println("yuklenemedi"); return; }
+s.volume = 0.0;
+s.set_hrtf(hrtf);
+s.set_position(0, 0, 0, 2.0, 0, 0, 0, 1, 1);
+
+string yol = hrtf ? "out/legacy_basamak_hrtf.wav" : "out/legacy_basamak_pan.wav";
+if (!sound_capture_start(yol, 10)) { println("yakalama baslamadi"); return; }
+s.play();
+
+int adim = SURE_MS / ADIM_MS;
+for (int i = 0; i < adim; i++)
+{
+double t = double(i) * ADIM_MS / 1000.0;
+/* volume_step = 1 and pan_step = 1, the values the game passes. */
+s.set_position(0, 0, 0, 2.0 + HIZ_BIRIM_SN * t, 0, 0, 0, 1, 1);
+wait(ADIM_MS);
+}
+sound_capture_stop();
+println("hrtf " + (hrtf ? "ACIK" : "kapali") + " -> " + yol);
+}

@@ -516,80 +516,24 @@ change can then never land mid-buffer. 0.19 puts the transition at about
 stages are linear in Hz too. */
 static std::atomic<float> g_tga_medium_glide{0.19f};
 
-/* WHERE THE GLIDE CURRENTLY IS, for the listener rather than for a sound.
-Crossing a surface moves every playing sound together, so there is one value
-and not one per DSP - which is also what STW's bus filter has, a single filter
-instance with a single state.
+/* WHERE THE GLIDE IS, published by the bus filter for the D-key dump and for
+tests. The filter owns the value; this is a copy nobody steers by.
 
-Kept per-DSP first, and a test refused it: every playing sound's filter opened
-on the same block when the listener submerged, and an opening filter starts AT
-its target, so the entry was a step for all of them. The rule is still right
-for a sound that STARTS submerged - that sweep would belong to the listener and
-not to the sound - and now both cases read this one number instead of guessing
-from local state.
+It was briefly the other way round - shared state that every per-sound filter
+read and one of them advanced - and that only existed because the filter was
+per sound. A test refused that arrangement first: every playing sound's filter
+opened on the same block when the listener submerged, and an opening filter
+starts AT its target, so crossing the surface was a step for all of them. The
+bus has one filter, so there is nothing to coordinate.
 
-Negative means "never advanced", so the first block adopts the target instead
-of sweeping up from zero Hz. */
+Negative means it has not run yet. */
 static std::atomic<float> g_tga_medium_now{-1.0f};
-/* Advanced once per mixer block, by whichever sound's callback runs first. */
-static std::atomic<unsigned long long> g_tga_medium_block{0};
-/* WHICH ENGINE THIS POSITION BELONGS TO. g_tga_generation is bumped by every
-init (tga_engine.h:624) exactly so layers above can tell a fresh engine from
-the one they last saw, and sound handles already compare against it. Reading it
-here rather than being called from init keeps the layering the engine was
-written with: tga_engine.h is included first and calls into this file nowhere.
-
-Without it a second offline render inherits where the previous one left the
-sweep - a stale value carried between renders, which has produced a wrong
-conclusion in this project more than once. */
-static std::atomic<unsigned int> g_tga_medium_nesil{0};
 
 /* The free value: where the filter sits when there is no medium. Not Nyquist -
 a biquad degrades exactly there, which is the mistake the old engine made with
 22000 against a 24000 Nyquist. */
 static inline float tga_medium_serbest() { return (float)g_tga_rate * 0.45f; }
 
-/* Returns the cutoff this block should use, 0 meaning bypass. Advances the
-glide if this is the first call of the block. */
-static float tga_medium_ilerlet(FMOD_DSP_STATE* dsp_state) {
-	const float hedef = g_tga_medium_cutoff.load(std::memory_order_relaxed);
-	const float serbest = tga_medium_serbest();
-	unsigned long long clk = 0;
-	if (dsp_state && dsp_state->functions && dsp_state->functions->getclock
-		&& dsp_state->functions->getclock(dsp_state, &clk, nullptr, nullptr) == FMOD_OK) {
-		unsigned long long onceki = g_tga_medium_block.load(std::memory_order_relaxed);
-		/* A new engine restarts the mixer clock, so a stored value from the
-		previous one would be in the future and every block would be skipped.
-		Going BACKWARDS is the signal, and it can only mean that. */
-		if (clk < onceki) {
-			g_tga_medium_block.store(0, std::memory_order_relaxed);
-			onceki = 0;
-		}
-		if (clk > onceki
-			&& g_tga_medium_block.compare_exchange_strong(onceki, clk,
-				std::memory_order_relaxed)) {
-			float simdi = g_tga_medium_now.load(std::memory_order_relaxed);
-			if (g_tga_medium_nesil.load(std::memory_order_relaxed) != g_tga_generation) {
-				g_tga_medium_nesil.store(g_tga_generation, std::memory_order_relaxed);
-				simdi = -1.0f;
-			}
-			if (simdi < 0.0f) {
-				/* First block ever: adopt rather than sweep. */
-				simdi = (hedef > 0.0f) ? hedef : serbest;
-			} else {
-				const float h = (hedef > 0.0f) ? hedef : serbest;
-				simdi += (h - simdi) * g_tga_medium_glide.load(std::memory_order_relaxed);
-			}
-			g_tga_medium_now.store(simdi, std::memory_order_relaxed);
-		}
-	}
-	float simdi = g_tga_medium_now.load(std::memory_order_relaxed);
-	if (simdi < 0.0f) simdi = (hedef > 0.0f) ? hedef : serbest;
-	/* Bypass only once the glide has actually arrived at the top, so the
-	release is as smooth as the onset. */
-	if (hedef <= 0.0f && simdi >= serbest * 0.98f) return 0.0f;
-	return simdi;
-}
 
 static void tga_set_listener_medium(double cutoff_hz, double q) {
 	float c = (float)cutoff_hz;
@@ -860,12 +804,6 @@ struct tga_dsp_state {
 	float okluzyon_simdi = 0.0f;
 	bool okluzyon_acik = false;
 
-	/* The medium's cutoff is global - one listener, one surface crossing - but
-	its filter MEMORY cannot be: each sound carries its own signal through it,
-	and sharing the history would mix them. One biquad per sound, one cutoff
-	for all. */
-	tga_biquad ortam;
-	bool ortam_acik = false;
 
 	/* Last block's distance gain, for the RAMPA mode's interpolation.
 	Negative means "no previous block", so a sound's first block applies its
@@ -1140,38 +1078,6 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 		}
 	}
 
-	/* THE LISTENER'S MEDIUM, after the path and before the HRTF.
-
-	Filters commute, so a lowpass here is identical to the same lowpass on the
-	finished stereo pair and costs half of two.
-
-	The cutoff comes from tga_medium_ilerlet, which advances one glide for the
-	whole mix on the first callback of each block. That is what makes crossing
-	a surface sound like crossing a surface: every playing sound moves together.
-	A sound that starts while the listener is already submerged reads the value
-	where it already is, so it does not sweep down from dry - that envelope
-	belongs to the listener, not to the sound. */
-	if (zincir->data && zincir->data[0]) {
-		const float kesim = tga_medium_ilerlet(dsp_state);
-		if (kesim <= 0.0f) {
-			st->ortam_acik = false;
-		} else {
-			if (!st->ortam_acik) {
-				/* Seeded from the first sample of this block so the filter
-				starts continuous with the waveform; zeroing measured 5.21
-				against the signal's own slope on the occlusion filter. */
-				st->ortam.tohumla(zincir->data[0][0]);
-				st->ortam_acik = true;
-			}
-			st->ortam.kur(kesim,
-				g_tga_medium_q.load(std::memory_order_relaxed), (float)g_tga_rate);
-			float* kanal = zincir->data[0];
-			for (unsigned int i = 0; i < length; i++) {
-				kanal[i] = st->ortam.isle(kanal[i]);
-			}
-		}
-	}
-
 	IPLBinauralEffectParams bp{};
 	bp.direction = IPLVector3{ dx, dy, dz };
 	bp.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
@@ -1237,6 +1143,139 @@ static unsigned int tga_kismi_sayi() { return g_tga_kismi_sayi.load(std::memory_
 static unsigned int tga_kismi_son() { return g_tga_kismi_son.load(std::memory_order_relaxed); }
 static unsigned int tga_kismi_onceki() { return g_tga_kismi_onceki.load(std::memory_order_relaxed); }
 static int tga_son_kare() { return g_tga_son_kare.load(std::memory_order_relaxed); }
+
+/* THE WORLD BUS AND ITS FILTER.
+ *
+ * One filter for the whole mix rather than one per sound, which is what STW
+ * does (stw.nvgt:5305 puts "$slp:lowpass:350:0:0.5" on game_mix) and what the
+ * physics says: the listener has one pair of ears, and whatever reaches them
+ * through the world crosses the same water.
+ *
+ * It has to be a bus and not the spatialiser, because the spatialiser exists
+ * only for POSITIONED sounds. The player's own clap, gun shot and item-use
+ * sound arrive from the server and are played stationary, so they have no
+ * position and no spatialiser - and with the filter living there, nothing
+ * could reach them. That was the user's report.
+ *
+ * Interface sounds stay off this group. A menu click is not in the world and
+ * must not be filtered; STW keeps ui_mix clear for the same reason. */
+static FMOD_CHANNELGROUP* g_tga_world_group = nullptr;
+static FMOD_DSP* g_tga_world_dsp = nullptr;
+static FMOD_DSP_DESCRIPTION g_tga_ortam_desc{};
+
+/* Two biquads, one per channel, and their state lives with the single DSP
+instance. No atomics and no per-block sharing: there is one filter, so the
+glide is just a float it owns. */
+struct tga_ortam_durum {
+	tga_biquad sol, sag;
+	float simdi = -1.0f;
+	bool acik = false;
+	unsigned int nesil = 0;
+};
+static tga_ortam_durum g_tga_ortam_durum;
+
+static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
+	float* in, float* out, unsigned int length,
+	int inchannels, int* outchannels) {
+	(void)dsp_state;
+	const int kanal = inchannels;
+	*outchannels = kanal;
+	if (!in || !out || kanal <= 0) return FMOD_OK;
+
+	tga_ortam_durum* st = &g_tga_ortam_durum;
+	const float hedef = g_tga_medium_cutoff.load(std::memory_order_relaxed);
+	const float serbest = tga_medium_serbest();
+
+	/* A fresh engine must not inherit where the last one left the sweep.
+	g_tga_generation is published by every init for exactly this (tga_engine.h),
+	and a stale value carried between renders has produced a wrong conclusion
+	in this project before. */
+	if (st->nesil != g_tga_generation) {
+		st->nesil = g_tga_generation;
+		st->simdi = -1.0f;
+		st->acik = false;
+	}
+	if (st->simdi < 0.0f) {
+		/* First block: adopt rather than sweep in from nowhere. */
+		st->simdi = (hedef > 0.0f) ? hedef : serbest;
+	} else {
+		const float h = (hedef > 0.0f) ? hedef : serbest;
+		st->simdi += (h - st->simdi) * g_tga_medium_glide.load(std::memory_order_relaxed);
+	}
+	g_tga_medium_now.store(st->simdi, std::memory_order_relaxed);
+
+	/* Bypassed only once the glide has arrived, so the release is as smooth as
+	the onset - and bypassed rather than opened to Nyquist, which is exactly
+	where a biquad degrades. */
+	if (hedef <= 0.0f && st->simdi >= serbest * 0.98f) {
+		st->acik = false;
+		for (unsigned int i = 0; i < length * (unsigned int)kanal; i++) out[i] = in[i];
+		return FMOD_OK;
+	}
+
+	const float q = g_tga_medium_q.load(std::memory_order_relaxed);
+	if (!st->acik) {
+		/* Seeded from the first sample so the filter starts continuous with the
+		waveform; zeroing measured 5.21 against the signal's own slope. */
+		st->sol.tohumla(in[0]);
+		st->sag.tohumla(kanal > 1 ? in[1] : in[0]);
+		st->acik = true;
+	}
+	st->sol.kur(st->simdi, q, (float)g_tga_rate);
+	if (kanal > 1) st->sag.kur(st->simdi, q, (float)g_tga_rate);
+	for (unsigned int i = 0; i < length; i++) {
+		const unsigned int b = i * (unsigned int)kanal;
+		out[b] = st->sol.isle(in[b]);
+		if (kanal > 1) out[b + 1] = st->sag.isle(in[b + 1]);
+		for (int c = 2; c < kanal; c++) out[b + c] = in[b + c];
+	}
+	return FMOD_OK;
+}
+
+/* Created on first use rather than at init, so an engine that never plays a
+world sound never builds it - and so this file needs nothing from the engine's
+startup order, which it is included after. */
+static unsigned int g_tga_world_nesil = 0;
+
+static FMOD_CHANNELGROUP* tga_world_group() {
+	if (!g_tga_system) return nullptr;
+	/* FMOD releases the group and its DSPs with the system, so after a shutdown
+	both pointers dangle and handing the stale group to the next engine's
+	channels would be worse than rebuilding. Keyed on the generation the engine
+	publishes rather than on a teardown call, because there is no path that can
+	forget a check. */
+	if (g_tga_world_nesil != g_tga_generation) {
+		g_tga_world_nesil = g_tga_generation;
+		g_tga_world_group = nullptr;
+		g_tga_world_dsp = nullptr;
+	}
+	if (g_tga_world_group) return g_tga_world_group;
+	if (FMOD_System_CreateChannelGroup(g_tga_system, "tg_audio world", &g_tga_world_group)
+		!= FMOD_OK) {
+		g_tga_world_group = nullptr;
+		return nullptr;
+	}
+	FMOD_CHANNELGROUP* master = nullptr;
+	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) == FMOD_OK && master) {
+		FMOD_ChannelGroup_AddGroup(master, g_tga_world_group, 0, nullptr);
+	}
+	g_tga_ortam_desc = FMOD_DSP_DESCRIPTION{};
+	g_tga_ortam_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
+	strncpy(g_tga_ortam_desc.name, "tg_audio medium", sizeof(g_tga_ortam_desc.name) - 1);
+	g_tga_ortam_desc.version = 1;
+	g_tga_ortam_desc.numinputbuffers = 1;
+	g_tga_ortam_desc.numoutputbuffers = 1;
+	g_tga_ortam_desc.read = tga_ortam_read_cb;
+	if (FMOD_System_CreateDSP(g_tga_system, &g_tga_ortam_desc, &g_tga_world_dsp) == FMOD_OK
+		&& g_tga_world_dsp) {
+		FMOD_ChannelGroup_AddDSP(g_tga_world_group, FMOD_CHANNELCONTROL_DSP_TAIL,
+			g_tga_world_dsp);
+	} else {
+		g_tga_world_dsp = nullptr;
+	}
+	return g_tga_world_group;
+}
+
 
 static FMOD_DSP_DESCRIPTION g_tga_dsp_desc{};
 

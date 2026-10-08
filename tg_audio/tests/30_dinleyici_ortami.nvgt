@@ -43,6 +43,26 @@ sound_environment_add_material(MAT, 1.0, 0.0, 0.0, 0.0, 0.0);
 sound_environment_set_strength_model(20000.0, 150.0);
 }
 
+/* A sound with NO POSITION, which is how the player's own clap, gun shot and
+item-use sound are played: they arrive from the server and go through
+play_stationary_extended. The medium has to reach them, and while it lived in
+the spatialiser it could not - a DSP is only created once a sound is
+positioned. */
+void render_stationary(string ad, double kesim, bool arayuz)
+{
+check(tga_engine_init_offline("out/30_" + ad + ".wav"), "NRT init " + ad);
+kur_ortam();
+sound_environment_set_listener_medium(kesim, 0.5);
+tga_set_listener(0, 0, 0, 0);
+sound s;
+s.load(SES);
+s.volume = 0.0;
+s.interface_sound = arayuz;
+s.play();
+tga_render(600);
+tga_engine_shutdown();
+}
+
 /* A source AT the listener, which is the case the whole report was about. */
 void render_dibimde(string ad, double kesim)
 {
@@ -84,6 +104,19 @@ render_dibimde("su_d0", 350.0);
 sahne iki derinlikte rendere ediliyor ki duzeltmenin ULASTIGI olculebilsin --
 "daha boguk oldu" bir iddia degil bir sayi olsun. */
 render_dibimde("su1343_d0", 1343.0);
+
+section("KONUMU OLMAYAN SES DE BOGULUYOR -- kendi alkisim, silahim, oge sesim");
+/* The reported bug. These play through play_stationary_extended, so they never
+get a spatialiser, and a per-sound filter could not touch them however the
+distance gate was written. */
+render_stationary("stat_kuru", 0.0, false);
+render_stationary("stat_su", 350.0, false);
+
+section("ARAYUZ SESI MUAF KALIYOR");
+/* The exemption, measured. A menu click is not in the world and must not be
+filtered; STW keeps ui_mix clear for the same reason. */
+render_stationary("arayuz_su", 350.0, true);
+println("   out/30_{stat_kuru,stat_su,arayuz_su}.wav uretildi");
 println("   out/30_{kuru_d0,su_d0,su1343_d0}.wav uretildi (python spektrumu okuyor)");
 
 section("GLOBAL, ses basina DEGIL");

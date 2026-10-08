@@ -1,0 +1,34 @@
+#pragma namespace sound upcoming
+#pragma plugin legacy_sound
+#pragma console
+
+/* legacy nin kapatma maliyeti. close() her seyi senkron yapiyor
+(sound.cpp:1098): BASS_StreamFree, iplBinauralEffectRelease, mixer silme --
+bekleyen liste ve tur siniri YOK. Yani BASS in serbest birakmasi da yavassa
+ayni donma legacy de de var. */
+
+void olc(int adet)
+{
+sound@[] s(adet);
+for (int i=0;i<adet;i++)
+{
+@s[i]=sound();
+s[i].load("audio/tone440_st_48k_10s.wav");
+s[i].volume=-50.0;
+double a=6.2831853*i/(adet>0?adet:1);
+s[i].set_position(0,0,0, 20*sin(a), 20*cos(a), 0, 0, 1, 1);
+s[i].play();
+}
+wait(400);
+uint64 t0=ticks();
+for (int i=0;i<adet;i++) s[i].close();
+uint64 kapat=ticks()-t0;
+println("  "+adet+" ses:  close() dongusu "+kapat+" ms");
+}
+
+void main()
+{
+println("legacy_sound kapatma maliyeti:");
+olc(1); olc(50); olc(200); olc(800);
+println("bitti");
+}

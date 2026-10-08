@@ -1,0 +1,54 @@
+#pragma namespace sound upcoming
+#pragma plugin legacy_sound
+#pragma console
+
+/* THE CONTROL for the legacy step measurement.
+ *
+ * The moving source measured a sample-to-sample jump 4.3 times the signal's
+ * own per-sample slope, and the claim is that those jumps are legacy's gain
+ * stepping 0.8 dB at each integer distance crossing. Three things could fake
+ * that: the detector's frequency assumption, a dropout in legacy's real-time
+ * capture, or an arithmetic mistake of mine.
+ *
+ * This removes the cause while keeping everything else. The source sits STILL,
+ * so floor(distance) never changes and the gain never steps - but the material,
+ * the capture path, the duration and the detector are identical. A clean
+ * reading here means the instrument does not manufacture steps, and the moving
+ * result is the engine. A dirty reading here means the instrument does, and
+ * nothing measured with it so far can be trusted.
+ *
+ * The distance is deliberately NOT an integer and not near one: 6.5 units sits
+ * squarely between crossings, so even jitter in the position would not tip
+ * floor() over. */
+
+const int SURE_MS = 4000;
+const int ADIM_MS = 10;
+
+void main()
+{
+bool hrtf = true;
+for (uint i = 0; i < ARGS.length(); i++) if (ARGS[i] == "nohrtf") hrtf = false;
+sound_global_hrtf = hrtf;
+
+sound@ s = sound();
+if (!s.load("audio/tone110_st_48k_10s.wav")) { println("yuklenemedi"); return; }
+s.volume = 0.0;
+s.set_hrtf(hrtf);
+s.set_position(0, 0, 0, 6.5, 0, 0, 0, 1, 1);
+
+string yol = hrtf ? "out/legacy_sabit_hrtf.wav" : "out/legacy_sabit_pan.wav";
+if (!sound_capture_start(yol, 10)) { println("yakalama baslamadi"); return; }
+s.play();
+
+/* set_position is called at the same rate as the moving probe, with the same
+value every time: the per-frame call itself is part of what is being
+controlled for, in case re-applying a gain is what produces the step. */
+int adim = SURE_MS / ADIM_MS;
+for (int i = 0; i < adim; i++)
+{
+s.set_position(0, 0, 0, 6.5, 0, 0, 0, 1, 1);
+wait(ADIM_MS);
+}
+sound_capture_stop();
+println("hrtf " + (hrtf ? "ACIK" : "kapali") + " sabit 6.5 birim -> " + yol);
+}

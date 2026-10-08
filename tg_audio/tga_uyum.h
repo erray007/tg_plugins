@@ -143,6 +143,35 @@ static void tga_sound_set_occlusion(tga_sound* s, double hz) {
  * game, a listener at z=-24 under water had a cutoff of 150 Hz - the floor -
  * and the sound was still not muffled enough, which is the right answer from a
  * filter that has run out of range. Water does not only filter, it blocks. */
+/* WORLD OR INTERFACE, set by the script. The engine cannot tell them apart:
+tg plays its own footsteps and its menu clicks through the same pool and the
+same stationary call, so the only thing that knows is the caller.
+
+The game decides it by whether an environment fx list was supplied - world
+calls pass fx_at(me.x,me.y,me.z) and interface calls pass null - which is a
+convention already in that code rather than one invented here. */
+static void tga_sound_set_interface(tga_sound* s, bool v) {
+	if (!s) return;
+	if (s->arayuz == v) return;
+	s->arayuz = v;
+	/* A sound already on a channel is moved, so the flag works after play()
+	as well as before it. */
+	if (s->channel) {
+		FMOD_CHANNELGROUP* grup = v ? nullptr : tga_world_group();
+		if (!v && !grup) return;
+		if (v) {
+			FMOD_CHANNELGROUP* master = nullptr;
+			if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) == FMOD_OK && master)
+				FMOD_Channel_SetChannelGroup(s->channel, master);
+		} else {
+			FMOD_Channel_SetChannelGroup(s->channel, grup);
+		}
+	}
+}
+static bool tga_sound_get_interface(tga_sound* s) {
+	return s ? s->arayuz : false;
+}
+
 static void tga_sound_set_occlusion_db(tga_sound* s, double db) {
 	if (!s || !s->space) return;
 	float g = 1.0f;

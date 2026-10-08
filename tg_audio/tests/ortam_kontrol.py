@@ -190,6 +190,26 @@ def main():
                 "(1343 -> %.5f, 350 -> %.5f, oran %.3f)"
                 % (orta, su, su / orta if orta else 0))
 
+    """THE REPORTED BUG. The player's own clap, gun shot and item-use sound are
+    played with no position, so they never get a spatialiser - and while the
+    medium lived there, nothing could reach them. Measured on a sound that
+    never calls set_position."""
+    sk = renk("out/30_stat_kuru.wav")
+    ss = renk("out/30_stat_su.wav")
+    kontrol("konumsuz ses: iki dosya da okundu", sk is not None and ss is not None)
+    if sk is not None and ss is not None:
+        kontrol("KONUMU OLMAYAN ses de boguluyor", ss < sk * 0.25,
+                "(renk %.5f -> %.5f, oran %.4f)" % (sk, ss, ss / sk if sk else 0))
+
+    """The exemption. An exemption nothing checks is one that quietly stops
+    working, and the user asked for it by name: the volume-change sounds must
+    not be muffled."""
+    az = renk("out/30_arayuz_su.wav")
+    kontrol("arayuz dosyasi okundu", az is not None)
+    if az is not None and sk is not None:
+        kontrol("ARAYUZ sesi muaf, su altinda da kuru", az > sk * 0.8,
+                "(kuru %.5f -> arayuz %.5f)" % (sk, az))
+
     ikisi = renk("out/30_ikisi_su.wav")
     kontrol("global sahne okundu ve sessiz degil", ikisi is not None and ikisi > 0.0,
             "(renk %.5f)" % (ikisi or 0))
