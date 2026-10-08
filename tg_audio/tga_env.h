@@ -171,6 +171,33 @@ static tga_occ_result tga_env_query(float lx, float ly, float lz,
 		std::lock_guard<std::mutex> lock(g_tga_env_mutex);
 		araliklar.reserve(g_tga_env_walls.size());
 		for (const auto& w : g_tga_env_walls) {
+			/* A BOX CONTAINING BOTH ENDPOINTS IS NOT BETWEEN THEM.
+			
+			The game's maps open with a world shell (mainmap.dat line 1):
+			    wall:-100000:100000:-100000:100000:-100000:100000:walls
+			Clipped to the segment, such a box is entered at t=0 and left at
+			t=len, so the WHOLE distance counts as path through material -
+			measured at 7.06 octaves, the floor, for a source 30 units away in
+			completely open air, and growing with distance so that simply
+			moving changed the muffling. The user heard it as the sound going
+			strange on camera movement.
+			
+			king guarded this and this engine did not. The game's own comment
+			says such shells "never sit between a listener and a source in
+			practice" - true BECAUSE king skipped them, so it recorded the
+			conclusion rather than the mechanism.
+			
+			A convex box containing both ends contains the entire segment, so
+			there is no crossing to charge for: this is not an approximation. */
+			const bool l_ic = (lx >= w.minx && lx <= w.maxx &&
+			                   ly >= w.miny && ly <= w.maxy &&
+			                   lz >= w.minz && lz <= w.maxz);
+			if (l_ic) {
+				const bool s_ic = (sx >= w.minx && sx <= w.maxx &&
+				                   sy >= w.miny && sy <= w.maxy &&
+				                   sz >= w.minz && sz <= w.maxz);
+				if (s_ic) continue;
+			}
 			float t0, t1;
 			if (!tga_env_ray_box(lx, ly, lz, dx, dy, dz, w, len, t0, t1)) continue;
 			if (t0 < 0.0f) t0 = 0.0f;

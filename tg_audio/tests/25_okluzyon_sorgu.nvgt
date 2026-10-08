@@ -143,6 +143,37 @@ sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
 check(olc(0,0,0, 12,0,0) > 0.0, "ust sinirin icinde oklüzyon var");
 check(olc(0,0,0, 20,0,0) == 0.0, "ust sinirin otesinde oklüzyon yok");
 
+section("KABUK: ikisini birden iceren kutu SAYILMAZ");
+kur();
+/* The game's maps open with exactly this (mainmap.dat line 1):
+     wall:-100000:100000:-100000:100000:-100000:100000:walls
+a box enclosing the entire world, whose material is the weakest one there is.
+
+With the ray clipped to the segment, a box containing BOTH endpoints is
+entered at t=0 and left at t=len - so the WHOLE distance counts as path
+through material. At 0.047 octaves per unit that is 1.4 octaves for a source
+30 units away, in completely open air, growing with distance so that moving
+changes the muffling. The user heard exactly that: "it adds muffling in open
+space, the sound goes strange when I move the camera".
+
+king guarded this ("Skip walls that enclose both listener and source") and
+this engine did not. The game's own comment says such shells "never sit
+between a listener and a source in practice" - which was true BECAUSE king
+skipped them; it recorded the conclusion, not the mechanism. */
+sound_environment_add_wall(-100000, 100000, -100000, 100000, -100000, 100000, MAT, 99);
+double kabuk = olc(0,0,0, 30,0,0);
+println("   dunyayi kapsayan kabuk: " + kabuk + " oktav (beklenen 0)");
+check(kabuk == 0.0, "ikisini birden iceren kutu okluzyon URETMIYOR");
+
+/* And the skip must not swallow a real wall: the same scene with a slab in
+the way still has to occlude, or the guard would have turned occlusion off
+altogether. */
+sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
+double kabuk_ve_duvar = olc(0,0,0, 30,0,0);
+println("   kabuk + gercek duvar: " + kabuk_ve_duvar + " oktav (beklenen 1.0)");
+check(kabuk_ve_duvar > 0.95 && kabuk_ve_duvar < 1.05,
+  "kabuk atlanirken gercek duvar hala sayiliyor");
+
 section("ROLLOFF: derinlik de boguyor");
 sound_environment_reset();
 /* The half of the model tg never had: once something is in the way, every
