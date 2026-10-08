@@ -232,21 +232,17 @@ static void tga_set_default_pack_kp(tga_mapk_pack* p) { tga_set_default_pack_bas
 /* Loads from the pack. Still counted, because the STREAMING part is not
  * implemented - the data is decoded from memory rather than streamed from
  * disk, which costs memory on long music tracks and nothing else. */
+/* ARTIK SAPLAMA DEGIL: gercekten akitiyor. stream() cagiran ZORLUYOR, esik ne
+derse desin -- cagiran bunun muzik ya da ortam sesi oldugunu biliyor. */
 static bool tga_oyun_stream_vp(tga_sound* s, const std::string& dosya, tga_virtual_pack* p) {
-	tga_stub_hit("sound.stream(pack)");
-	return s ? s->load_pack(dosya, p) : false;
+	return s ? s->load_pack(dosya, p, true) : false;
 }
 static bool tga_oyun_stream_kp(tga_sound* s, const std::string& dosya, tga_mapk_pack* p) {
-	tga_stub_hit("sound.stream(pack)");
-	return s ? s->load_pack(dosya, p) : false;
+	return s ? s->load_pack(dosya, p, true) : false;
 }
 
 static bool tga_oyun_stream(tga_sound* s, const std::string& dosya) {
-	tga_stub_hit("sound.stream");
-	/* Streaming is not implemented, but a plain path can still be loaded, so
-	the sound is audible rather than absent. The difference that remains is
-	memory use, not behaviour. */
-	return s ? s->load(dosya) : false;
+	return s ? s->stream_file(dosya) : false;
 }
 
 /* No longer a stub: it loops. Kept as a thin adapter rather than registered

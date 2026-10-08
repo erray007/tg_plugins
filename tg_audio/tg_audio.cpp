@@ -411,6 +411,28 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_get_nyquist_clamp()", asFUNCTION(tga_get_nyquist_clamp), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_biquad_dump(const string &in yol, double fc, double q, double ton_hz)", asFUNCTION(tga_biquad_dump), asCALL_CDECL);
 	e->RegisterGlobalFunction("void sound_environment_set_distance_gate(float en_az, float en_cok = 0)", asFUNCTION(tga_env_set_distance_gate), asCALL_CDECL);
+	/* AKIS ESIGI, bayt: bu boyuttan buyuk dosyalar akitiliyor. Olculdu --
+	5.6 MB lik bir ortam sesi tam cozulurken 806 ms, 300 farkli dosya 18.4
+	saniye. 0 = hic akitma (eski davranis), cok buyuk bir deger = her seyi akit.
+	Sayaclar esigin gercekten ne yaptigini gosteriyor, tahmin yerine. */
+	e->RegisterGlobalFunction("void sound_set_stream_threshold(double bayt)", asFUNCTION(tga_set_stream_threshold), asCALL_CDECL);
+	e->RegisterGlobalFunction("double sound_get_stream_threshold()", asFUNCTION(tga_get_stream_threshold), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_stream_count()", asFUNCTION(tga_stream_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_sample_count()", asFUNCTION(tga_sample_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_reset_stream_counts()", asFUNCTION(tga_reset_stream_counts), asCALL_CDECL);
+	/* CANLI AKIS SAYISI. Aclik sayaci DENENDI VE ELENDI: FMOD'un starving /
+	percentbuffered alanlari yerel dosya akislarinda kor (tga_engine.h'de
+	olculmus sayilar). Bu sayi dogrulandi -- kirk akista 40, kapatinca 0 okur,
+	ki birakilmis bir tutamacin defterde kalmadiginin da kaniti. */
+	e->RegisterGlobalFunction("uint sound_stream_live()", asFUNCTION(tga_stream_live), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_reset_stream_health()", asFUNCTION(tga_reset_stream_health), asCALL_CDECL);
+	/* Payi buyutmek icin kol -- pesinen buyutulmuyor, sayilar yeterli olup
+	olmadigini soyluyor. */
+	e->RegisterGlobalFunction("void sound_set_stream_buffer_ms(double ms)", asFUNCTION(tga_set_stream_buffer_ms), asCALL_CDECL);
+	/* YALNIZ TEST ICIN: NRT'de senkron akisi kapatmak aclik sayacini
+	kanitlanabilir kiliyor. Oyun bunu cagirmaz. */
+	e->RegisterGlobalFunction("void tga_set_nrt_sync_streams(bool)", asFUNCTION(tga_set_nrt_sync_streams), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_get_nrt_sync_streams()", asFUNCTION(tga_get_nrt_sync_streams), asCALL_CDECL);
 	/* THE LISTENER'S OWN MEDIUM: one lowpass for every world sound, because it
 	is a property of the ears and not of any path. STW does the same thing on a
 	bus (game_mix + src_mix[0..9] get "$slp:lowpass:350:0:0.5", ui_mix does

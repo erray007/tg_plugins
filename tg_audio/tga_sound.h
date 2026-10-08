@@ -23,6 +23,91 @@ static float tga_db_to_linear(double db) {
 	return (float)pow(10.0, db / 20.0);
 }
 
+/* AKIS ESIGI, bayt. Bu boyuttan BUYUK dosyalar akitiliyor, kucukler tam
+cozulup bellege aliniyor.
+
+Neden bir esik ve neden her sey degil: akis da bedava degil, her akis mixer
+ipliginde cozuluyor ve FMOD akis basina arabellek ayiriyor -- 2.6 KB'lik bir
+adim sesi bir kez cozulup saklanmaya daha uygun. Neden her sey de degil:
+
+    bearhit.ogg          2.6 KB      685 us
+    flameburst...hit1    19.3 KB    3753 us
+    birds3.ogg            5.6 MB  806563 us    <- 0.8 SANIYE
+    300 farkli dosya                18413 ms   <- harita gecisi
+
+Deger SCRIPT'in, bu projede her materyal gibi. 0 = hic akitma,
+0xFFFFFFFFFFFFFFFF = her seyi akit. */
+static std::atomic<unsigned long long> g_tga_akis_esigi{64 * 1024};
+static void tga_set_stream_threshold(double bayt) {
+	g_tga_akis_esigi.store(
+		(bayt > 0.0) ? (unsigned long long)bayt : 0ull, std::memory_order_relaxed);
+}
+static double tga_get_stream_threshold() {
+	return (double)g_tga_akis_esigi.load(std::memory_order_relaxed);
+}
+/* Kac ses akitildi, kac tanesi tam cozuldu -- esigin gercekten ne yaptigini
+gormek icin, tahmin etmek yerine. */
+static std::atomic<unsigned int> g_tga_akis_sayisi{0};
+static std::atomic<unsigned int> g_tga_ornek_sayisi{0};
+static unsigned int tga_stream_count() {
+	return g_tga_akis_sayisi.load(std::memory_order_relaxed);
+}
+static unsigned int tga_sample_count() {
+	return g_tga_ornek_sayisi.load(std::memory_order_relaxed);
+}
+static void tga_reset_stream_counts() {
+	g_tga_akis_sayisi.store(0, std::memory_order_relaxed);
+	g_tga_ornek_sayisi.store(0, std::memory_order_relaxed);
+}
+
+/* ---- FMOD DOSYA GERI CAGRILARI: paketten akis ----
+ *
+ * legacy_sound'un sekli (sound.cpp:563, BASS_StreamCreateFileUser +
+ * BASS_FILEPROCS): FMOD ne isterse o ARALIK okunup YALNIZ o aralik
+ * cozuluyor. Boylece ne tam cozme var, ne tam sifre cozme, ne de ses basina
+ * dosya kopyasi -- kirkinci es zamanli akista coken sey o kopyaydi.
+ *
+ * KAYNAGIN SAHIBI FMOD'UN TUTAMACI. useropen ayiriyor, userclose
+ * birakiyor, yani omru tam olarak FMOD sesinin omru -- ki onemli olan bu,
+ * cunku burada bir ses g_tga_pending uzerinden kendi tga_sound'undan uzun
+ * yasayabiliyor. Bizim tarafta hicbir seyin ayakta kalmasi gerekmiyor. */
+static FMOD_RESULT F_CALL tga_dosya_ac(const char* ad, unsigned int* boyut,
+	void** tutamac, void* kullanici) {
+	tga_pack_base* pack = (tga_pack_base*)kullanici;
+	if (!pack || !ad || !boyut || !tutamac) return FMOD_ERR_FILE_NOTFOUND;
+	tga_pack_base::akis_kaynak* k = pack->akis_ac(ad);
+	if (!k) return FMOD_ERR_FILE_NOTFOUND;
+	*boyut = (unsigned int)k->boyut;
+	*tutamac = k;
+	return FMOD_OK;
+}
+
+static FMOD_RESULT F_CALL tga_dosya_kapat(void* tutamac, void*) {
+	delete (tga_pack_base::akis_kaynak*)tutamac;
+	return FMOD_OK;
+}
+
+/* FMOD konumu kendi takip ediyor degil -- okuma SIRALI, o yuzden konum
+kaynakta tutuluyor ve userseek onu tasiyor. */
+struct tga_akis_tutamac;
+
+static FMOD_RESULT F_CALL tga_dosya_oku(void* tutamac, void* arabellek,
+	unsigned int istenen, unsigned int* okunan, void*) {
+	tga_pack_base::akis_kaynak* k = (tga_pack_base::akis_kaynak*)tutamac;
+	if (!k || !okunan) return FMOD_ERR_INVALID_PARAM;
+	*okunan = tga_akis_oku(k, k->konum, arabellek, istenen);
+	k->konum += *okunan;
+	if (*okunan < istenen) return FMOD_ERR_FILE_EOF;
+	return FMOD_OK;
+}
+
+static FMOD_RESULT F_CALL tga_dosya_ara(void* tutamac, unsigned int konum, void*) {
+	tga_pack_base::akis_kaynak* k = (tga_pack_base::akis_kaynak*)tutamac;
+	if (!k) return FMOD_ERR_INVALID_PARAM;
+	k->konum = konum;
+	return FMOD_OK;
+}
+
 struct tga_sound {
 	int refcount;
 	FMOD_SOUND* snd;
@@ -66,7 +151,7 @@ struct tga_sound {
 	failing. The game mixes packed and loose material, and refusing a loose
 	file because a pack happens to be open would break the cases that work
 	today. */
-	bool load_pack(const std::string& p, tga_pack_base* pack) {
+	bool load_pack(const std::string& p, tga_pack_base* pack, bool zorla_akis = false) {
 		/* LAZY INIT, because the game never calls one.
 		
 		MEASURED: the game compiled against tg_audio and ran with NO SOUND AT
@@ -97,6 +182,28 @@ struct tga_sound {
 		few hundred sounds paid that a few hundred times. */
 		tga_pack_base* etkin = pack ? pack : g_tga_default_pack;
 		if (etkin && etkin->acik() && etkin->var(p)) {
+			/* AKIS: dosya geri cagrilariyla, hicbir sey okunmadan. FMOD
+			useropen'i cagiriyor ve kaynak oradan aciliyor; bu yolda bizim
+			tarafta ne tam okuma var ne tam sifre cozme. */
+			if (akis_mi(zorla_akis, etkin->boyut_tahmini(p))) {
+				FMOD_CREATESOUNDEXINFO ex{};
+				ex.cbsize = sizeof(ex);
+				ex.fileuseropen = tga_dosya_ac;
+				ex.fileuserclose = tga_dosya_kapat;
+				ex.fileuserread = tga_dosya_oku;
+				ex.fileuserseek = tga_dosya_ara;
+				ex.fileuserdata = etkin;
+				if (FMOD_System_CreateSound(g_tga_system, p.c_str(),
+					FMOD_LOOP_OFF | FMOD_2D | FMOD_CREATESTREAM, &ex, &snd) != FMOD_OK) {
+					snd = nullptr;
+					return false;
+				}
+				g_tga_akis_sayisi.fetch_add(1, std::memory_order_relaxed);
+				tga_akis_kaydet(snd);
+				path = p;
+				nesil = g_tga_generation;
+				return true;
+			}
 			std::vector<char> bellek;
 			if (!etkin->oku(p, bellek) || bellek.empty()) return false;
 			FMOD_CREATESOUNDEXINFO ex{};
@@ -104,29 +211,62 @@ struct tga_sound {
 			ex.length = (unsigned int)bellek.size();
 			/* FMOD_OPENMEMORY copies the buffer, so the decrypted bytes do not
 			have to outlive this call - which also means the plaintext is not
-			kept lying around for every loaded sound. A real streaming path
-			would need FMOD_OPENMEMORY_POINT and the buffer held, and that is
-			the next thing to add here. */
+			kept lying around for every loaded sound.
+
+			AND IT IS WHY STREAMING USES _OPENMEMORY RATHER THAN
+			_OPENMEMORY_POINT. _POINT would save that copy, but FMOD would then
+			read from OUR buffer for the sound's whole life - and a sound here
+			can OUTLIVE its tga_sound, because close() hands the handle to
+			g_tga_pending so a fade is not cut off. The buffer would die under
+			a streaming mixer thread. The copy costs one memcpy of COMPRESSED
+			bytes and removes the hazard. */
 			if (FMOD_System_CreateSound(g_tga_system, bellek.data(),
 				FMOD_LOOP_OFF | FMOD_2D | FMOD_OPENMEMORY, &ex, &snd) != FMOD_OK) {
 				snd = nullptr;
 				return false;
 			}
+			g_tga_ornek_sayisi.fetch_add(1, std::memory_order_relaxed);
 			path = p;
 			nesil = g_tga_generation;
 			return true;
 		}
+		/* A LOOSE FILE STREAMS FROM DISK and needs no buffer of ours at all.
+		Its size is read rather than guessed, so the same threshold decides. */
+		unsigned long long boyut = 0;
+		{
+			std::error_code ec;
+			const auto b = std::filesystem::file_size(p, ec);
+			if (!ec) boyut = (unsigned long long)b;
+		}
+		const bool akit_l = akis_mi(zorla_akis, boyut);
 		if (FMOD_System_CreateSound(g_tga_system, p.c_str(),
-			FMOD_LOOP_OFF | FMOD_2D, nullptr, &snd) != FMOD_OK) {
+			FMOD_LOOP_OFF | FMOD_2D | (akit_l ? FMOD_CREATESTREAM : 0),
+			nullptr, &snd) != FMOD_OK) {
 			snd = nullptr;
 			return false;
 		}
+		(akit_l ? g_tga_akis_sayisi : g_tga_ornek_sayisi)
+			.fetch_add(1, std::memory_order_relaxed);
+		if (akit_l) tga_akis_kaydet(snd);
 		path = p;
 		nesil = g_tga_generation;
 		return true;
 	}
 
-	bool load(const std::string& p) { return load_pack(p, nullptr); }
+	/* zorla = stream() asked for it explicitly; otherwise the threshold
+	decides from the size. A threshold of 0 never streams, which is how the
+	old behaviour is restored for a measurement. */
+	static bool akis_mi(bool zorla, unsigned long long boyut) {
+		if (zorla) return true;
+		const unsigned long long esik =
+			g_tga_akis_esigi.load(std::memory_order_relaxed);
+		return esik > 0 && boyut > esik;
+	}
+
+	bool load(const std::string& p) { return load_pack(p, nullptr, false); }
+	/* STREAM FORCES IT, whatever the threshold says: the caller knows this is
+	music or ambience. No longer a stub. */
+	bool stream_file(const std::string& p) { return load_pack(p, nullptr, true); }
 
 	bool close() {
 		/* FMOD_System_Close invalidates every sound and channel the system
@@ -136,7 +276,13 @@ struct tga_sound {
 		handle at teardown. Every accessor carries this guard through olu(),
 		including active() - which did not, so a sound reported itself active
 		with a dangling handle after a shutdown. */
-		if (olu()) { channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true; }
+		if (olu()) {
+			/* Nesil degismis: tutamaclar sarkiyor, FMOD cagrilmadan birakiliyor
+			-- ve defterden de dusuyorlar, yoksa yoklama olu bir isaretciyi
+			okur. */
+			tga_akis_sil(snd);
+			channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true;
+		}
 		/* NO DRAIN HERE EITHER, and this was the expensive one.
 
 		MEASURED on the device, closing every sound in one loop:
@@ -156,9 +302,16 @@ struct tga_sound {
 			the pending list so the fade is not cut off by its release. */
 			FMOD_CHANNEL* ch = channel;
 			stop();
-			if (snd) { g_tga_pending.push_back(tga_pending_release{ snd, nullptr, ch, 0 }); snd = nullptr; }
+			if (snd) {
+				tga_akis_sil(snd);
+				g_tga_pending.push_back(tga_pending_release{ snd, nullptr, ch, 0 });
+				snd = nullptr;
+			}
 		}
-		if (snd) { FMOD_Sound_Release(snd); snd = nullptr; }
+		/* Kanal yoksa dogrudan birakiliyor -- ve defterden DE dusuyor, yoksa
+		saglik yoklamasi birakilmis bir isaretciyi okur. Ustteki yol (kanal
+		varken) zaten pending'e verirken siliyor. */
+		if (snd) { tga_akis_sil(snd); FMOD_Sound_Release(snd); snd = nullptr; }
 		if (dsp) { tga_live_dsp_remove(dsp); FMOD_DSP_Release(dsp); dsp = nullptr; }
 		path.clear();
 		return true;

@@ -81,11 +81,15 @@ check(tga_stub_count("king_pack.open") == 0, "king_pack.open ARTIK saplama degil
 
 section("sound uyeleri");
 sound@ s = sound();
-/* stream() without a pack loads normally, so the sound is audible rather
-than absent - a silent game cannot show the artefact the capture exists to
-find. */
+/* stream() ARTIK SAPLAMA DEGIL, gercekten akitiyor: FMOD dosya geri
+cagrilariyla, legacy_sound'un sekli (sound.cpp:563 BASS_StreamCreateFileUser).
+Olculdu -- 5.6 MB lik bir ortam sesi tam cozulurken 806 ms, akitilirken 2 ms;
+300 farkli dosya 18.4 saniye yerine 0.65 saniye.
+Sayac SIFIR olmak zorunda: saplama sayaci bu projede "hangi yuzey hala
+yazilmadi" sorusunun cevabi, ve orada kalmasi isin yapildigini gizler. */
 check(s.stream("audio/tone440_st_48k_10s.wav"), "stream() yukluyor");
-check(tga_stub_count("sound.stream") == 1, "sound.stream sayildi");
+check(tga_stub_count("sound.stream") == 0, "sound.stream ARTIK SAPLAMA DEGIL");
+check(s.active, "akitilan ses aktif");
 s.volume = -20.0;
 s.set_position(10, 0, 0);
 s.pan = 0.25;

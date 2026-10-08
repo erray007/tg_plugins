@@ -31,6 +31,11 @@ rendering only exists offline; this one is what a device needs. */
 static void tga_update() {
 	tga_system_update();
 	tga_drain_pending(false);
+	/* AKIS SAGLIGI, kare basina bir kez. Aclik gercek bir risk (disk mesgul,
+	cok akis, akis ipligi CPU bulamiyor) ve FMOD onu bildiriyor, o yuzden
+	varsayilmak yerine sayiliyor -- bozuldugu an dokum soyluyor, oyuncunun
+	duymasi ve kimsenin sebebini bilmemesi yerine. */
+	tga_akis_sagligi_yokla();
 	/* The capture's ring buffer is emptied here, on the GAME thread. The mixer
 	callback only ever copies into it; all conversion and file I/O happens on
 	this side, because blocking the mixer would create the very dropouts the

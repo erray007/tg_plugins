@@ -84,7 +84,51 @@ struct tga_pack_base {
 	virtual bool oku(const std::string& ad, std::vector<char>& cik) = 0;
 	virtual bool var(const std::string& ad) = 0;
 	virtual void liste(std::vector<std::string>& cik) = 0;
+
+	/* ---- AKIS KAYNAGI: aralik okumasi, talep uzerine sifre cozme ----
+	 *
+	 * legacy_sound'un sekli (sound.cpp:563, BASS_StreamCreateFileUser +
+	 * BASS_FILEPROCS): hicbir sey tumden cozulmuyor, hicbir sey tumden
+	 * sifresi cozulmuyor, istenen ARALIK okunuyor. tga_sifre_coz bunun icin
+	 * zaten hazirdi -- "baslangic is the position of data[0] WITHIN THE
+	 * ENTRY" diyor ve o parametre bugune kadar her zaman sifirdi.
+	 *
+	 * Bir kaynak TEK bir ses tarafindan sahiplenilir ve onun omru boyunca
+	 * yasar; FMOD'un geri cagrilari onu okuyor. */
+	struct akis_kaynak {
+		std::FILE* f = nullptr;
+		/* Girdinin ilk baytinin DOSYA icindeki konumu. Klasor paketinde 0,
+		MAPK'ta girdinin ofseti. */
+		unsigned long long taban = 0;
+		unsigned long long boyut = 0;
+		/* Okuma SIRALI ve FMOD konumu bize soylemiyor, o yuzden kaynak
+		kendisi tutuyor; userseek onu tasiyor. */
+		unsigned long long konum = 0;
+		std::string sifre;
+		~akis_kaynak() { if (f) std::fclose(f); }
+	};
+
+	/* Kaynagi acar. Donen isaretcinin sahibi CAGIRAN. */
+	virtual akis_kaynak* akis_ac(const std::string& ad) = 0;
+	/* Esigin karar verebilmesi icin girdinin boyutu, dosyayi OKUMADAN.
+	Bilinmiyorsa 0 doner ve esik onu kucuk sayar. */
+	virtual unsigned long long boyut_tahmini(const std::string& ad) = 0;
 };
+
+/* Bir kaynaktan aralik okur ve YALNIZ o araligi cozer. Konum girdiye
+goredir, dosyaya degil. */
+static unsigned int tga_akis_oku(tga_pack_base::akis_kaynak* k,
+	unsigned long long konum, void* cik, unsigned int len) {
+	if (!k || !k->f || !cik || !len) return 0;
+	if (konum >= k->boyut) return 0;
+	const unsigned long long kalan = k->boyut - konum;
+	if ((unsigned long long)len > kalan) len = (unsigned int)kalan;
+	if (std::fseek(k->f, (long)(k->taban + konum), SEEK_SET) != 0) return 0;
+	const size_t okunan = std::fread(cik, 1, len, k->f);
+	if (okunan && !k->sifre.empty())
+		tga_sifre_coz((char*)cik, okunan, konum, k->sifre);
+	return (unsigned int)okunan;
+}
 
 /* ---- a directory of individually encrypted files ---- */
 struct tga_virtual_pack : tga_pack_base {
@@ -141,6 +185,31 @@ struct tga_virtual_pack : tga_pack_base {
 		configuration and not a reason to fail. */
 		if (!sifre.empty()) tga_sifre_coz(cik.data(), cik.size(), 0, sifre);
 		return true;
+	}
+
+	unsigned long long boyut_tahmini(const std::string& ad) override {
+		if (!open_ok) return 0;
+		std::error_code ec;
+		const auto b = std::filesystem::file_size(tam_yol(ad), ec);
+		return ec ? 0ull : (unsigned long long)b;
+	}
+
+	/* Klasor paketinde her girdi kendi dosyasi, yani taban 0 ve sifre
+	cozme konumu dosya konumuyla ayni. */
+	akis_kaynak* akis_ac(const std::string& ad) override {
+		if (!open_ok) return nullptr;
+		std::FILE* f = std::fopen(tam_yol(ad).c_str(), "rb");
+		if (!f) return nullptr;
+		std::fseek(f, 0, SEEK_END);
+		const long uzunluk = std::ftell(f);
+		if (uzunluk <= 0) { std::fclose(f); return nullptr; }
+		std::fseek(f, 0, SEEK_SET);
+		akis_kaynak* k = new akis_kaynak();
+		k->f = f;
+		k->taban = 0;
+		k->boyut = (unsigned long long)uzunluk;
+		k->sifre = sifre;
+		return k;
 	}
 
 	void liste(std::vector<std::string>& cik) override {
@@ -245,6 +314,28 @@ struct tga_mapk_pack : tga_pack_base {
 		the pack file. */
 		if (sifreli && !sifre.empty()) tga_sifre_coz(cik.data(), cik.size(), 0, sifre);
 		return true;
+	}
+
+	unsigned long long boyut_tahmini(const std::string& ad) override {
+		std::map<std::string, giris>::const_iterator it = tablo.find(ad);
+		return (it == tablo.end()) ? 0ull : (unsigned long long)it->second.size;
+	}
+
+	/* MAPK tek kaplayici dosya, yani taban girdinin ofseti ve sifre cozme
+	konumu GIRDIYE gore sayiliyor -- oku() ile ayni kural, orada 0 geciliyor
+	cunku tum girdi bir kerede okunuyor. */
+	akis_kaynak* akis_ac(const std::string& ad) override {
+		if (!open_ok) return nullptr;
+		std::map<std::string, giris>::const_iterator it = tablo.find(ad);
+		if (it == tablo.end()) return nullptr;
+		std::FILE* f = std::fopen(yol.c_str(), "rb");
+		if (!f) return nullptr;
+		akis_kaynak* k = new akis_kaynak();
+		k->f = f;
+		k->taban = it->second.offset;
+		k->boyut = it->second.size;
+		if (sifreli) k->sifre = sifre;
+		return k;
 	}
 
 	void liste(std::vector<std::string>& cik) override {

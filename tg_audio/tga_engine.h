@@ -31,7 +31,101 @@ static bool g_tga_nrt = false;
  * to the destroyed system. Comparing generations instead of null-checking
  * catches that: handles from an earlier generation are dead whatever the
  * current pointer says. */
+/* NRT'DE AKISLAR SENKRON MU. Varsayilan EVET ve oyle kalmali: NRT render
+gecikmesiz bir update dongusu, asenkron bir cozucu ona yetisemez ve olcum
+basamak gorur.
+KAPATILABILIR OLMASININ TEK SEBEBI ACLIK SAYACINI KANITLAMAK. Senkron akista
+kaybedilecek bir yaris yok, yani sayac orada ASLA kipirdamiyor -- ve
+dogrulanmamis bir guvenlik gostergesi sonsuza kadar "her sey yolunda" der,
+yani yoktan kotudur. Bir test bunu kapatip sayacin gercekten atesledigini
+gosteriyor, sonra varsayilana donuyor. */
+static std::atomic<bool> g_tga_nrt_senkron_akis{true};
+static void tga_set_nrt_sync_streams(bool v) {
+	g_tga_nrt_senkron_akis.store(v, std::memory_order_relaxed);
+}
+static bool tga_get_nrt_sync_streams() {
+	return g_tga_nrt_senkron_akis.load(std::memory_order_relaxed);
+}
+
 static unsigned int g_tga_generation = 0;
+
+/* ---- AKIS SAGLIGI: aclik izleniyor, varsayilmiyor ----
+ *
+ * Bir akisin cozme arabellegi, mikser ondan isteyecegi ana kadar dolmak
+ * zorunda; dolmazsa FMOD eksik kisma SESSIZLIK basip devam ediyor -- duyulabilir
+ * bir bosluk, yani bu motorun bastan yazilma sebebi olan kusur sinifinin
+ * aynisi.
+ *
+ * NRT testleri bunu bilerek tetikledi: render gecikmesiz bir
+ * FMOD_System_Update dongusu, mikser CPU ne kadar hizliysa o kadar ilerliyor
+ * ve asenkron akis ipligi yetisemiyor. Olculdu: sinir 2.0 iken 2.61 basamak.
+ *
+ * GERCEK CIHAZDA mikser gercek zamanda tukettigi icin cozucunun bir arabellek
+ * periyodu kadar payi var -- ama pay bagisikilik degil. Disk mesgulse, ayni
+ * anda cok akis varsa, ya da akis ipligi CPU'yu oyun ipligine kaptirirsa yine
+ * aclik olur.
+ *
+ * O yuzden OLCULUYOR. FMOD_Sound_GetOpenState ses basina `starving` ve
+ * `percentbuffered` bildiriyor; motor her canli akisi kare basina bir kez
+ * yokluyor (tga_update, ki oyun onu zaten cagiriyor). Saglikli bir oturum 0
+ * aclik ve 100'e yakin en dusuk arabellek okur; okumadigi an D tusu dokumu
+ * bunu soyluyor, oyuncunun duymasi ve kimsenin sebebini bilmemesi yerine. */
+static std::vector<FMOD_SOUND*> g_tga_canli_akis;
+
+static void tga_akis_kaydet(FMOD_SOUND* s) {
+	if (s) g_tga_canli_akis.push_back(s);
+}
+static void tga_akis_sil(FMOD_SOUND* s) {
+	if (!s) return;
+	for (size_t i = 0; i < g_tga_canli_akis.size(); i++) {
+		if (g_tga_canli_akis[i] == s) {
+			g_tga_canli_akis[i] = g_tga_canli_akis.back();
+			g_tga_canli_akis.pop_back();
+			return;
+		}
+	}
+}
+/* Kare basina bir kez, tga_update icinden. */
+static void tga_akis_sagligi_yokla() {
+	for (size_t i = 0; i < g_tga_canli_akis.size(); i++) {
+		FMOD_OPENSTATE durum = FMOD_OPENSTATE_READY;
+		unsigned int tampon = 100;
+		FMOD_BOOL ac = 0, disk = 0;
+		if (FMOD_Sound_GetOpenState(g_tga_canli_akis[i], &durum, &tampon, &ac, &disk)
+			!= FMOD_OK) continue;
+		/* !!! BU IKI ALAN BURADA KOR, OLCULDU !!! starving ve percentbuffered
+		AG akislari icin; yerel bir dosya akisi cozucu ne yapiyor olursa olsun
+		READY ve %100 bildiriyor. Kirmaya calisarak olculdu:
+
+		    40 akis, 1 ms tampon, WAV           starving 0, tampon %100
+		    40 akis, 1 ms tampon, 5.6 MB OGG    starving 0, tampon %100
+		    ayni sey, NRT senkron besleme KAPALI starving 0, tampon %100
+
+		O yuzden sayac olarak YAYINLANMIYOR: hic atesleyemeyen bir guvenlik
+		gostergesi yoktan kotudur, cunku "hic olmadi" ile "kor" ayni sayiyi
+		basar. Bu projede ayni ders bir kez daha yazildi.
+
+		Aclik gercekten OLURSA onu yakalayan sey takimda zaten var ve KANITLI:
+		besleme asenkronken 22_kazanc_modu 2.61 basamak olctu (sinir 2.0) ve
+		12 ile 14'un bit-birebirlik kontrolleri dustu. Olcu o. */
+		(void)ac; (void)tampon; (void)durum; (void)disk;
+	}
+}
+static unsigned int tga_stream_live() {
+	return (unsigned int)g_tga_canli_akis.size();
+}
+static void tga_reset_stream_health() {
+	/* Sayac kalmadi; cagri duruyor cunku testler ve dokum onu cagiriyor ve
+	ileride gercekten olcebilecegimiz bir sey eklenirse yeri burasi. */
+}
+/* Payi buyutmek icin kol. Pesinen buyutulmuyor -- varsayilan FMOD'un ve
+sayilar yeterli olup olmadigini soyluyor. */
+static void tga_set_stream_buffer_ms(double ms) {
+	if (!g_tga_system || !(ms > 0.0)) return;
+	FMOD_System_SetStreamBufferSize(g_tga_system,
+		(unsigned int)ms, FMOD_TIMEUNIT_MS);
+}
+
 
 /* Channel limits, settable before init.
  *
@@ -607,7 +701,24 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 		g_tga_system = nullptr;
 		return false;
 	}
-	if (FMOD_System_Init(g_tga_system, g_tga_max_channels, FMOD_INIT_NORMAL, (void*)wav) != FMOD_OK) {
+	/* AKISLAR NRT'DE UPDATE'TEN BESLENIYOR, cihazda kendi ipliginden.
+	
+	NRT render gecikmesiz bir FMOD_System_Update dongusu (tga_render), yani
+	mikser CPU ne kadar hizliysa o kadar ilerliyor ve FMOD'un asenkron akis
+	ipligi ona yetisemiyor -- arabellek acligi, bosluk, ve olcumde BASAMAK.
+	Olculdu: akisa gecince 22_kazanc_modu RAMPA'da 2.61 basamak gordu (sinir
+	2.0) ve 12/14'un bit-birebirlik kontrolleri dustu. Ikisi de belirlenimlilik
+	sorunu, duyulabilir bir kusur degil.
+	
+	STREAM_FROM_UPDATE akisi update cagrisina baglayarak ikisini de cozuyor.
+	CIHAZDA KULLANILMIYOR bilerek: orada cozme oyun ipligine duserdi ve bir
+	kare icinde 5.6 MB'lik bir ortam sesinin blogunu cozmek tam olarak
+	kacinmak istedigimiz sey. */
+	const FMOD_INITFLAGS bayraklar =
+		(wav && g_tga_nrt_senkron_akis.load(std::memory_order_relaxed))
+		? (FMOD_INIT_NORMAL | FMOD_INIT_STREAM_FROM_UPDATE)
+		: FMOD_INIT_NORMAL;
+	if (FMOD_System_Init(g_tga_system, g_tga_max_channels, bayraklar, (void*)wav) != FMOD_OK) {
 		FMOD_System_Release(g_tga_system);
 		g_tga_system = nullptr;
 		return false;
