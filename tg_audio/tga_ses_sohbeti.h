@@ -69,37 +69,95 @@ static tga_microphone* tga_microphone_factory_device(int d) {
 
 /* ---- output and input device selection ----
  *
- * Stored so the options menu can read back what it wrote; FMOD is not told,
- * so changing the device has no effect yet. The game persists this in its
- * settings, and a setter that forgot would make the menu disagree with the
- * file. */
+ * The game has a menu for this (options.nvgt: two lists, a remembered index
+ * and a "test output device" button) and the engine used to answer with an
+ * empty array and an integer FMOD was never told about - so for a player with
+ * more than one audio device the menu did nothing.
+ *
+ * THE ENGINE IS BROUGHT UP IF IT IS NOT ALREADY: the menu can be opened before
+ * anything has played, and an enumeration that returns nothing because there
+ * is no system yet looks exactly like a machine with no devices. Same reason
+ * load() brings it up.
+ *
+ * In offline mode the answer is honest but small - the NRT wav writer is the
+ * output, so the list describes it and there is nothing to switch to. */
 static unsigned int g_tga_out_device = 0;
 static unsigned int g_tga_in_device = 0;
 
-static unsigned int tga_get_out_device() { return g_tga_out_device; }
-static void tga_set_out_device(unsigned int v) {
-	tga_stub_hit("sound_output_device(set)");
-	g_tga_out_device = v;
+static bool tga_cihaz_hazir() { return g_tga_system || tga_engine_init(); }
+
+static unsigned int tga_out_device_count() {
+	if (!tga_cihaz_hazir()) return 0;
+	int n = 0;
+	if (FMOD_System_GetNumDrivers(g_tga_system, &n) != FMOD_OK || n < 0) return 0;
+	return (unsigned int)n;
 }
-static unsigned int tga_out_device_count() { tga_stub_hit("sound_output_device_count"); return 0; }
+
+static unsigned int tga_in_device_count() {
+	if (!tga_cihaz_hazir()) return 0;
+	int n = 0, bagli = 0;
+	if (FMOD_System_GetRecordNumDrivers(g_tga_system, &n, &bagli) != FMOD_OK || n < 0) return 0;
+	return (unsigned int)n;
+}
+
+static unsigned int tga_get_out_device() {
+	if (g_tga_system) {
+		int d = 0;
+		if (FMOD_System_GetDriver(g_tga_system, &d) == FMOD_OK && d >= 0)
+			return (unsigned int)d;
+	}
+	return g_tga_out_device;
+}
+
+static void tga_set_out_device(unsigned int v) {
+	/* Stored even when FMOD refuses, so the menu and the settings file agree:
+	the game writes this index to disk and reads it back next launch, and a
+	setter that silently kept the old one would make the two disagree. */
+	g_tga_out_device = v;
+	if (!tga_cihaz_hazir()) return;
+	FMOD_System_SetDriver(g_tga_system, (int)v);
+}
+
 static unsigned int tga_get_in_device() { return g_tga_in_device; }
 static void tga_set_in_device(unsigned int v) {
-	tga_stub_hit("sound_input_device(set)");
+	/* Recording is not implemented yet, so this is remembered rather than
+	applied - and it is NOT counted as a stub, because the index is what the
+	menu needs and the recording that would consume it is a separate surface
+	with its own stub entry. */
 	g_tga_in_device = v;
 }
-static unsigned int tga_in_device_count() { tga_stub_hit("sound_input_device_count"); return 0; }
 
-/* An EMPTY array, not a null handle. The game indexes the result to build its
- * menu; null would crash it, and an empty list is the honest answer for a
- * device enumeration that does not exist yet. */
-static CScriptArray* tga_device_list() {
-	tga_stub_hit("sound_devices(list)");
+/* Shared by both listings: FMOD names a driver into a fixed buffer. */
+static CScriptArray* tga_cihaz_dizisi(bool giris) {
 	asIScriptEngine* e = g_tga_as_engine;
 	if (!e) return nullptr;
 	asITypeInfo* ti = e->GetTypeInfoByDecl("array<string>");
 	if (!ti) return nullptr;
-	return CScriptArray::Create(ti, (asUINT)0);
+	CScriptArray* a = CScriptArray::Create(ti, (asUINT)0);
+	if (!a) return nullptr;
+	const unsigned int n = giris ? tga_in_device_count() : tga_out_device_count();
+	char ad[512];
+	for (unsigned int i = 0; i < n; i++) {
+		ad[0] = 0;
+		FMOD_RESULT r;
+		if (giris) {
+			r = FMOD_System_GetRecordDriverInfo(g_tga_system, (int)i, ad, (int)sizeof(ad),
+				nullptr, nullptr, nullptr, nullptr, nullptr);
+		} else {
+			r = FMOD_System_GetDriverInfo(g_tga_system, (int)i, ad, (int)sizeof(ad),
+				nullptr, nullptr, nullptr, nullptr);
+		}
+		/* A driver that will not name itself still OCCUPIES ITS INDEX: the
+		menu selects by position, so skipping one would shift every device
+		after it and the player would pick the wrong one. */
+		std::string s = (r == FMOD_OK && ad[0]) ? ad : ("device " + std::to_string(i));
+		a->InsertLast(&s);
+	}
+	return a;
 }
+
+static CScriptArray* tga_device_list() { return tga_cihaz_dizisi(false); }
+static CScriptArray* tga_input_device_list() { return tga_cihaz_dizisi(true); }
 
 /* ---- recording the engine's output ----
  *

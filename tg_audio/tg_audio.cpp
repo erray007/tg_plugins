@@ -338,7 +338,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("uint get_sound_input_device() property", asFUNCTION(tga_get_in_device), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_input_device(uint) property", asFUNCTION(tga_set_in_device), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint get_sound_input_device_count() property", asFUNCTION(tga_in_device_count), asCALL_CDECL);
-	e->RegisterGlobalFunction("string[]@ get_sound_input_devices() property", asFUNCTION(tga_device_list), asCALL_CDECL);
+	/* CIKIS listesine baglanmisti -- saplamadan kalma bir kopyala-yapistir, ve
+	saplama ikisi icin de bos dizi dondurdugu surece gorunmezdi. */
+	e->RegisterGlobalFunction("string[]@ get_sound_input_devices() property", asFUNCTION(tga_input_device_list), asCALL_CDECL);
 
 	/* These forward to the REAL capture, so the game's own recording key can
 	produce a file to measure against the artefact's signature. */
