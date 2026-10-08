@@ -99,6 +99,20 @@ static float g_tga_env_min_distance = 2.0f;
 computing occlusion for a source that is already silent is work for nothing. */
 static float g_tga_env_max_distance = 0.0f;
 
+/* Whether set_position works occlusion out for itself.
+ *
+ * ON is right for a game that only hands the engine walls. But tg now computes
+ * it from the MAP's spatial index, where the geometry already lives and a walk
+ * costs 70 ns a cell against this list's 14 us at 1371 boxes - and it writes
+ * the answer to sound.occlusion_cutoff directly. Leaving the auto query on
+ * would then do that work twice and throw one answer away.
+ *
+ * The wall list stays registered regardless, because env_wall_blame reads it
+ * and that diagnostic is what found both the world shell and the sea's edge. */
+static bool g_tga_auto_occ = true;
+static void tga_set_auto_occlusion(bool a) { g_tga_auto_occ = a; }
+static bool tga_get_auto_occlusion() { return g_tga_auto_occ; }
+
 struct tga_occ_result {
 	/* Hz off the base, converted from the octaves the model accumulates, so
 	callers and tests keep speaking in frequencies. 0 still means NO FILTER AT

@@ -107,7 +107,7 @@ static bool tga_sound_set_position9(tga_sound* s,
 
 		The empty-list early-out keeps this free for a game that never adds a
 		wall, which is every caller until one does. */
-		if (tga_env_walls_total() > 0) {
+		if (g_tga_auto_occ && tga_env_walls_total() > 0) {
 			const tga_occ_result occ = tga_env_query(lx, ly, lz, sx, sy, sz);
 			/* Zero drop means no occlusion, and then the cutoff is left at
 			zero so the DSP bypasses the filter entirely rather than opening it

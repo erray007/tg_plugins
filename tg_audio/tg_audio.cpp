@@ -391,6 +391,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double sound_environment_occlusion_oct(double lx, double ly, double lz, double sx, double sy, double sz)", asFUNCTION(tga_env_occlusion_oct), asCALL_CDECL);
 	e->RegisterGlobalFunction("int sound_environment_wall_count(double lx, double ly, double lz, double sx, double sy, double sz)", asFUNCTION(tga_env_wall_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("int sound_environment_walls_total()", asFUNCTION(tga_env_walls_total), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_environment_set_auto_occlusion(bool)", asFUNCTION(tga_set_auto_occlusion), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_environment_get_auto_occlusion()", asFUNCTION(tga_get_auto_occlusion), asCALL_CDECL);
 	e->RegisterObjectMethod("sound", "void set_occlusion_cutoff(double) property", asFUNCTION(tga_sound_set_occlusion), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "double get_occlusion_cutoff() const property", asFUNCTION(tga_sound_get_occlusion), asCALL_CDECL_OBJFIRST);
 	e->RegisterGlobalFunction("void tga_set_occlusion_q(double)", asFUNCTION(tga_set_occlusion_q), asCALL_CDECL);
