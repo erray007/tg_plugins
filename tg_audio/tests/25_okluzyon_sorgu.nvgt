@@ -262,16 +262,25 @@ sound_environment_set_distance_gate(2.0, 40.0);
 sound_environment_add_wall(-100000, 100000.99, -100000, 100000.99, -100000, 100001, "kabuk", 1);
 sound_environment_add_wall(0, 500.99, 0, 500.99, -500, 0, "kabuk", 2);
 sound_environment_add_wall(-1000, 1000.99, -11, -0.01, -100, 0, "su", 5);
-double ayi = sound_environment_occlusion_oct(-3,-8,0, -10,0,0);
+/* The listener position is the one the game printed, not one chosen here:
+(-3,-25,0), which is OUTSIDE the water strip in y. So "either endpoint
+inside" does not apply and the ray genuinely crosses 11 units of the strip -
+which is why the containment guard alone changed nothing in game.
+What saves it is that both ends sit at z=0, the strip's TOP face: the sound
+travels through the air above the surface and never enters the water. */
+double ayi = sound_environment_occlusion_oct(-3,-25,0, -2,0,0);
 double ayi_kesim = (ayi > 0.0) ? (20000.0 * pow(2.0, -ayi)) : 0.0;
 println("   ayi: " + ayi + " oktav, kesim " + ayi_kesim + " Hz");
-check(ayi == 0.0, "gercek sahnede ayi okluzyon ALMIYOR (oyunda 150 Hz idi)");
+check(ayi == 0.0, "yuzeyin ustunden giden ses suya girmiyor (oyunda 150 Hz idi)");
 
 /* And the scene must still occlude something real: a wood wall dropped
 between the two, with all three big boxes still present. */
 sound_environment_add_material("ahsap", 1.219, 0.0, 0.0, 0.0375, 0.0);
-sound_environment_add_wall(-7, -6, -20, 20, -5, 5, "ahsap", 9);
-double ayi2 = sound_environment_occlusion_oct(-3,-8,0, -10,-8,0);
+/* Placed so neither endpoint is inside it and the two are far enough apart to
+clear the 2 unit gate - the first attempt put the wall ON the listener and made
+the control pass for the wrong reason, then fail for the right one. */
+sound_environment_add_wall(-10, 10, -16, -15, -5, 5, "ahsap", 9);
+double ayi2 = sound_environment_occlusion_oct(-3,-25,0, -3,-5,0);
 println("   arada ahsap duvar varken: " + ayi2 + " oktav");
 check(ayi2 > 0.5, "gercek sahnede gercek duvar hala boguyor");
 

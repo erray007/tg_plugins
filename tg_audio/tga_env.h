@@ -124,10 +124,21 @@ static bool tga_env_ray_box(float ox, float oy, float oz,
 	const float mx[3] = { w.maxx, w.maxy, w.maxz };
 	for (int i = 0; i < 3; i++) {
 		if (fabsf(d[i]) < 1e-9f) {
-			/* Parallel to this slab: either inside it for the whole segment or
-			outside for all of it. Running ALONG a face lands here, and it is
-			why the union below exists. */
-			if (o[i] < mn[i] || o[i] > mx[i]) return false;
+			/* Parallel to this slab, and the bound is HALF-OPEN: min counts as
+			inside, max does not.
+			
+			MEASURED IN THE GAME. The sea in the_deep_sea is a box spanning
+			z -100..0, and the player and a bear both stood at z=0 - on its top
+			face, with the sound travelling through the AIR above the surface.
+			With closed bounds 0 <= 0 put the whole ray "inside the water": 11
+			units of it, 15.5 octaves, clamped to 150 Hz, and a bear 25 units
+			away was inaudible. A surface is not a volume.
+			
+			Half-open bounds also make adjacent boxes tile with neither gap nor
+			overlap, which is what the game works around by hand with a 0.99
+			shave on x and y (map.nvgt:200 explains why) - and its z still gets
+			a flat +1, which is why z is the axis this surfaced on. */
+			if (o[i] < mn[i] || o[i] >= mx[i]) return false;
 			continue;
 		}
 		const float inv = 1.0f / d[i];
@@ -189,12 +200,14 @@ static tga_occ_result tga_env_query(float lx, float ly, float lz,
 			
 			A convex box containing both ends contains the entire segment, so
 			there is no crossing to charge for: this is not an approximation. */
-			const bool l_ic = (lx >= w.minx && lx <= w.maxx &&
-			                   ly >= w.miny && ly <= w.maxy &&
-			                   lz >= w.minz && lz <= w.maxz);
-			const bool s_ic = (sx >= w.minx && sx <= w.maxx &&
-			                   sy >= w.miny && sy <= w.maxy &&
-			                   sz >= w.minz && sz <= w.maxz);
+			/* Half-open, for the same reason as the slab test: standing ON a
+			box's top face is not being inside it. */
+			const bool l_ic = (lx >= w.minx && lx < w.maxx &&
+			                   ly >= w.miny && ly < w.maxy &&
+			                   lz >= w.minz && lz < w.maxz);
+			const bool s_ic = (sx >= w.minx && sx < w.maxx &&
+			                   sy >= w.miny && sy < w.maxy &&
+			                   sz >= w.minz && sz < w.maxz);
 			if (l_ic || s_ic) continue;
 			float t0, t1;
 			if (!tga_env_ray_box(lx, ly, lz, dx, dy, dz, w, len, t0, t1)) continue;
