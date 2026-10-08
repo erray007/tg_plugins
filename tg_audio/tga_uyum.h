@@ -101,58 +101,106 @@ static bool tga_sound_set_position9(tga_sound* s,
 	if (s->space) {
 		s->space->pan_step.store(pan_step, std::memory_order_relaxed);
 		s->space->volume_step.store(volume_step, std::memory_order_relaxed);
+		/* OCCLUSION IS THE ENGINE'S JOB. The game adds walls and moves things;
+		working out what is in the way belongs here, and the old engine's API
+		assumed the same (its env_apply_occlusion ran from set_position).
+
+		The empty-list early-out keeps this free for a game that never adds a
+		wall, which is every caller until one does. */
+		if (tga_env_walls_total() > 0) {
+			const tga_occ_result occ = tga_env_query(lx, ly, lz, sx, sy, sz);
+			/* Zero drop means no occlusion, and then the cutoff is left at
+			zero so the DSP bypasses the filter entirely rather than opening it
+			up - which is both cheaper and keeps it away from the one place a
+			biquad is not worth trusting. */
+			s->space->occ_cutoff.store(
+				(occ.freq_drop > 0.0f) ? (g_tga_env_base - occ.freq_drop) : 0.0f,
+				std::memory_order_relaxed);
+			s->space->occ_gain.store(
+				(occ.vol_drop > 0.0f) ? powf(10.0f, -occ.vol_drop / 20.0f) : 1.0f,
+				std::memory_order_relaxed);
+		} else {
+			s->space->occ_cutoff.store(0.0f, std::memory_order_relaxed);
+			s->space->occ_gain.store(1.0f, std::memory_order_relaxed);
+		}
 	}
 	return true;
+}
+
+/* The occlusion cutoff a sound should settle at, in Hz. Zero switches the
+ * filter off. Per sound, because occlusion is per path. */
+static void tga_sound_set_occlusion(tga_sound* s, double hz) {
+	if (s && s->space) {
+		s->space->occ_cutoff.store((float)((hz > 0.0) ? hz : 0.0),
+			std::memory_order_relaxed);
+	}
+}
+static double tga_sound_get_occlusion(tga_sound* s) {
+	return (s && s->space)
+		? (double)s->space->occ_cutoff.load(std::memory_order_relaxed) : 0.0;
 }
 
 static std::string tga_sound_loaded_filename(tga_sound* s) {
 	return (s && !s->olu()) ? s->path : std::string();
 }
 
-/* ---- sound environment: stubs ---- */
-static bool tga_env_add_wall(float, float, float, float, float, float,
-	const std::string&, int) {
-	tga_stub_hit("sound_environment_add_wall");
-	return false;
-}
+/* ---- sound environment: real, see tga_env.h ----
+ *
+ * These were stubs until now, and they were the biggest gap left: the game
+ * calls add_material, add_wall, reset and set_strength_model on every run, so
+ * doors and walls did nothing to the sound at all.
+ *
+ * The signatures changed with the model. Materials used to be an absorption /
+ * scattering / transmission triplet plus a strength, which suited the old
+ * engine's multiplicative-transmission approach; the model here charges the
+ * ray's LENGTH inside each box, so a material is a set of PER-UNIT rates. The
+ * game's env_mat wrapper is updated to match - there is no value in keeping a
+ * signature whose arguments the engine would have to invent meanings for. */
 static bool tga_env_add_platform(float, float, float, float, float, float,
 	const std::string&, int) {
+	/* A platform is a floor, and the query charges material along the DIRECT
+	path. Hearing a floor properly needs the vertical case and reflection,
+	which is separate work - so this still reports itself rather than
+	pretending a floor is a wall. */
 	tga_stub_hit("sound_environment_add_platform");
 	return false;
 }
-static bool tga_env_remove_wall(int) {
-	tga_stub_hit("sound_environment_remove_wall");
-	return false;
+static void tga_env_commit() {
+	/* Nothing is deferred: a wall is live the moment it is added. Kept so the
+	game's call site does not have to change, and counted as a stub because a
+	caller that believes commits are needed should learn they are not. */
+	tga_stub_hit("sound_environment_commit");
 }
-static bool tga_env_add_material(const std::string&, float, float, float, float,
-	float, float, float, float) {
-	tga_stub_hit("sound_environment_add_material");
-	return false;
+static bool tga_env_active() { return tga_env_walls_total() > 0; }
+static int tga_env_check_wall(float lx, float ly, float lz,
+	float sx, float sy, float sz) {
+	/* Superseded by wall_count, which is the same question asked plainly. */
+	return tga_env_wall_count(lx, ly, lz, sx, sy, sz);
 }
-static void tga_env_reset() { tga_stub_hit("sound_environment_reset"); }
-static void tga_env_commit() { tga_stub_hit("sound_environment_commit"); }
-static bool tga_env_active() { return false; }
-static int tga_env_check_wall(float, float, float, float, float, float) {
-	tga_stub_hit("sound_environment_check_wall");
-	return 0;
-}
-static void tga_env_strength_model(float, float) {
-	tga_stub_hit("sound_environment_set_strength_model");
-}
-/* These return TEXT the game prints in a diagnostic key. Saying so plainly is
- * better than an empty string, which would read as "no walls" rather than
- * "walls are not implemented". */
-static std::string tga_env_occlusion_info(float, float, float, float, float, float) {
-	tga_stub_hit("sound_environment_occlusion_info");
-	return "tg_audio: okluzyon henuz yok";
+static std::string tga_env_occlusion_info(float lx, float ly, float lz,
+	float sx, float sy, float sz) {
+	const tga_occ_result r = tga_env_query(lx, ly, lz, sx, sy, sz);
+	char buf[256];
+	const float kesim = (r.freq_drop > 0.0f)
+		? (g_tga_env_base - r.freq_drop) : 0.0f;
+	snprintf(buf, sizeof(buf),
+		"duvar %d  dusus %.0f Hz  kesim %.0f Hz%s  ses -%.1f dB",
+		r.wall_count, r.freq_drop, kesim,
+		(r.freq_drop > 0.0f) ? "" : " (SUZGEC KAPALI)", r.vol_drop);
+	return std::string(buf);
 }
 static std::string tga_env_sounds_debug() {
-	tga_stub_hit("sound_environment_sounds_debug");
-	return "tg_audio: ses ortami henuz yok";
+	char buf[128];
+	snprintf(buf, sizeof(buf), "kayitli duvar %d", tga_env_walls_total());
+	return std::string(buf);
 }
 static std::string tga_env_debug() {
-	tga_stub_hit("sound_environment_debug");
-	return "tg_audio: ses ortami henuz yok";
+	char buf[192];
+	snprintf(buf, sizeof(buf),
+		"taban %.0f Hz  zemin %.0f Hz  tavan %.0f Hz  kapi %.1f..%.1f birim",
+		g_tga_env_base, g_tga_env_floor, g_tga_env_freq_ceiling,
+		g_tga_env_min_distance, g_tga_env_max_distance);
+	return std::string(buf);
 }
 
 /* ---- the old engine's diagnostic counters ----

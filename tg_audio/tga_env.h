@@ -1,0 +1,306 @@
+/* Occlusion: how much material sits between the listener and a source.
+ *
+ * THE MODEL comes from STW (includes/map.nvgt occlusion_factors, values in
+ * includes/tile.nvgt), with one deliberate change.
+ *
+ *   base 20000 Hz, reduction ceiling 19850 so the cutoff floors at 150 Hz,
+ *   volume reduction ceiling 60 dB, nothing below 2 units of distance, and at
+ *   zero reduction the caller is told to switch the filter OFF rather than
+ *   park it near Nyquist - which the old engine had to learn: a biquad's
+ *   coefficients degrade there and the filter rings at its own resonance.
+ *
+ * THE CHANGE IS HOW THICKNESS ACCUMULATES. STW and City of Division walk a
+ * cell grid and charge each occluding CELL, which makes a 45 degree crossing
+ * cost twice a head-on one - where the path through the material is only 1.41
+ * times as long. Here the ray's LENGTH inside each box is charged, so
+ * thickness is exact: 1.0 head-on, 1.41 at 45 degrees, and less than either
+ * when the path only clips a corner. Material values are therefore PER UNIT OF
+ * LENGTH, not per wall.
+ *
+ * Length also settles the double-count the game documented
+ * (extra_functions.nvgt:205). A hole shares a border with the wall it sits in,
+ * and a ray CROSSING that border used to hit both boxes and pay each in full,
+ * which collapsed the cutoff to a third level nobody asked for. Paying for
+ * distance actually spent inside each box sums to the real thickness instead.
+ *
+ * THE REMAINING CASE is a ray running ALONG a shared face, which axis-aligned
+ * maps produce constantly - a path at exactly y=5 where one box ends and the
+ * next begins is inside both for its whole crossing. So the charge is over the
+ * UNION of the intervals, taking the strongest material where boxes overlap.
+ * Every unit of path is charged exactly once, structurally rather than by
+ * special case.
+ *
+ * THE ENGINE DEFINES NO MATERIALS. Names and values come from the script,
+ * because the game already keeps them there and a material list baked in here
+ * would be a second source of truth.
+ */
+
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+/* Per unit of path length, all of them. */
+struct tga_env_material {
+	float freq_per_unit = 0.0f;   /* Hz taken off the cutoff */
+	float vol_per_unit = 0.0f;    /* dB taken off the level */
+	/* The level is left alone until the cutoff has already dropped this far.
+	STW uses it so that water muffles long before it also quietens. */
+	float vol_start = 0.0f;
+	/* Charged per unit of the path REMAINING after the first occluder, which
+	is what makes occlusion depend on how deep behind the barrier the listener
+	is rather than only on the barrier. The game's complaint that "the lowpass
+	seemed to be applied independently of distance" was partly this missing. */
+	float rolloff_freq = 0.0f;
+	float rolloff_vol = 0.0f;
+};
+
+struct tga_env_wall {
+	float minx = 0, maxx = 0, miny = 0, maxy = 0, minz = 0, maxz = 0;
+	int id = -1;
+	tga_env_material mat;
+};
+
+static std::mutex g_tga_env_mutex;
+static std::vector<tga_env_wall> g_tga_env_walls;
+static std::unordered_map<std::string, tga_env_material> g_tga_env_materials;
+
+/* STW's numbers. The script can move them; these are what a game that says
+nothing gets, and they are chosen to match a shipped game rather than to be
+round. */
+static float g_tga_env_base = 20000.0f;
+static float g_tga_env_floor = 150.0f;
+static float g_tga_env_freq_ceiling = 19850.0f;
+static float g_tga_env_vol_ceiling = 60.0f;
+/* Below this there is no occlusion at all: at a unit or two the listener is
+effectively on top of the source and a wall between them is a geometry
+accident, not something to hear. STW gates the same way. */
+static float g_tga_env_min_distance = 2.0f;
+/* Zero means no upper gate. A game should set this to its audible range -
+computing occlusion for a source that is already silent is work for nothing. */
+static float g_tga_env_max_distance = 0.0f;
+
+struct tga_occ_result {
+	float freq_drop = 0.0f;   /* Hz off the base; 0 means NO FILTER AT ALL */
+	float vol_drop = 0.0f;    /* dB off the level */
+	int wall_count = 0;
+};
+
+/* Slab test, returning the segment's entry and exit along the ray.
+ *
+ * The interval is what the model needs, not a yes/no: a ray clipping a corner
+ * gets a short interval and so pays little, which is the whole point of
+ * charging length. */
+static bool tga_env_ray_box(float ox, float oy, float oz,
+	float dx, float dy, float dz, const tga_env_wall& w, float maxt,
+	float& t0, float& t1) {
+	float tn = 0.0f, tf = maxt;
+	const float o[3] = { ox, oy, oz };
+	const float d[3] = { dx, dy, dz };
+	const float mn[3] = { w.minx, w.miny, w.minz };
+	const float mx[3] = { w.maxx, w.maxy, w.maxz };
+	for (int i = 0; i < 3; i++) {
+		if (fabsf(d[i]) < 1e-9f) {
+			/* Parallel to this slab: either inside it for the whole segment or
+			outside for all of it. Running ALONG a face lands here, and it is
+			why the union below exists. */
+			if (o[i] < mn[i] || o[i] > mx[i]) return false;
+			continue;
+		}
+		const float inv = 1.0f / d[i];
+		float a = (mn[i] - o[i]) * inv;
+		float b = (mx[i] - o[i]) * inv;
+		if (a > b) std::swap(a, b);
+		if (a > tn) tn = a;
+		if (b < tf) tf = b;
+		if (tn > tf) return false;
+	}
+	if (tf <= 0.0f) return false;
+	t0 = tn;
+	t1 = tf;
+	return true;
+}
+
+/* One occlusion query along the straight segment from listener to source.
+ *
+ * The union is built by sorting every interval boundary and charging each
+ * elementary span once, at the strongest material covering it. That is O(n^2)
+ * in the number of INTERSECTING walls, which is a handful even on a dense map -
+ * and it is obviously correct, which matters more here than a sweep that is
+ * harder to read. */
+static tga_occ_result tga_env_query(float lx, float ly, float lz,
+	float sx, float sy, float sz) {
+	tga_occ_result r;
+	float dx = sx - lx, dy = sy - ly, dz = sz - lz;
+	const float len = sqrtf(dx * dx + dy * dy + dz * dz);
+	if (!(len > 0.0f)) return r;
+	if (len < g_tga_env_min_distance) return r;
+	if (g_tga_env_max_distance > 0.0f && len > g_tga_env_max_distance) return r;
+
+	const float inv = 1.0f / len;
+	dx *= inv; dy *= inv; dz *= inv;
+
+	struct aralik { float t0, t1; const tga_env_material* mat; };
+	std::vector<aralik> araliklar;
+	std::vector<float> sinirlar;
+
+	{
+		std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+		araliklar.reserve(g_tga_env_walls.size());
+		for (const auto& w : g_tga_env_walls) {
+			float t0, t1;
+			if (!tga_env_ray_box(lx, ly, lz, dx, dy, dz, w, len, t0, t1)) continue;
+			if (t0 < 0.0f) t0 = 0.0f;
+			if (t1 > len) t1 = len;
+			if (t1 <= t0) continue;
+			araliklar.push_back({ t0, t1, &w.mat });
+			sinirlar.push_back(t0);
+			sinirlar.push_back(t1);
+			r.wall_count++;
+		}
+		if (araliklar.empty()) return r;
+
+		std::sort(sinirlar.begin(), sinirlar.end());
+		float ilk_giris = araliklar[0].t0;
+		float en_guclu_rolloff_f = 0.0f, en_guclu_rolloff_v = 0.0f;
+		float en_guclu_vol_start = 0.0f;
+		for (const auto& a : araliklar) {
+			if (a.t0 < ilk_giris) ilk_giris = a.t0;
+			if (a.mat->rolloff_freq > en_guclu_rolloff_f) en_guclu_rolloff_f = a.mat->rolloff_freq;
+			if (a.mat->rolloff_vol > en_guclu_rolloff_v) en_guclu_rolloff_v = a.mat->rolloff_vol;
+			if (a.mat->vol_start > en_guclu_vol_start) en_guclu_vol_start = a.mat->vol_start;
+		}
+
+		for (size_t i = 0; i + 1 < sinirlar.size(); i++) {
+			const float a = sinirlar[i], b = sinirlar[i + 1];
+			const float boy = b - a;
+			if (boy <= 1e-6f) continue;
+			/* The midpoint decides which boxes cover this elementary span, so
+			a span is charged once however many boxes share it. */
+			const float orta = 0.5f * (a + b);
+			float en_f = 0.0f, en_v = 0.0f;
+			for (const auto& ar : araliklar) {
+				if (orta < ar.t0 || orta > ar.t1) continue;
+				if (ar.mat->freq_per_unit > en_f) en_f = ar.mat->freq_per_unit;
+				if (ar.mat->vol_per_unit > en_v) en_v = ar.mat->vol_per_unit;
+			}
+			r.freq_drop += en_f * boy;
+			r.vol_drop += en_v * boy;
+		}
+
+		/* The rolloff is charged over the path left after the first occluder,
+		so standing just behind a wall and standing far behind it differ. */
+		const float kalan = len - ilk_giris;
+		if (kalan > 0.0f && r.freq_drop > 0.0f) {
+			r.freq_drop += en_guclu_rolloff_f * kalan;
+			r.vol_drop += en_guclu_rolloff_v * kalan;
+		}
+		/* The level is left alone until the cutoff has dropped past the
+		material's threshold. */
+		if (r.freq_drop < en_guclu_vol_start) r.vol_drop = 0.0f;
+	}
+
+	if (r.freq_drop > g_tga_env_freq_ceiling) r.freq_drop = g_tga_env_freq_ceiling;
+	if (r.vol_drop > g_tga_env_vol_ceiling) r.vol_drop = g_tga_env_vol_ceiling;
+	if (r.freq_drop < 0.0f) r.freq_drop = 0.0f;
+	if (r.vol_drop < 0.0f) r.vol_drop = 0.0f;
+	return r;
+}
+
+/* ---- script face ---- */
+
+static void tga_env_reset() {
+	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+	g_tga_env_walls.clear();
+}
+
+static bool tga_env_add_material(const std::string& ad, float freq_per_unit,
+	float vol_per_unit, float vol_start, float rolloff_freq, float rolloff_vol) {
+	if (ad.empty()) return false;
+	tga_env_material m;
+	m.freq_per_unit = freq_per_unit;
+	m.vol_per_unit = vol_per_unit;
+	m.vol_start = vol_start;
+	m.rolloff_freq = rolloff_freq;
+	m.rolloff_vol = rolloff_vol;
+	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+	g_tga_env_materials[ad] = m;
+	return true;
+}
+
+static bool tga_env_add_wall(float minx, float maxx, float miny, float maxy,
+	float minz, float maxz, const std::string& tip, int id) {
+	tga_env_wall w;
+	w.minx = std::min(minx, maxx); w.maxx = std::max(minx, maxx);
+	w.miny = std::min(miny, maxy); w.maxy = std::max(miny, maxy);
+	w.minz = std::min(minz, maxz); w.maxz = std::max(minz, maxz);
+	w.id = id;
+	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+	auto it = g_tga_env_materials.find(tip);
+	/* An unknown material is not silently treated as air: it would make a wall
+	that the map clearly placed do nothing, and that reads as an engine bug
+	rather than as the missing definition it is. */
+	if (it == g_tga_env_materials.end()) return false;
+	w.mat = it->second;
+	/* An id'd wall REPLACES its previous copy. The game's own wrapper learned
+	this the hard way: writing the same door three times multiplied its
+	transmission three times and dragged the cutoff from 800 Hz to 201 Hz. */
+	if (id >= 0) {
+		for (auto& e : g_tga_env_walls) {
+			if (e.id == id) { e = w; return true; }
+		}
+	}
+	g_tga_env_walls.push_back(w);
+	return true;
+}
+
+static bool tga_env_remove_wall(int id) {
+	if (id < 0) return false;
+	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+	for (size_t i = 0; i < g_tga_env_walls.size(); i++) {
+		if (g_tga_env_walls[i].id == id) {
+			g_tga_env_walls.erase(g_tga_env_walls.begin() + i);
+			return true;
+		}
+	}
+	return false;
+}
+
+static void tga_env_strength_model(float base, float floor_hz) {
+	if (base > 0.0f) g_tga_env_base = base;
+	if (floor_hz >= 0.0f && floor_hz < g_tga_env_base) g_tga_env_floor = floor_hz;
+	/* The ceiling follows the pair, so a script that moves the base does not
+	silently keep a ceiling that no longer reaches the floor. */
+	g_tga_env_freq_ceiling = g_tga_env_base - g_tga_env_floor;
+}
+
+static void tga_env_set_distance_gate(float en_az, float en_cok) {
+	if (en_az >= 0.0f) g_tga_env_min_distance = en_az;
+	if (en_cok >= 0.0f) g_tga_env_max_distance = en_cok;
+}
+
+static double tga_env_occlusion_freq(double lx, double ly, double lz,
+	double sx, double sy, double sz) {
+	return (double)tga_env_query((float)lx, (float)ly, (float)lz,
+		(float)sx, (float)sy, (float)sz).freq_drop;
+}
+
+static double tga_env_occlusion_db(double lx, double ly, double lz,
+	double sx, double sy, double sz) {
+	return (double)tga_env_query((float)lx, (float)ly, (float)lz,
+		(float)sx, (float)sy, (float)sz).vol_drop;
+}
+
+static int tga_env_wall_count(double lx, double ly, double lz,
+	double sx, double sy, double sz) {
+	return tga_env_query((float)lx, (float)ly, (float)lz,
+		(float)sx, (float)sy, (float)sz).wall_count;
+}
+
+static int tga_env_walls_total() {
+	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+	return (int)g_tga_env_walls.size();
+}

@@ -1,0 +1,136 @@
+#pragma namespace sound upcoming
+#pragma plugin tg_audio
+#pragma console
+#include "_harness.nvgt"
+
+/* THE OCCLUSION QUERY: geometry and model, before any filter touches audio.
+ *
+ * Order matters here. The filter is the prime suspect for the artefact the
+ * whole engine was rewritten over, so the model gets proved first - otherwise
+ * a bad result later cannot be attributed to one or the other.
+ *
+ * THE MODEL, taken from STW (includes/map.nvgt occlusion_factors, values in
+ * includes/tile.nvgt) with one change:
+ *
+ *   base 20000 Hz, reduction ceiling 19850 (so the cutoff floors at 150 Hz),
+ *   volume reduction ceiling 60 dB, no occlusion below 2 units of distance,
+ *   and the filter switched OFF entirely at zero reduction rather than parked
+ *   at Nyquist - which is what king had to learn the hard way.
+ *
+ * THE CHANGE is how thickness accumulates. STW and City of Division walk a
+ * cell grid and charge each occluding CELL, which makes a 45 degree crossing
+ * cost twice a head-on one where the true path through the material is only
+ * 1.41 times as long. Here the ray's LENGTH inside each box is charged
+ * instead, so thickness is exact: 1.0 head-on, 1.41 at 45 degrees, and less
+ * than either when the path only clips a corner.
+ *
+ * Length also fixes the double-count the game documented
+ * (extra_functions.nvgt:205): a hole shares a border with the wall it sits in,
+ * and a ray CROSSING that border used to hit both boxes and pay each in full.
+ * With length it pays each for the distance actually spent inside it, which
+ * sums to the real thickness. The remaining case - a ray running ALONG a
+ * shared face, which axis-aligned maps produce constantly - is handled by
+ * charging the UNION of the intervals, taking the strongest material where
+ * boxes overlap. Every unit of path is charged exactly once, structurally.
+ *
+ * MATERIAL VALUES ARE PER UNIT OF LENGTH and come from the script. The engine
+ * defines no materials of its own; the test material below uses 1000 Hz per
+ * unit so every expectation is a round number. */
+
+const string MAT = "test1000";
+
+void kur()
+{
+sound_environment_reset();
+/* 1000 Hz per unit of path, no volume reduction, no rolloff: the cleanest
+thing to check geometry against. */
+sound_environment_add_material(MAT, 1000.0, 0.0, 0.0, 0.0, 0.0);
+sound_environment_set_strength_model(20000.0, 150.0);
+}
+
+/* The query returns the REDUCTION in Hz, not the cutoff: zero then means "no
+occlusion, no filter" unambiguously, where a cutoff of 20000 could not be told
+apart from a real 20000. */
+double olc(double lx, double ly, double lz, double sx, double sy, double sz)
+{
+return sound_environment_occlusion_freq(lx, ly, lz, sx, sy, sz);
+}
+
+void main()
+{
+check(tga_engine_init_offline("out/25_okluzyon.wav"), "NRT init");
+
+section("POZITIF KONTROL: sorgu gercekten kosuyor");
+kur();
+/* A slab at x=10..11, wide in y and z, crossed head-on. Without this the
+zero-results below would be equally consistent with a query that never ran -
+the trap this session has now hit twice. */
+sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
+double karsidan = olc(0,0,0, 20,0,0);
+println("   tam karsidan 1 birim duvar: " + karsidan + " Hz (beklenen 1000)");
+check(karsidan > 900.0 && karsidan < 1100.0, "sorgu kosuyor ve 1 birim = 1000 Hz");
+
+section("duvar yoksa oklüzyon SIFIR");
+kur();
+check(olc(0,0,0, 20,0,0) == 0.0, "bos yolda sifir (filtre kapali anlamina gelir)");
+
+section("kalinlik: 45 derece 1.41, kose 0.69'dan az");
+kur();
+sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
+double capraz = olc(0,0,0, 20,20,0);
+println("   45 derece: " + capraz + " Hz (beklenen 1414, hucre saymada 2000 olurdu)");
+/* This is the number that separates length accumulation from cell counting:
+cells would charge 2000 here. */
+check(capraz > 1300.0 && capraz < 1550.0, "45 derece 1.41 kat (2.0 degil)");
+
+kur();
+/* A single cell, clipped near its corner: the segment enters at y=10.5 and
+leaves through the y=11 face before reaching x=11, so it spends about 0.69
+units inside. Less material crossed, less muffling - which cell counting
+cannot express at all. */
+sound_environment_add_wall(10, 11, 10, 11, -50, 50, MAT, 1);
+double kose = olc(0,0,0, 20,21,0);
+println("   koseyi siyiran: " + kose + " Hz (beklenen ~690)");
+check(kose > 550.0 && kose < 850.0, "kose siyirmasi tam gecisten AZ boguyor");
+
+section("arka arkaya duvarlar BIRIKIYOR");
+kur();
+sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
+double bir = olc(0,0,0, 20,0,0);
+sound_environment_add_wall(14, 15, -50, 50, -50, 50, MAT, 2);
+double iki = olc(0,0,0, 20,0,0);
+sound_environment_add_wall(17, 18, -50, 50, -50, 50, MAT, 3);
+double uc = olc(0,0,0, 20,0,0);
+println("   1/2/3 duvar: " + bir + " / " + iki + " / " + uc + " Hz");
+/* The game's own note records the opposite happening under the multiplicative
+model: "a second wall made the muffling DROP, which is backwards". */
+check(iki > bir * 1.8 && iki < bir * 2.2, "ikinci duvar bogukluguk ikiye katliyor");
+check(uc > iki, "ucuncu duvar da artiriyor (merdiven doymuyor)");
+
+section("kalin duvar kalinligiyla orantili");
+kur();
+sound_environment_add_wall(10, 13, -50, 50, -50, 50, MAT, 1);
+double kalin = olc(0,0,0, 20,0,0);
+println("   3 birim kalin duvar: " + kalin + " Hz (beklenen 3000)");
+check(kalin > 2800.0 && kalin < 3200.0, "3 birim kalinlik 3 kat boguyor");
+
+section("DIKIS: paylasilan yuzey iki kez SAYILMIYOR");
+kur();
+/* Two boxes touching at y=5, exactly how the game writes a hole inside the
+wall it sits in. A path running ALONG that face is inside both. */
+sound_environment_add_wall(10, 11, 0, 5, -50, 50, MAT, 1);
+sound_environment_add_wall(10, 11, 5, 10, -50, 50, MAT, 2);
+double dikis = olc(0,5,0, 20,5,0);
+println("   dikis uzerinde: " + dikis + " Hz (tek duvar kadar olmali: 1000)");
+check(dikis > 900.0 && dikis < 1100.0, "dikis cift saymiyor");
+
+section("MESAFE KAPISI");
+kur();
+sound_environment_add_wall(0.4, 0.6, -50, 50, -50, 50, MAT, 1);
+double yakin = olc(0,0,0, 1,0,0);
+println("   1 birim mesafe (kapi 2 birimde): " + yakin + " Hz");
+check(yakin == 0.0, "2 birimin altinda oklüzyon yok");
+
+tga_engine_shutdown();
+ozet();
+}

@@ -350,6 +350,165 @@ static void tga_set_gain_mode(int m) {
 }
 static int tga_get_gain_mode() { return g_tga_gain_mode.load(std::memory_order_relaxed); }
 
+/* OUR OWN LOWPASS. See the measurements in the commit that added this: FMOD's
+ * biquad breaks when its cutoff moves (9.89 against the signal's own slope,
+ * 606 discontinuities in one sweep) while BASS's reads 1.00 at the same Q, and
+ * the old engine's fix of lowering Q from 1.0 to 0.707 changed nothing because
+ * Q was never the cause.
+ *
+ * RBJ cookbook lowpass - the same formula BASS_BFX_BQF implements - in DIRECT
+ * FORM I. The form is the whole point: DF-I's state is input and output
+ * history, which does not depend on the coefficients, so swapping them between
+ * blocks leaves nothing behind that is wrong for the new filter. DF-II keeps
+ * coefficient-dependent intermediate state, which is the standard explanation
+ * for a filter transienting when its coefficients move. */
+/* How close to the sample rate the cutoff may get, as a fraction.
+ *
+ * 0.45, and this is a TIDINESS bound rather than a stability one - the first
+ * version of this comment claimed otherwise and the measurement disagreed.
+ *
+ * The claim was that at exactly 0.5 the poles land on the unit circle (alpha
+ * goes to zero, so the denominator becomes 1 + 2z^-1 + z^-2) and the filter
+ * rings indefinitely. MEASURED: 0.50 is stable. A 0.5 amplitude tone comes out
+ * at 0.5077 and stays there, and 0.49 and below come out at 0.5000 exactly.
+ *
+ * The arithmetic was half finished. With alpha = 0 the NUMERATOR is also
+ * 1 + 2z^-1 + z^-2, so the double pole at z = -1 is cancelled exactly by a
+ * double zero there and H(z) = 1 - a pass-through, not an oscillator. The
+ * poles were visible and the zeros were not.
+ *
+ * So 0.45 is kept only because a cutoff that high does nothing audible anyway
+ * and it avoids the 1.5% gain error measured at 0.50. The old engine's ringing
+ * at 22000 Hz of a 24000 Nyquist was FMOD's implementation, measured at 9.89
+ * against the signal's own slope while BASS read 1.04 at the same Q - not
+ * anything about proximity to Nyquist. */
+static float g_tga_nyq_clamp = 0.45f;
+static void tga_set_nyquist_clamp(double f) {
+	if (f > 0.05 && f <= 0.5) g_tga_nyq_clamp = (float)f;
+}
+static double tga_get_nyquist_clamp() { return (double)g_tga_nyq_clamp; }
+
+struct tga_biquad {
+	float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+	float x1 = 0.0f, x2 = 0.0f, y1 = 0.0f, y2 = 0.0f;
+
+	void kur(float fc, float q, float sr) {
+		if (!(sr > 0.0f) || !(q > 0.0f)) return;
+		/* Kept a little clear of Nyquist - see g_tga_nyq_clamp, which also
+		records that the stability reason first given here was wrong: 0.50
+		measured stable, because at Nyquist the numerator and denominator
+		coincide and the filter degenerates into a pass-through rather than an
+		oscillator. The bound remains because that pass-through carries a 1.5%
+		gain error and a cutoff up there is inaudible anyway. */
+		const float en_cok = sr * g_tga_nyq_clamp;
+		if (fc > en_cok) fc = en_cok;
+		if (fc < 10.0f) fc = 10.0f;
+		const float w0 = 6.283185307179586f * fc / sr;
+		const float cw = cosf(w0);
+		const float alpha = sinf(w0) / (2.0f * q);
+		const float a0 = 1.0f + alpha;
+		const float inv = 1.0f / a0;
+		b0 = ((1.0f - cw) * 0.5f) * inv;
+		b1 = (1.0f - cw) * inv;
+		b2 = b0;
+		a1 = (-2.0f * cw) * inv;
+		a2 = (1.0f - alpha) * inv;
+	}
+
+	inline float isle(float x) {
+		const float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+		x2 = x1; x1 = x;
+		y2 = y1; y1 = y;
+		return y;
+	}
+
+	/* Seeded from the signal, NOT zeroed.
+	
+	Zeroing the history mid-cycle makes the output jump, and it did: measured
+	5.21 against the signal's own slope in a single burst at the exact moment
+	occlusion engaged, identical under both glide settings because both reset
+	once at the same instant. It even reproduced the artefact's one-channel
+	signature, because a mono discontinuity reaches the two ears through
+	different HRTF responses.
+	
+	A lowpass has unity DC gain, so its steady-state output for a constant
+	input v IS v. Seeding every state with the current sample therefore makes
+	the filter behave as though it had been seeing that value forever, and the
+	first filtered sample continues the waveform instead of stepping off it. */
+	void tohumla(float v) { x1 = x2 = y1 = y2 = v; }
+};
+
+/* Runs the biquad on a tone it generates itself and writes a 32-bit float
+ * wav: no FMOD, no HRTF, no distance gain, so what comes out IS the filter.
+ *
+ * This exists because the filter's 1.05 against BASS's 1.00 was attributed to
+ * the surrounding chain without being measured. An independent implementation
+ * of the same RBJ formula can now be compared to this sample for sample, which
+ * checks the coefficients AND the Direct Form I state update - the latter
+ * being the whole reason for choosing DF-I, and the part a coefficient
+ * comparison would miss. */
+/* Four parameters, and the sample rate is fixed at 48000 inside: a six
+parameter registration whose first argument was a string reference left the
+script engine reporting an invalid configuration, and the rate was never a
+variable worth spending an argument on. */
+static bool tga_biquad_dump(const std::string& yol, double fc, double q, double ton_hz) {
+	const double saniye = 0.5;
+	const double sr = 48000.0;
+	const int n = (int)(saniye * sr);
+	if (n <= 0 || sr <= 0.0) return false;
+	tga_biquad bq;
+	bq.kur((float)fc, (float)q, (float)sr);
+	/* Seeded the way the DSP seeds it, so the very first sample is produced
+	under the same rule the engine uses. */
+	const float ilk = (float)(0.5 * sin(0.0));
+	bq.tohumla(ilk);
+	std::vector<float> cik((size_t)n);
+	for (int i = 0; i < n; i++) {
+		const float x = (float)(0.5 * sin(6.283185307179586 * ton_hz * i / sr));
+		cik[(size_t)i] = bq.isle(x);
+	}
+	FILE* f = nullptr;
+	if (fopen_s(&f, yol.c_str(), "wb") != 0 || !f) return false;
+	const unsigned int veri = (unsigned int)(n * 4);
+	const unsigned int oran = (unsigned int)sr;
+	const unsigned short kanal = 1, bit = 32, bicim = 3; /* IEEE float */
+	const unsigned int bayt_sn = oran * 4;
+	const unsigned short blok = 4;
+	fwrite("RIFF", 1, 4, f);
+	unsigned int boy = 36 + veri; fwrite(&boy, 4, 1, f);
+	fwrite("WAVEfmt ", 1, 8, f);
+	unsigned int fmt = 16; fwrite(&fmt, 4, 1, f);
+	fwrite(&bicim, 2, 1, f); fwrite(&kanal, 2, 1, f);
+	fwrite(&oran, 4, 1, f); fwrite(&bayt_sn, 4, 1, f);
+	fwrite(&blok, 2, 1, f); fwrite(&bit, 2, 1, f);
+	fwrite("data", 1, 4, f); fwrite(&veri, 4, 1, f);
+	fwrite(cik.data(), 4, (size_t)n, f);
+	fclose(f);
+	return true;
+}
+
+/* Q for the occlusion filter. 0.3 rather than a Butterworth 0.707 because 0.3
+ * is what STW has shipped for years (legacy_sound/sound.cpp:1647 passes it
+ * straight to BASS_BFX_BQF) - an over-damped filter with no resonance peak at
+ * all. Settable because the right value is a listening question. */
+static std::atomic<float> g_tga_occ_q{0.3f};
+static void tga_set_occlusion_q(double q) {
+	if (q > 0.05 && q < 10.0) g_tga_occ_q.store((float)q, std::memory_order_relaxed);
+}
+static double tga_get_occlusion_q() { return (double)g_tga_occ_q.load(std::memory_order_relaxed); }
+
+/* How fast the cutoff moves toward its target, as a fraction of the remaining
+ * gap PER BLOCK. Per block, not per call: the old engine advanced one step per
+ * set_position and sound_pool skips that call when nothing moves, so its sweep
+ * froze halfway and then crept on with every step the player took - muffling
+ * that changed regardless of direction. A rate owned by the mixer cannot do
+ * that whatever the game's update pattern. */
+static std::atomic<float> g_tga_occ_glide{0.08f};
+static void tga_set_occlusion_glide(double g) {
+	if (g > 0.0 && g <= 1.0) g_tga_occ_glide.store((float)g, std::memory_order_relaxed);
+}
+static double tga_get_occlusion_glide() { return (double)g_tga_occ_glide.load(std::memory_order_relaxed); }
+
 static std::atomic<float> g_tga_blend_distance{3.0f};
 static void tga_set_blend_distance(double d) {
 	float v = (float)d;
@@ -562,6 +721,14 @@ struct tga_dsp_state {
 	this to pass a threshold rather than engaging the moment the gain hits
 	zero, because the effect's own output has not reached zero yet. */
 	int sessiz_blok;
+	/* The occlusion lowpass and where its cutoff currently is. Zero target
+	means no occlusion at all, and then the filter is BYPASSED rather than
+	opened up to Nyquist - the old engine set 22000 Hz against a 24000 Nyquist
+	for "almost nothing", which is precisely where a biquad degrades. */
+	tga_biquad okluzyon;
+	float okluzyon_simdi = 0.0f;
+	bool okluzyon_acik = false;
+
 	/* Last block's distance gain, for the RAMPA mode's interpolation.
 	Negative means "no previous block", so a sound's first block applies its
 	gain flat instead of ramping up from silence. */
@@ -748,7 +915,8 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 			st->space->x.load(std::memory_order_relaxed),
 			st->space->y.load(std::memory_order_relaxed),
 			st->space->z.load(std::memory_order_relaxed),
-			st->space->volume_step.load(std::memory_order_relaxed));
+			st->space->volume_step.load(std::memory_order_relaxed))
+			* st->space->occ_gain.load(std::memory_order_relaxed);
 		IPLDirectEffectParams dp{};
 		/* Only distance in this phase. Occlusion, air absorption and
 		transmission arrive with the geometry layer. */
@@ -784,6 +952,54 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 			st->son_att = att;
 		}
 		zincir = &st->direct_out;
+	}
+
+	/* OCCLUSION, on the mono chain: a property of the path to the source, so it
+	belongs to the source signal rather than to the finished stereo image - and
+	one mono filter costs half of two.
+
+	The cutoff is computed ONCE HERE and held for the whole block, which is what
+	makes a coefficient change safe: it can never land mid-buffer. The glide is
+	per block for the same reason the gain ramp is - the old engine advanced its
+	cutoff one step per set_position, and sound_pool skips that call when
+	nothing moves, so the sweep froze and then crept on with every step the
+	player took. */
+	if (st->space && zincir->data && zincir->data[0]) {
+		const float hedef = st->space->occ_cutoff.load(std::memory_order_relaxed);
+		if (hedef <= 0.0f && !st->okluzyon_acik) {
+			/* Nothing to do and nothing to carry: the common case, and it costs
+			one comparison. */
+		} else {
+			if (!st->okluzyon_acik) {
+				/* First block of occlusion: start AT the target rather than
+				gliding down from silence-wide, which would be an envelope the
+				sound does not have. */
+				st->okluzyon_simdi = hedef;
+				/* Seeded from the first sample of this block so the filter
+				starts continuous with the waveform; zeroing it here measured
+				5.21 against the signal's own slope. */
+				st->okluzyon.tohumla(zincir->data[0][0]);
+				st->okluzyon_acik = true;
+			} else if (hedef <= 0.0f) {
+				/* Leaving occlusion: glide back up and only then let go, so the
+				release is as smooth as the onset. */
+				const float serbest = (float)g_tga_rate * 0.45f;
+				st->okluzyon_simdi += (serbest - st->okluzyon_simdi)
+					* g_tga_occ_glide.load(std::memory_order_relaxed);
+				if (st->okluzyon_simdi >= serbest * 0.98f) st->okluzyon_acik = false;
+			} else {
+				st->okluzyon_simdi += (hedef - st->okluzyon_simdi)
+					* g_tga_occ_glide.load(std::memory_order_relaxed);
+			}
+			if (st->okluzyon_acik) {
+				st->okluzyon.kur(st->okluzyon_simdi,
+					g_tga_occ_q.load(std::memory_order_relaxed), (float)g_tga_rate);
+				float* kanal = zincir->data[0];
+				for (unsigned int i = 0; i < length; i++) {
+					kanal[i] = st->okluzyon.isle(kanal[i]);
+				}
+			}
+		}
 	}
 
 	IPLBinauralEffectParams bp{};

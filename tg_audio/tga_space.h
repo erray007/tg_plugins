@@ -51,6 +51,15 @@ struct tga_space_snapshot {
 	at 0.2). 1.0 is the identity for both. */
 	std::atomic<float> pan_step{1.0f};
 	std::atomic<float> volume_step{1.0f};
+	/* Where the occlusion lowpass should end up, in Hz. ZERO MEANS NO FILTER:
+	the DSP bypasses it entirely rather than opening it to Nyquist, which is
+	both cheaper and avoids the region where a biquad's coefficients degrade. */
+	std::atomic<float> occ_cutoff{0.0f};
+	/* The occlusion volume reduction as a LINEAR factor, kept apart from the
+	game's own `volume` so the two cannot fight: the game restores its value on
+	every update, and an engine that wrote there would see its reduction
+	flicker. Multiplied into the distance attenuation instead. */
+	std::atomic<float> occ_gain{1.0f};
 };
 
 static std::atomic<float> g_tga_lx{0.0f};

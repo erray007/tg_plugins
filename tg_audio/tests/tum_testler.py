@@ -70,6 +70,9 @@ def main():
               "22_kazanc_modu": ["kazanc_kontrol.py"],
               "23_pitch": ["pitch_kontrol.py"],
               "24_adim_parametreleri": ["adim_kontrol.py"],
+              "25_okluzyon_sorgu": [],
+              "26_okluzyon_filtresi": ["biquad_kontrol.py"],
+              "27_okluzyon_uctan_uca": ["okluzyon_kontrol.py"],
               "18_legacy_mesafe": [],
               "19_yakin_alan": []}
         """04b renders two files: one without a spatialiser and one with.
