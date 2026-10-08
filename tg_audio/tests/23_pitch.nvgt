@@ -39,6 +39,24 @@ void main()
 {
 section("pitch yazilani geri veriyor");
 check(tga_engine_init_offline("out/23_pitch_api.wav"), "NRT init");
+section("SIFIR VE ALTI DOKUNMA DEMEK, ALT SINIR DEGIL");
+/* The game passes 0 as a sentinel. get_tile_pitch (platform.nvgt:51) returns
+a flat 0.0 - the function was never implemented - and every land.ogg and
+hardland.ogg goes out with start_pitch 0.
+Clamping that to the 5 percent floor played them at a twentieth of their rate:
+the user heard "land and hardland are extremely deep". Both older engines read
+0 as "leave it alone" - king assigns 100 outright (king_sound.h:1288) and
+legacy rejects anything under 0.05 so nothing is written at all. */
+sound sifir;
+sifir.load("audio/tone480_st_48k_10s.wav");
+sifir.pitch = 0.0;
+check(sifir.pitch == 100.0, "pitch 0 -> 100 (dokunma)");
+sifir.pitch = -20.0;
+check(sifir.pitch == 100.0, "negatif pitch -> 100 (dokunma)");
+/* And a real low pitch is still honoured, so the sentinel does not swallow
+legitimate values. */
+sifir.pitch = 50.0;
+check(sifir.pitch == 50.0, "gercek dusuk pitch hala gecerli");
 tga_set_listener(0,0,0,0);
 sound a;
 a.load(SES);

@@ -267,7 +267,20 @@ static float tga_oyun_sound_get_pan(tga_sound* s) { return s ? s->get_pan() : 0.
 
 static void tga_oyun_sound_set_pitch(tga_sound* s, float v) {
 	if (!s) return;
-	s->oyun_pitch = v;
+	/* ZERO AND BELOW MEAN "LEAVE IT ALONE", not "as slow as possible".
+	
+	The game passes 0 as a sentinel: get_tile_pitch (platform.nvgt:51) returns
+	a flat 0.0 - the function was never implemented - so every land.ogg and
+	hardland.ogg is played with start_pitch 0. Clamping that to the 5 percent
+	floor ran them at a twentieth of their rate, and the user heard exactly
+	that: "land and hardland play extremely deep".
+	
+	Both older engines read it the same way, so this is their convention rather
+	than a new one: king assigns 100 outright (king_sound.h:1288) and legacy
+	rejects anything below 0.05 so nothing reaches the channel at all
+	(sound.cpp:1392). Pitch was a stub here until today, which is why a value
+	the game has always sent only became audible now. */
+	s->oyun_pitch = (v > 0.0f) ? v : 100.0f;
 	s->pitch_uygula();
 }
 static float tga_oyun_sound_get_pitch(tga_sound* s) { return s ? s->oyun_pitch : 100.0f; }
