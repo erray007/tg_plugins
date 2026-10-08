@@ -1,0 +1,91 @@
+#pragma console
+#include "_harness.nvgt"
+/* MUTLAK YOL, bilerek. Bu takimin iki kopyasi var (D:/tg_plugins kaynak,
+D:/nvgt/plugin derleme yeri) ve ikisi oyun agacina FARKLI derinlikte duruyor,
+yani goreli bir yol birinde sessizce kirilirdi. Kosucu da ayni sebeple
+C:/nvgt/nvgt.exe yi mutlak tutuyor. Model dosyasinin KENDISI include ediliyor,
+kopyasi degil -- yoksa test gercek kodu olcmez. */
+#include "D:/tg/client/includes/occ_model.nvgt"
+
+/* THE ACOUSTIC MODEL'S ARITHMETIC, pinned where it has already broken twice.
+ *
+ * Both defects reached the user as an audible report rather than a red test,
+ * because both lived inside occ_cutoff - which needs mapname, me, a loaded map
+ * and a sound pool before it will run at all. The arithmetic now sits in
+ * client/includes/occ_model.nvgt with no dependencies, so it can be called
+ * directly and the two failures can be held down:
+ *
+ * 1. THE LISTENER'S MEDIUM COULD NOT REACH DISTANCE ZERO. The near gate
+ *    returned from the whole function, so nothing within two units was ever
+ *    filtered: the clap on the T key (the camera sits on the player or one
+ *    cell away) and my own footstep, which plays under my feet. Submerged, a
+ *    sound beside me came out perfectly clear - the user's report was exactly
+ *    "a sound next to me underwater will never sound muffled".
+ *
+ * 2. THE AIR TERM WOULD HAVE JUMPED AT THE FAR GATE. Past 40 units there is no
+ *    walk but the medium still applies; had the rolloff kept growing with
+ *    distance while the walk stopped, the cutoff would have risen as a sound
+ *    got FARTHER - less muffled with more distance. That is the discontinuity
+ *    class this engine was rewritten to kill, so monotonicity is swept rather
+ *    than spot-checked.
+ *
+ * The expected numbers are written out rather than recomputed from the
+ * constants, so changing a constant fails the test and makes someone look. */
+
+void main()
+{
+section("ORTAM TERIMI MESAFEDEN BAGIMSIZ");
+/* The clap and the footstep: no path at all, and still muffled. */
+check_near(occ_oktav(0.0,0.0,OCC_ORTAM_SU),3.9,0.001,"d=0, yol yok, ortam var -> 3.9 oktav");
+check_near(occ_kesim_hz(occ_oktav(0.0,0.0,OCC_ORTAM_SU)),1339.7,1.0,"su altinda yanimdaki ses 1339.7 Hz");
+check(occ_kesim_hz(occ_oktav(0.0,0.0,OCC_ORTAM_SU))>OCC_ZEMIN,"kesim ZEMINDE degil -- suzgecin verecek seyi var");
+check(occ_kesim_hz(occ_oktav(0.0,0.0,OCC_ORTAM_SU))<OCC_TABAN,"kesim TABANDA da degil -- suzgec gercekten aciliyor");
+check_near(occ_db_of(occ_oktav(0.0,0.0,OCC_ORTAM_SU)),4.5,0.001,"su altinda yanimdaki ses 4.5 dB kisiliyor");
+
+section("SUZGEC YALNIZCA SUZECEK SEY VARKEN ACILIYOR");
+/* Zero is not a cutoff value, it is an instruction: the engine bypasses the
+filter entirely. Karada duvarsiz hicbir ses suzgece girmemeli. */
+check(occ_oktav(0.0,0.0,0.0)==0.0,"karada d=0, hicbir sey -> 0 oktav");
+check(occ_oktav(15.0,0.0,0.0)==0.0,"karada d=15, duvar yok -> 0 oktav");
+check(occ_kesim_hz(0.0)==0,"0 oktav -> kesim 0, yani suzgec KAPALI");
+check(occ_oktav(60.0,0.0,0.0)==0.0,"uzak kapinin otesinde de bedava");
+
+section("HAVA YUTUMU UZAK KAPIDA DONUYOR");
+/* The sweep, not a spot check: the cutoff must never rise with distance. A
+single reversed pair is the artifact, wherever it sits. */
+double onceki=OCC_TABAN+1;
+int ters=0;
+for(int i=0;i<=160;i++)
+{
+double d=double(i)*0.5;
+double k=occ_kesim_hz(occ_oktav(d,0.0,OCC_ORTAM_SU));
+if(k>onceki+0.0001) ters++;
+onceki=k;
+}
+check(ters==0,"0..80 birim boyunca kesim hic YUKSELMIYOR ("+ters+" ters cift)");
+check_near(occ_oktav(39.99,0.0,OCC_ORTAM_SU),occ_oktav(40.01,0.0,OCC_ORTAM_SU),0.001,"kapinin iki yaninda atlama yok");
+check_near(occ_oktav(80.0,0.0,OCC_ORTAM_SU),occ_oktav(40.0,0.0,OCC_ORTAM_SU),0.001,"kapinin otesinde terim DONMUS");
+check_near(occ_kesim_hz(occ_oktav(40.0,0.0,OCC_ORTAM_SU)),473.7,1.0,"su altinda 40 birimde 473.7 Hz");
+
+section("SEVIYE ESIGI: DUVAR RENGI DEGISTIRIR, SESI KISMAZ");
+/* STW's occlude_vol_start, and the reason for it: charge a doorway in level
+and every doorway reads as distance. */
+check(occ_db_of(occ_oktav(15.0,1.5,0.0))==0,"havada tek tas duvar -> 0 dB kisma");
+check_near(occ_kesim_hz(occ_oktav(15.0,1.5,0.0)),4787.7,1.0,"ama rengi degisiyor: 4787.7 Hz");
+check(occ_db_of(OCC_DB_ESIK)==0,"esigin TAM ustunde hala 0 dB");
+check_near(occ_db_of(OCC_DB_ESIK+1.0),OCC_DB_EGIM,0.001,"esigi 1 oktav asmak OCC_DB_EGIM kadar dB");
+check_near(occ_db_of(100.0),OCC_DB_TAVAN,0.001,"kisma tavanda duruyor");
+
+section("KIRPMA SINIRLARI");
+check_near(occ_kesim_hz(100.0),OCC_ZEMIN,0.001,"cok buyuk oktav -> ZEMIN");
+check(occ_kesim_hz(0.000001)<=OCC_TABAN,"cok kucuk oktav TABANI asmiyor");
+
+section("ORTAM TABLOSU");
+check_near(occ_ortam_degeri("underwater"),3.9,0.001,"underwater 3.9 oktav");
+check_near(occ_ortam_degeri("water"),3.9,0.001,"water 3.9 oktav");
+check(occ_ortam_degeri("air")==0.0,"air bedava");
+check(occ_ortam_degeri("")==0.0,"bos karo bedava");
+check(occ_ortam_degeri("wallstone")==0.0,"duvar bir ORTAM degil -- o yolun terimi");
+
+ozet();
+}
