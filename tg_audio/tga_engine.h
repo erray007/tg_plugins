@@ -95,32 +95,6 @@ static void tga_akis_sil(FMOD_SOUND* s) {
 		}
 	}
 }
-/* Kare basina bir kez, tga_update icinden. */
-static void tga_akis_sagligi_yokla() {
-	for (size_t i = 0; i < g_tga_canli_akis.size(); i++) {
-		FMOD_OPENSTATE durum = FMOD_OPENSTATE_READY;
-		unsigned int tampon = 100;
-		FMOD_BOOL ac = 0, disk = 0;
-		if (FMOD_Sound_GetOpenState(g_tga_canli_akis[i], &durum, &tampon, &ac, &disk)
-			!= FMOD_OK) continue;
-		/* !!! BU IKI ALAN BURADA KOR, OLCULDU !!! starving ve percentbuffered
-		AG akislari icin; yerel bir dosya akisi cozucu ne yapiyor olursa olsun
-		READY ve %100 bildiriyor. Kirmaya calisarak olculdu:
-
-		    40 akis, 1 ms tampon, WAV           starving 0, tampon %100
-		    40 akis, 1 ms tampon, 5.6 MB OGG    starving 0, tampon %100
-		    ayni sey, NRT senkron besleme KAPALI starving 0, tampon %100
-
-		O yuzden sayac olarak YAYINLANMIYOR: hic atesleyemeyen bir guvenlik
-		gostergesi yoktan kotudur, cunku "hic olmadi" ile "kor" ayni sayiyi
-		basar. Bu projede ayni ders bir kez daha yazildi.
-
-		Aclik gercekten OLURSA onu yakalayan sey takimda zaten var ve KANITLI:
-		besleme asenkronken 22_kazanc_modu 2.61 basamak olctu (sinir 2.0) ve
-		12 ile 14'un bit-birebirlik kontrolleri dustu. Olcu o. */
-		(void)ac; (void)tampon; (void)durum; (void)disk;
-	}
-}
 static unsigned int tga_stream_live() {
 	return (unsigned int)g_tga_canli_akis.size();
 }
