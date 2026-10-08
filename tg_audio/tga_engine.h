@@ -39,6 +39,16 @@ kaybedilecek bir yaris yok, yani sayac orada ASLA kipirdamiyor -- ve
 dogrulanmamis bir guvenlik gostergesi sonsuza kadar "her sey yolunda" der,
 yani yoktan kotudur. Bir test bunu kapatip sayacin gercekten atesledigini
 gosteriyor, sonra varsayilana donuyor. */
+/* Init'ten ONCE uygulanan akis arabellegi, ms. 0 = FMOD'un varsayilani
+(400 ms). Init sonrasi SetStreamBufferSize cagrisi olculerek etkisiz bulundu. */
+static unsigned int g_tga_akis_tampon_ms = 0;
+static void tga_set_stream_buffer_ms_preinit(double ms) {
+	g_tga_akis_tampon_ms = (ms > 0.0) ? (unsigned int)ms : 0u;
+}
+static double tga_get_stream_buffer_ms_preinit() {
+	return (double)g_tga_akis_tampon_ms;
+}
+
 static std::atomic<bool> g_tga_nrt_senkron_akis{true};
 static void tga_set_nrt_sync_streams(bool v) {
 	g_tga_nrt_senkron_akis.store(v, std::memory_order_relaxed);
@@ -714,6 +724,14 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	CIHAZDA KULLANILMIYOR bilerek: orada cozme oyun ipligine duserdi ve bir
 	kare icinde 5.6 MB'lik bir ortam sesinin blogunu cozmek tam olarak
 	kacinmak istedigimiz sey. */
+	/* AKIS ARABELLEGI, INIT'TEN ONCE. Init'ten SONRA cagirmak etkisiz kaldi
+	-- olculdu: 10 / 25 / 50 / 100 / 1000 ms verildiginde tik periyodu her
+	seferinde 400 ms kaldi, ki o FMOD'un VARSAYILANI. Yani cagri yutuluyor ve
+	arabellek hic degismiyordu. */
+	if (g_tga_akis_tampon_ms > 0) {
+		FMOD_System_SetStreamBufferSize(g_tga_system,
+			(unsigned int)g_tga_akis_tampon_ms, FMOD_TIMEUNIT_MS);
+	}
 	const FMOD_INITFLAGS bayraklar =
 		(wav && g_tga_nrt_senkron_akis.load(std::memory_order_relaxed))
 		? (FMOD_INIT_NORMAL | FMOD_INIT_STREAM_FROM_UPDATE)

@@ -37,6 +37,16 @@ adim sesi bir kez cozulup saklanmaya daha uygun. Neden her sey de degil:
 
 Deger SCRIPT'in, bu projede her materyal gibi. 0 = hic akitma,
 0xFFFFFFFFFFFFFFFF = her seyi akit. */
+/* PER-SES COZME ARABELLEGI, ms. 0 = FMOD'un varsayilani (400 ms), ki olculen
+tik periyodunun kendisi o. */
+static unsigned long long g_tga_coz_tampon_ms = 0;
+static void tga_set_decode_buffer_ms(double ms) {
+	g_tga_coz_tampon_ms = (ms > 0.0) ? (unsigned long long)ms : 0ull;
+}
+static double tga_get_decode_buffer_ms() {
+	return (double)g_tga_coz_tampon_ms;
+}
+
 static std::atomic<unsigned long long> g_tga_akis_esigi{64 * 1024};
 static void tga_set_stream_threshold(double bayt) {
 	g_tga_akis_esigi.store(
@@ -193,6 +203,17 @@ struct tga_sound {
 				ex.fileuserread = tga_dosya_oku;
 				ex.fileuserseek = tga_dosya_ara;
 				ex.fileuserdata = etkin;
+				/* PER-SES COZME ARABELLEGI, ornek cinsinden. FMOD'un
+				varsayilani 400 ms ve olculen tik periyodu TAM 400 ms --
+				sahneden, hareketten, kuantizasyondan ve
+				SetStreamBufferSize'dan (hem init oncesi hem sonrasi
+				denendi) BAGIMSIZ olarak. Yani periyodu belirleyen sey bu
+				alan; dosya arabellegi degil. 0 = FMOD'un varsayilani. */
+				if (g_tga_coz_tampon_ms > 0 && g_tga_rate > 0) {
+					ex.decodebuffersize =
+						(unsigned int)((unsigned long long)g_tga_rate
+							* g_tga_coz_tampon_ms / 1000ull);
+				}
 				if (FMOD_System_CreateSound(g_tga_system, p.c_str(),
 					FMOD_LOOP_OFF | FMOD_2D | FMOD_CREATESTREAM, &ex, &snd) != FMOD_OK) {
 					snd = nullptr;

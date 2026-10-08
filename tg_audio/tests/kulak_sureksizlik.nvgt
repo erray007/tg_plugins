@@ -13,6 +13,29 @@
  *   kulak_out/kulak_SUREKSIZ_VAR.wav   asynchronous stream feeding - the step is in here
  *   kulak_out/kulak_SUREKSIZ_YOK.wav   FMOD_INIT_STREAM_FROM_UPDATE - the fix
  *
+ * MECHANISM, FROM FMOD'S OWN MANUAL (core-api-sound.html,
+ * core-api-system.html) after three levers were eliminated by measurement:
+ *
+ *   "If 'starving' is true, then you will most likely hear a
+ *    stuttering/repeating sound as the decode buffer loops on itself and
+ *    replays old data."
+ *   "If you hear stuttering, then the codec is using more CPU than the decode
+ *    buffer playback rate can keep up with."
+ *
+ * So it is not silence being inserted - the decode buffer wraps and replays
+ * what it already has, which is why it is heard as a periodic tick rather than
+ * a gap. The period is the buffer's length.
+ *
+ * AND WHY NO BUFFER SETTING HELPS HERE. Measured, every one leaving the period
+ * at exactly 400 ms: the scene (speed, quantisation, a stationary source),
+ * System::setStreamBufferSize (before AND after init, 10 to 1000 ms), and
+ * CREATESOUNDEXINFO::decodebuffersize (50 to 800 ms, with the value read back
+ * from the engine to prove it arrived). The reason is in the mechanism: NRT
+ * render is a delayless FMOD_System_Update loop, so the thread that FILLS the
+ * buffer never runs at all - and no buffer size helps a filler that never
+ * runs. A bigger buffer only buys tolerance when the filler runs but falls
+ * behind, which is the real-time case and not this one.
+ *
  * Measured on these exact files by mesafe_basamak_kontrol's analysis, the
  * largest sample-to-sample step as a multiple of the waveform's OWN slope
  * limit at the LOCAL amplitude: asynchronous 2.61, synchronous 1.02, where

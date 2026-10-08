@@ -429,6 +429,14 @@ plugin_main(nvgt_plugin_shared* shared) {
 	/* Payi buyutmek icin kol -- pesinen buyutulmuyor, sayilar yeterli olup
 	olmadigini soyluyor. */
 	e->RegisterGlobalFunction("void sound_set_stream_buffer_ms(double ms)", asFUNCTION(tga_set_stream_buffer_ms), asCALL_CDECL);
+	/* INIT ONCESI surum: init sonrasi cagri olculerek ETKISIZ bulundu (periyot
+	400 ms'te kaldi, FMOD'un varsayilani). */
+	e->RegisterGlobalFunction("void sound_set_stream_buffer_preinit(double ms)", asFUNCTION(tga_set_stream_buffer_ms_preinit), asCALL_CDECL);
+	e->RegisterGlobalFunction("double sound_get_stream_buffer_preinit()", asFUNCTION(tga_get_stream_buffer_ms_preinit), asCALL_CDECL);
+	/* PER-SES COZME ARABELLEGI: olculen tik periyodu FMOD'un bu alandaki
+	varsayilaniyla (400 ms) BIREBIR ayni. */
+	e->RegisterGlobalFunction("void sound_set_decode_buffer_ms(double ms)", asFUNCTION(tga_set_decode_buffer_ms), asCALL_CDECL);
+	e->RegisterGlobalFunction("double sound_get_decode_buffer_ms()", asFUNCTION(tga_get_decode_buffer_ms), asCALL_CDECL);
 	/* YALNIZ TEST ICIN: NRT'de senkron akisi kapatmak aclik sayacini
 	kanitlanabilir kiliyor. Oyun bunu cagirmaz. */
 	e->RegisterGlobalFunction("void tga_set_nrt_sync_streams(bool)", asFUNCTION(tga_set_nrt_sync_streams), asCALL_CDECL);
