@@ -665,7 +665,18 @@ if(boy>0.0){
 /* The cell is sampled at its CENTRE rather than at the entry point: an
 entry sits exactly on a face, where a closed-bounds containment test
 would claim both neighbouring cells. */
-const string* tip=occ_resolve(ctx,(float)(cx+0.5),(float)(cy+0.5),(float)(cz+0.5));
+/* THE CELL'S OWN COORDINATE, not its centre.
+   MapObject::contains is closed (x>=min_x && x<=max_x) and the map writes a
+   one-tile wall as min==max -- wall:10:480:10:10:0:5:wallfence is a real
+   record -- so a centre sample can never be inside one. Every one-tile wall
+   was therefore invisible here while get_tile_at, is_wall_at and the door
+   system all read it, because they ask by integer point. Measured: the same
+   place read "wallstone" from get_tile_at and 0.0 from this walk.
+   Asking by cell index also reads the data's semantics right: the ranges are
+   inclusive integer cells, so 10..10 is one cell and 17..18 is two. And it
+   cannot double count, because occ_tile_in LOOKS UP one type per cell rather
+   than accumulating over boxes. */
+const string* tip=occ_resolve(ctx,(float)cx,(float)cy,(float)cz);
 if(tip!=nullptr){
 auto wit=g_occ_weights.find(*tip);
 if(wit!=g_occ_weights.end())toplam+=wit->second*boy;

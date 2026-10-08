@@ -19,6 +19,15 @@
  * that is fast and disagrees is worse than no walk, so the agreement cases are
  * first and the timing is last.
  *
+ * CELL RANGES ARE INCLUSIVE, which is what the map data means by them: a
+ * one-tile wall is written min==max (wall:10:480:10:10:0:5:wallfence) and
+ * 17..18 is two tiles. So a one-unit slab here is 10..10, not 10..11.
+ *
+ * The walk asks by cell INDEX for the same reason. MapObject::contains is
+ * closed (x>=min_x && x<=max_x), so a cell-centre sample could never be inside
+ * a min==max box - every one-tile wall in the game was invisible to occlusion
+ * while get_tile_at read it perfectly well.
+ *
  * LENGTH, NOT CELL COUNT. Amanatides-Woo gives the exact segment length inside
  * each cell, which keeps the properties already measured in the audio engine:
  * one unit head-on costs one, 45 degrees costs 1.41 rather than 2, a corner
@@ -44,7 +53,7 @@ section("POZITIF KONTROL: yuruyus gercekten kosuyor");
 kur();
 /* A one-unit slab at x=10, wide in y and z, crossed head-on. Without this the
 zeros below would be equally consistent with a walk that never ran. */
-map_add_tile(D, 10, 11, -50, 50, -50, 50, "tas", 1, false, false);
+map_add_tile(D, 10, 10, -50, 50, -50, 50, "tas", 1, false, false);
 double karsidan = map_occlusion_amount(D, 0,0.5,0.5, 20,0.5,0.5);
 println("   tam karsidan 1 birim: " + karsidan + " (beklenen 1.0)");
 check(karsidan > 0.9 && karsidan < 1.1, "yuruyus kosuyor, 1 birim = 1.0");
@@ -60,20 +69,20 @@ check(map_occlusion_amount(D, 0,0.5,0.5, 20,0.5,0.5) == 0.0,
 
 section("kalinlik YOLA gore, hucreye gore DEGIL");
 kur();
-map_add_tile(D, 10, 11, -50, 50, -50, 50, "tas", 1, false, false);
+map_add_tile(D, 10, 10, -50, 50, -50, 50, "tas", 1, false, false);
 double capraz = map_occlusion_amount(D, 0,0,0.5, 20,20,0.5);
 println("   45 derece: " + capraz + " (beklenen 1.414, hucre saymada 2.0)");
 check(capraz > 1.30 && capraz < 1.52, "45 derece 1.41 kat (2.0 degil)");
 
 kur();
-map_add_tile(D, 10, 13, -50, 50, -50, 50, "tas", 1, false, false);
+map_add_tile(D, 10, 12, -50, 50, -50, 50, "tas", 1, false, false);
 double kalin = map_occlusion_amount(D, 0,0.5,0.5, 20,0.5,0.5);
 println("   3 birim kalin: " + kalin + " (beklenen 3.0)");
 check(kalin > 2.8 && kalin < 3.2, "kalinlik orantili birikiyor");
 
 section("agirlik materyale gore");
 kur();
-map_add_tile(D, 10, 11, -50, 50, -50, 50, "su", 1, false, false);
+map_add_tile(D, 10, 10, -50, 50, -50, 50, "su", 1, false, false);
 double su = map_occlusion_amount(D, 0,0.5,0.5, 20,0.5,0.5);
 println("   1 birim su (agirlik 0.5): " + su + " (beklenen 0.5)");
 check(su > 0.4 && su < 0.6, "agirlik carpan olarak uygulaniyor");
