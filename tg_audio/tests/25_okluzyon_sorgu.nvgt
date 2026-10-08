@@ -174,6 +174,107 @@ println("   kabuk + gercek duvar: " + kabuk_ve_duvar + " oktav (beklenen 1.0)");
 check(kabuk_ve_duvar > 0.95 && kabuk_ve_duvar < 1.05,
   "kabuk atlanirken gercek duvar hala sayiliyor");
 
+section("ORTAM: bir ucu iceren kutu BARIYER DEGIL");
+kur();
+/* Measured in the game (src_debug.txt, bear_voice12): the listener stood at
+(-3,-8,0) inside a water slab spanning x -1000..1001, y -11..-0.01, z -100..0,
+and a bear at (-10,0,0) sat just outside it - y=0 against a box ending at
+-0.01. The segment therefore ran LENGTHWISE through the water for almost its
+whole 10.63 units, which at underwater's 1.406 octaves per unit is 14.9
+octaves - clamped to the ceiling, so 150 Hz. The animal was inaudible twelve
+steps away, and only on the negative side of y, because the slab is only there.
+
+king skipped a box containing BOTH endpoints and this engine copied that. The
+case here is one endpoint inside, and the right rule is more general and
+geometrically exact: a box containing an endpoint was never CROSSED - the
+segment starts or ends inside it, so there is no barrier transit to charge.
+A medium you are standing in is around you, not between you and anything. */
+sound_environment_add_wall(-1000, 1001, -11, -0.01, -100, 0, MAT, 5);
+double icinde = olc(-3,-8,0, -10,0,0);
+println("   dinleyici suyun icinde, kaynak disinda: " + icinde + " oktav (beklenen 0)");
+check(icinde == 0.0, "dinleyiciyi iceren kutu bariyer sayilmiyor");
+
+/* The mirror case: source inside, listener outside. Same rule, same reason. */
+double tersi = olc(-10,0,0, -3,-8,0);
+println("   kaynak suyun icinde, dinleyici disinda: " + tersi + " oktav (beklenen 0)");
+check(tersi == 0.0, "kaynagi iceren kutu da bariyer sayilmiyor");
+
+/* And it must not swallow a real barrier: a slab neither end is inside still
+has to occlude, or the guard would have turned occlusion off for everything. */
+kur();
+sound_environment_add_wall(-1000, 1001, -11, -0.01, -100, 0, MAT, 5);
+sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
+double gercek = olc(0,20,0, 20,20,0);
+println("   iki ucu da disinda olan duvar: " + gercek + " oktav (beklenen 1.0)");
+check(gercek > 0.95 && gercek < 1.05, "gercek bariyer hala sayiliyor");
+
+section("UST YUZDE DURMAK ICINDE OLMAK DEGIL");
+kur();
+/* The user's objection, and it is a real one: the water slab in the game runs
+z -100..0 and the player stands at z=0 - ON its top face, not submerged. With
+closed bounds 0 <= 0 is true and the engine called that "inside the water".
+It happened to produce the right outcome once the containment rule skipped
+media, but for the wrong reason, and the reason matters: a point on a box's
+boundary is not in its interior.
+
+Half-open bounds say so exactly - min is inside, max is outside - and they also
+make adjacent boxes tile with neither gap nor overlap, which is what the game's
+own +0.99 shaving was working around by hand on x and y. (Its z still gets a
+flat +1, map.nvgt:205, which is why z is the axis this surfaced on.)
+
+Both endpoints here sit ON the face, so the segment runs ALONG it: the slab
+test has to reject that too, not only the containment test. */
+sound_environment_add_wall(-1000, 1001, -11, -0.01, -100, 0, MAT, 5);
+double ustunde = olc(-3,-8,0, -10,-8,0);
+println("   ust yuzde yurumek: " + ustunde + " oktav (beklenen 0)");
+check(ustunde == 0.0, "kutunun ust yuzu icerisi sayilmiyor");
+
+/* And genuinely inside it - one unit down - is still a medium and still
+skipped, so the half-open change does not smuggle occlusion back in. */
+double icinde2 = olc(-3,-8,-1, -10,-8,-1);
+println("   gercekten icinde: " + icinde2 + " oktav (beklenen 0)");
+check(icinde2 == 0.0, "gercekten icindeyken de bariyer sayilmiyor");
+
+section("GERCEK SAHNE: deep sea kenar duvari ve ayi");
+/* Not a synthetic case. Every number here came from the running game and the
+server data:
+  src_debug.txt, bear_voice12: listener (-3,-8,0), bear (-10,0,0), and the
+  guilty box printed as -1000..1000.99 / -11..-0.01 / -100..0
+  the_deep_sea.map.dat: wall:0:2000:0:10:-100:-1:wallunderwater, which the
+  submap places at that world position, plus two platforms the engine is
+  never told about - shallow at z=0 (the surface walked on) and underwater
+  below it
+  mainmap.dat: the world shell and the endmap cap, both of the same class
+
+The listener stands on the sea's EDGE wall - 10 units wide in y, 2000 long in
+x - so a ray to anything outside it ran lengthwise through 10.6 units of
+"underwater" at 1.406 octaves per unit: 14.9 octaves, clamped to the ceiling,
+150 Hz. An animal twelve steps away was inaudible, and only on the negative
+side of y, because the slab is only there.
+
+The three boxes are added together because that is how the game has them, and
+a guard that works on one in isolation is not evidence about the scene. */
+sound_environment_reset();
+sound_environment_add_material("su", 1.406, 0.0, 0.0, 0.0375, 0.0);
+sound_environment_add_material("kabuk", 0.047, 0.0, 0.0, 0.0375, 0.0);
+sound_environment_set_strength_model(20000.0, 150.0);
+sound_environment_set_distance_gate(2.0, 40.0);
+sound_environment_add_wall(-100000, 100000.99, -100000, 100000.99, -100000, 100001, "kabuk", 1);
+sound_environment_add_wall(0, 500.99, 0, 500.99, -500, 0, "kabuk", 2);
+sound_environment_add_wall(-1000, 1000.99, -11, -0.01, -100, 0, "su", 5);
+double ayi = sound_environment_occlusion_oct(-3,-8,0, -10,0,0);
+double ayi_kesim = (ayi > 0.0) ? (20000.0 * pow(2.0, -ayi)) : 0.0;
+println("   ayi: " + ayi + " oktav, kesim " + ayi_kesim + " Hz");
+check(ayi == 0.0, "gercek sahnede ayi okluzyon ALMIYOR (oyunda 150 Hz idi)");
+
+/* And the scene must still occlude something real: a wood wall dropped
+between the two, with all three big boxes still present. */
+sound_environment_add_material("ahsap", 1.219, 0.0, 0.0, 0.0375, 0.0);
+sound_environment_add_wall(-7, -6, -20, 20, -5, 5, "ahsap", 9);
+double ayi2 = sound_environment_occlusion_oct(-3,-8,0, -10,-8,0);
+println("   arada ahsap duvar varken: " + ayi2 + " oktav");
+check(ayi2 > 0.5, "gercek sahnede gercek duvar hala boguyor");
+
 section("ROLLOFF: derinlik de boguyor");
 sound_environment_reset();
 /* The half of the model tg never had: once something is in the way, every

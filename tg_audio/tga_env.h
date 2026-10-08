@@ -171,7 +171,7 @@ static tga_occ_result tga_env_query(float lx, float ly, float lz,
 		std::lock_guard<std::mutex> lock(g_tga_env_mutex);
 		araliklar.reserve(g_tga_env_walls.size());
 		for (const auto& w : g_tga_env_walls) {
-			/* A BOX CONTAINING BOTH ENDPOINTS IS NOT BETWEEN THEM.
+			/* A BOX CONTAINING EITHER ENDPOINT WAS NEVER CROSSED.
 			
 			The game's maps open with a world shell (mainmap.dat line 1):
 			    wall:-100000:100000:-100000:100000:-100000:100000:walls
@@ -192,12 +192,10 @@ static tga_occ_result tga_env_query(float lx, float ly, float lz,
 			const bool l_ic = (lx >= w.minx && lx <= w.maxx &&
 			                   ly >= w.miny && ly <= w.maxy &&
 			                   lz >= w.minz && lz <= w.maxz);
-			if (l_ic) {
-				const bool s_ic = (sx >= w.minx && sx <= w.maxx &&
-				                   sy >= w.miny && sy <= w.maxy &&
-				                   sz >= w.minz && sz <= w.maxz);
-				if (s_ic) continue;
-			}
+			const bool s_ic = (sx >= w.minx && sx <= w.maxx &&
+			                   sy >= w.miny && sy <= w.maxy &&
+			                   sz >= w.minz && sz <= w.maxz);
+			if (l_ic || s_ic) continue;
 			float t0, t1;
 			if (!tga_env_ray_box(lx, ly, lz, dx, dy, dz, w, len, t0, t1)) continue;
 			if (t0 < 0.0f) t0 = 0.0f;
