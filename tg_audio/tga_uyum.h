@@ -184,8 +184,8 @@ static std::string tga_env_occlusion_info(float lx, float ly, float lz,
 	const float kesim = (r.freq_drop > 0.0f)
 		? (g_tga_env_base - r.freq_drop) : 0.0f;
 	snprintf(buf, sizeof(buf),
-		"duvar %d  dusus %.0f Hz  kesim %.0f Hz%s  ses -%.1f dB",
-		r.wall_count, r.freq_drop, kesim,
+		"duvar %d  %.2f oktav  kesim %.0f Hz%s  ses -%.1f dB",
+		r.wall_count, r.oktav, kesim,
 		(r.freq_drop > 0.0f) ? "" : " (SUZGEC KAPALI)", r.vol_drop);
 	return std::string(buf);
 }
@@ -197,8 +197,8 @@ static std::string tga_env_sounds_debug() {
 static std::string tga_env_debug() {
 	char buf[192];
 	snprintf(buf, sizeof(buf),
-		"taban %.0f Hz  zemin %.0f Hz  tavan %.0f Hz  kapi %.1f..%.1f birim",
-		g_tga_env_base, g_tga_env_floor, g_tga_env_freq_ceiling,
+		"taban %.0f Hz  zemin %.0f Hz  tavan %.2f oktav  kapi %.1f..%.1f birim",
+		g_tga_env_base, g_tga_env_floor, g_tga_env_oct_ceiling,
 		g_tga_env_min_distance, g_tga_env_max_distance);
 	return std::string(buf);
 }

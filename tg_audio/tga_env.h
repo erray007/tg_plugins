@@ -45,12 +45,24 @@
 
 /* Per unit of path length, all of them. */
 struct tga_env_material {
-	float freq_per_unit = 0.0f;   /* Hz taken off the cutoff */
+	/* OCTAVES taken off the cutoff per unit of path, not Hz.
+
+	Measured with Hz: one tile of stone read 2.40 octaves and two tiles read
+	7.06 - the floor - with the third and fourth adding nothing, while a fence
+	stepped evenly at 0.63 / 0.89 / 1.20 / 1.60 because its value was small
+	against the range. Subtracting from a fixed budget makes "one tile matters"
+	and "tiles keep counting" compete, and no scale satisfies both.
+
+	Multiplying removes the competition: every unit of path costs the same
+	number of octaves, so the ladder is even at any strength. It is also the
+	physics, since attenuation through material falls exponentially with path
+	length rather than linearly. */
+	float freq_per_unit = 0.0f;
 	float vol_per_unit = 0.0f;    /* dB taken off the level */
 	/* The level is left alone until the cutoff has already dropped this far.
 	STW uses it so that water muffles long before it also quietens. */
 	float vol_start = 0.0f;
-	/* Charged per unit of the path REMAINING after the first occluder, which
+	/* Octaves per unit of the path REMAINING after the first occluder, which
 	is what makes occlusion depend on how deep behind the barrier the listener
 	is rather than only on the barrier. The game's complaint that "the lowpass
 	seemed to be applied independently of distance" was partly this missing. */
@@ -73,7 +85,11 @@ nothing gets, and they are chosen to match a shipped game rather than to be
 round. */
 static float g_tga_env_base = 20000.0f;
 static float g_tga_env_floor = 150.0f;
-static float g_tga_env_freq_ceiling = 19850.0f;
+/* The most a cutoff can fall, in octaves: log2(base / floor). Derived rather
+ * than stored as a separate number, because a Hz ceiling had to be kept in
+ * sync with the pair by hand and silently stopped reaching the floor whenever
+ * the base moved. */
+static float g_tga_env_oct_ceiling = 7.0589f;
 static float g_tga_env_vol_ceiling = 60.0f;
 /* Below this there is no occlusion at all: at a unit or two the listener is
 effectively on top of the source and a wall between them is a geometry
@@ -84,7 +100,11 @@ computing occlusion for a source that is already silent is work for nothing. */
 static float g_tga_env_max_distance = 0.0f;
 
 struct tga_occ_result {
-	float freq_drop = 0.0f;   /* Hz off the base; 0 means NO FILTER AT ALL */
+	/* Hz off the base, converted from the octaves the model accumulates, so
+	callers and tests keep speaking in frequencies. 0 still means NO FILTER AT
+	ALL rather than a cutoff that happens to equal the base. */
+	float freq_drop = 0.0f;
+	float oktav = 0.0f;       /* what the model actually accumulated */
 	float vol_drop = 0.0f;    /* dB off the level */
 	int wall_count = 0;
 };
@@ -187,26 +207,33 @@ static tga_occ_result tga_env_query(float lx, float ly, float lz,
 				if (ar.mat->freq_per_unit > en_f) en_f = ar.mat->freq_per_unit;
 				if (ar.mat->vol_per_unit > en_v) en_v = ar.mat->vol_per_unit;
 			}
-			r.freq_drop += en_f * boy;
+			r.oktav += en_f * boy;
 			r.vol_drop += en_v * boy;
 		}
 
 		/* The rolloff is charged over the path left after the first occluder,
 		so standing just behind a wall and standing far behind it differ. */
 		const float kalan = len - ilk_giris;
-		if (kalan > 0.0f && r.freq_drop > 0.0f) {
-			r.freq_drop += en_guclu_rolloff_f * kalan;
+		if (kalan > 0.0f && r.oktav > 0.0f) {
+			r.oktav += en_guclu_rolloff_f * kalan;
 			r.vol_drop += en_guclu_rolloff_v * kalan;
 		}
 		/* The level is left alone until the cutoff has dropped past the
-		material's threshold. */
-		if (r.freq_drop < en_guclu_vol_start) r.vol_drop = 0.0f;
+		material's threshold, which is in octaves like everything else. */
+		if (r.oktav < en_guclu_vol_start) r.vol_drop = 0.0f;
 	}
 
-	if (r.freq_drop > g_tga_env_freq_ceiling) r.freq_drop = g_tga_env_freq_ceiling;
+	if (r.oktav > g_tga_env_oct_ceiling) r.oktav = g_tga_env_oct_ceiling;
+	if (r.oktav < 0.0f) r.oktav = 0.0f;
 	if (r.vol_drop > g_tga_env_vol_ceiling) r.vol_drop = g_tga_env_vol_ceiling;
-	if (r.freq_drop < 0.0f) r.freq_drop = 0.0f;
 	if (r.vol_drop < 0.0f) r.vol_drop = 0.0f;
+	/* Octaves to Hz once, here, so nothing downstream has to know the model.
+	Zero octaves stays zero Hz: the caller reads that as "no filter" and
+	bypasses it, which is not the same as a cutoff that equals the base. */
+	if (r.oktav > 0.0f) {
+		const float kesim = g_tga_env_base * powf(2.0f, -r.oktav);
+		r.freq_drop = g_tga_env_base - kesim;
+	}
 	return r;
 }
 
@@ -271,10 +298,11 @@ static bool tga_env_remove_wall(int id) {
 
 static void tga_env_strength_model(float base, float floor_hz) {
 	if (base > 0.0f) g_tga_env_base = base;
-	if (floor_hz >= 0.0f && floor_hz < g_tga_env_base) g_tga_env_floor = floor_hz;
-	/* The ceiling follows the pair, so a script that moves the base does not
-	silently keep a ceiling that no longer reaches the floor. */
-	g_tga_env_freq_ceiling = g_tga_env_base - g_tga_env_floor;
+	if (floor_hz > 0.0f && floor_hz < g_tga_env_base) g_tga_env_floor = floor_hz;
+	/* The ceiling follows the pair, in octaves: the most a cutoff can fall is
+	log2(base / floor). Derived, so moving the base cannot leave a ceiling
+	behind that no longer reaches the floor. */
+	g_tga_env_oct_ceiling = log2f(g_tga_env_base / g_tga_env_floor);
 }
 
 static void tga_env_set_distance_gate(float en_az, float en_cok) {
@@ -292,6 +320,12 @@ static double tga_env_occlusion_db(double lx, double ly, double lz,
 	double sx, double sy, double sz) {
 	return (double)tga_env_query((float)lx, (float)ly, (float)lz,
 		(float)sx, (float)sy, (float)sz).vol_drop;
+}
+
+static double tga_env_occlusion_oct(double lx, double ly, double lz,
+	double sx, double sy, double sz) {
+	return (double)tga_env_query((float)lx, (float)ly, (float)lz,
+		(float)sx, (float)sy, (float)sz).oktav;
 }
 
 static int tga_env_wall_count(double lx, double ly, double lz,

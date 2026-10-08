@@ -9,51 +9,61 @@
  * whole engine was rewritten over, so the model gets proved first - otherwise
  * a bad result later cannot be attributed to one or the other.
  *
- * THE MODEL, taken from STW (includes/map.nvgt occlusion_factors, values in
- * includes/tile.nvgt) with one change:
+ * ASSERTED IN OCTAVES, which is what the model accumulates. Hz would make
+ * every expectation an exponential and hide the one property worth checking:
+ * each unit of path costs the same amount, so the ladder is even.
  *
- *   base 20000 Hz, reduction ceiling 19850 (so the cutoff floors at 150 Hz),
- *   volume reduction ceiling 60 dB, no occlusion below 2 units of distance,
- *   and the filter switched OFF entirely at zero reduction rather than parked
- *   at Nyquist - which is what king had to learn the hard way.
+ * WHY MULTIPLICATIVE. The model charged Hz at first, taken from STW
+ * (includes/map.nvgt occlusion_factors) and City of Division. Measured with
+ * the game's own values, octaves below the base:
  *
- * THE CHANGE is how thickness accumulates. STW and City of Division walk a
+ *                  1 tile  2 tiles  3 tiles  4 tiles
+ *     stone          2.40    7.06     7.06     7.06    (floor from 2 on)
+ *     wood           1.76    7.06     7.06     7.06
+ *     fence          0.63    0.89     1.20     1.60
+ *
+ * The user heard that imbalance before the measurement found it: one tile of
+ * wall barely muffled, two muffled enormously. The fence is the proof the
+ * geometry was never at fault - it steps evenly because its per-unit value is
+ * small against the range, while every solid material lands on the floor at
+ * two tiles. And no scale fixes it: the value that makes one tile audible
+ * already overshoots the ceiling at two, because subtracting from a fixed
+ * budget makes "one tile matters" and "tiles keep counting" compete for it.
+ *
+ * Multiplying removes the competition - every unit costs the same octaves - and
+ * it is also the physics, since attenuation through material falls
+ * exponentially with path length rather than linearly.
+ *
+ * THICKNESS IS CHARGED BY LENGTH, not by cell. STW and City of Division walk a
  * cell grid and charge each occluding CELL, which makes a 45 degree crossing
  * cost twice a head-on one where the true path through the material is only
- * 1.41 times as long. Here the ray's LENGTH inside each box is charged
- * instead, so thickness is exact: 1.0 head-on, 1.41 at 45 degrees, and less
- * than either when the path only clips a corner.
+ * 1.41 times as long. Here the ray's length inside each box is charged, so a
+ * corner clip costs less than either.
  *
  * Length also fixes the double-count the game documented
  * (extra_functions.nvgt:205): a hole shares a border with the wall it sits in,
  * and a ray CROSSING that border used to hit both boxes and pay each in full.
- * With length it pays each for the distance actually spent inside it, which
- * sums to the real thickness. The remaining case - a ray running ALONG a
- * shared face, which axis-aligned maps produce constantly - is handled by
- * charging the UNION of the intervals, taking the strongest material where
- * boxes overlap. Every unit of path is charged exactly once, structurally.
- *
- * MATERIAL VALUES ARE PER UNIT OF LENGTH and come from the script. The engine
- * defines no materials of its own; the test material below uses 1000 Hz per
- * unit so every expectation is a round number. */
+ * The remaining case - a ray running ALONG a shared face, which axis-aligned
+ * maps produce constantly - is handled by charging the UNION of the intervals,
+ * taking the strongest material where boxes overlap. Every unit of path is
+ * charged exactly once, structurally. */
 
-const string MAT = "test1000";
+const string MAT = "test1";
 
 void kur()
 {
 sound_environment_reset();
-/* 1000 Hz per unit of path, no volume reduction, no rolloff: the cleanest
-thing to check geometry against. */
-sound_environment_add_material(MAT, 1000.0, 0.0, 0.0, 0.0, 0.0);
+/* One octave per unit of path, no volume reduction, and NO ROLLOFF: the
+rolloff depends on distance, and leaving it out is what isolates the geometry
+being measured here. */
+sound_environment_add_material(MAT, 1.0, 0.0, 0.0, 0.0, 0.0);
 sound_environment_set_strength_model(20000.0, 150.0);
+sound_environment_set_distance_gate(2.0, 0.0);
 }
 
-/* The query returns the REDUCTION in Hz, not the cutoff: zero then means "no
-occlusion, no filter" unambiguously, where a cutoff of 20000 could not be told
-apart from a real 20000. */
 double olc(double lx, double ly, double lz, double sx, double sy, double sz)
 {
-return sound_environment_occlusion_freq(lx, ly, lz, sx, sy, sz);
+return sound_environment_occlusion_oct(lx, ly, lz, sx, sy, sz);
 }
 
 void main()
@@ -64,55 +74,53 @@ section("POZITIF KONTROL: sorgu gercekten kosuyor");
 kur();
 /* A slab at x=10..11, wide in y and z, crossed head-on. Without this the
 zero-results below would be equally consistent with a query that never ran -
-the trap this session has now hit twice. */
+the trap this session has hit more than once. */
 sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
 double karsidan = olc(0,0,0, 20,0,0);
-println("   tam karsidan 1 birim duvar: " + karsidan + " Hz (beklenen 1000)");
-check(karsidan > 900.0 && karsidan < 1100.0, "sorgu kosuyor ve 1 birim = 1000 Hz");
+println("   tam karsidan 1 birim: " + karsidan + " oktav (beklenen 1.0)");
+check(karsidan > 0.95 && karsidan < 1.05, "sorgu kosuyor ve 1 birim = 1 oktav");
 
 section("duvar yoksa oklüzyon SIFIR");
 kur();
 check(olc(0,0,0, 20,0,0) == 0.0, "bos yolda sifir (filtre kapali anlamina gelir)");
 
-section("kalinlik: 45 derece 1.41, kose 0.69'dan az");
+section("kalinlik yola gore, hucreye gore DEGIL");
 kur();
 sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
 double capraz = olc(0,0,0, 20,20,0);
-println("   45 derece: " + capraz + " Hz (beklenen 1414, hucre saymada 2000 olurdu)");
-/* This is the number that separates length accumulation from cell counting:
-cells would charge 2000 here. */
-check(capraz > 1300.0 && capraz < 1550.0, "45 derece 1.41 kat (2.0 degil)");
+println("   45 derece: " + capraz + " oktav (beklenen 1.414, hucre saymada 2.0)");
+/* The number that separates length from cell counting: cells would charge 2. */
+check(capraz > 1.35 && capraz < 1.48, "45 derece 1.41 kat (2.0 degil)");
 
 kur();
-/* A single cell, clipped near its corner: the segment enters at y=10.5 and
-leaves through the y=11 face before reaching x=11, so it spends about 0.69
-units inside. Less material crossed, less muffling - which cell counting
-cannot express at all. */
+/* A single cell clipped near its corner: the segment enters at y=10.5 and
+leaves through the y=11 face before reaching x=11, spending about 0.69 units
+inside. Less material crossed, less muffling - which cell counting cannot
+express at all. */
 sound_environment_add_wall(10, 11, 10, 11, -50, 50, MAT, 1);
 double kose = olc(0,0,0, 20,21,0);
-println("   koseyi siyiran: " + kose + " Hz (beklenen ~690)");
-check(kose > 550.0 && kose < 850.0, "kose siyirmasi tam gecisten AZ boguyor");
+println("   koseyi siyiran: " + kose + " oktav (beklenen ~0.69)");
+check(kose > 0.60 && kose < 0.78, "kose siyirmasi tam gecisten AZ boguyor");
 
-section("arka arkaya duvarlar BIRIKIYOR");
+section("adimlar ESIT: birikim carpimsal");
 kur();
 sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
-double bir = olc(0,0,0, 20,0,0);
-sound_environment_add_wall(14, 15, -50, 50, -50, 50, MAT, 2);
-double iki = olc(0,0,0, 20,0,0);
-sound_environment_add_wall(17, 18, -50, 50, -50, 50, MAT, 3);
-double uc = olc(0,0,0, 20,0,0);
-println("   1/2/3 duvar: " + bir + " / " + iki + " / " + uc + " Hz");
-/* The game's own note records the opposite happening under the multiplicative
-model: "a second wall made the muffling DROP, which is backwards". */
-check(iki > bir * 1.8 && iki < bir * 2.2, "ikinci duvar bogukluguk ikiye katliyor");
-check(uc > iki, "ucuncu duvar da artiriyor (merdiven doymuyor)");
-
-section("kalin duvar kalinligiyla orantili");
-kur();
-sound_environment_add_wall(10, 13, -50, 50, -50, 50, MAT, 1);
-double kalin = olc(0,0,0, 20,0,0);
-println("   3 birim kalin duvar: " + kalin + " Hz (beklenen 3000)");
-check(kalin > 2800.0 && kalin < 3200.0, "3 birim kalinlik 3 kat boguyor");
+double bir = olc(0,0,0, 30,0,0);
+sound_environment_add_wall(11, 12, -50, 50, -50, 50, MAT, 2);
+double iki = olc(0,0,0, 30,0,0);
+sound_environment_add_wall(12, 13, -50, 50, -50, 50, MAT, 3);
+double uc = olc(0,0,0, 30,0,0);
+sound_environment_add_wall(13, 14, -50, 50, -50, 50, MAT, 4);
+double dort = olc(0,0,0, 30,0,0);
+println("   1/2/3/4 karo: " + bir + " / " + iki + " / " + uc + " / " + dort + " oktav");
+/* The whole point of the model change: the step from one tile to two is the
+SAME as from three to four. Under the Hz model stone went 2.40 -> 7.06 and
+then stopped moving entirely. */
+double adim1 = iki - bir;
+double adim3 = dort - uc;
+println("   adimlar: " + adim1 + " ve " + adim3);
+check(adim1 > 0.95 && adim1 < 1.05, "1->2 adimi bir oktav");
+check(adim3 > 0.95 && adim3 < 1.05, "3->4 adimi da bir oktav (doymuyor)");
 
 section("DIKIS: paylasilan yuzey iki kez SAYILMIYOR");
 kur();
@@ -121,15 +129,34 @@ wall it sits in. A path running ALONG that face is inside both. */
 sound_environment_add_wall(10, 11, 0, 5, -50, 50, MAT, 1);
 sound_environment_add_wall(10, 11, 5, 10, -50, 50, MAT, 2);
 double dikis = olc(0,5,0, 20,5,0);
-println("   dikis uzerinde: " + dikis + " Hz (tek duvar kadar olmali: 1000)");
-check(dikis > 900.0 && dikis < 1100.0, "dikis cift saymiyor");
+println("   dikis uzerinde: " + dikis + " oktav (tek duvar kadar: 1.0)");
+check(dikis > 0.95 && dikis < 1.05, "dikis cift saymiyor");
 
 section("MESAFE KAPISI");
 kur();
 sound_environment_add_wall(0.4, 0.6, -50, 50, -50, 50, MAT, 1);
-double yakin = olc(0,0,0, 1,0,0);
-println("   1 birim mesafe (kapi 2 birimde): " + yakin + " Hz");
-check(yakin == 0.0, "2 birimin altinda oklüzyon yok");
+check(olc(0,0,0, 1,0,0) == 0.0, "2 birimin altinda oklüzyon yok");
+sound_environment_set_distance_gate(2.0, 15.0);
+kur();
+sound_environment_set_distance_gate(2.0, 15.0);
+sound_environment_add_wall(10, 11, -50, 50, -50, 50, MAT, 1);
+check(olc(0,0,0, 12,0,0) > 0.0, "ust sinirin icinde oklüzyon var");
+check(olc(0,0,0, 20,0,0) == 0.0, "ust sinirin otesinde oklüzyon yok");
+
+section("ROLLOFF: derinlik de boguyor");
+sound_environment_reset();
+/* The half of the model tg never had: once something is in the way, every
+further unit of distance costs more. King fixed the muffling the moment the
+wall was crossed and ignored how deep behind it the listener stood, which is
+what "the lowpass seemed to be applied independently of distance" was. */
+sound_environment_add_material("roll", 1.0, 0.0, 0.0, 0.1, 0.0);
+sound_environment_set_strength_model(20000.0, 150.0);
+sound_environment_set_distance_gate(2.0, 0.0);
+sound_environment_add_wall(10, 11, -50, 50, -50, 50, "roll", 1);
+double yakin = olc(0,0,0, 12,0,0);
+double uzak = olc(0,0,0, 30,0,0);
+println("   duvarin 2 birim arkasi " + yakin + ", 20 birim arkasi " + uzak + " oktav");
+check(uzak > yakin + 1.0, "derinlik bogukluk ekliyor");
 
 tga_engine_shutdown();
 ozet();

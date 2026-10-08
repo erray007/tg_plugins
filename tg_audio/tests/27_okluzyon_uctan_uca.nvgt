@@ -28,10 +28,10 @@ const string MAT = "duvar";
 void kur_ortam()
 {
 sound_environment_reset();
-/* 4000 Hz per unit of path on a base of 20000, so one unit of wall lands at
-16000 and three units at 8000 - a ladder with room in it, which is the point
-of the high base. */
-sound_environment_add_material(MAT, 4000.0, 0.0, 0.0, 0.0, 0.0);
+/* ONE OCTAVE per unit of path, so one unit of wall lands at 10000 Hz and
+three at 2500 - even steps, which is what the multiplicative model buys. No
+rolloff, so the darkening measured below belongs to the wall alone. */
+sound_environment_add_material(MAT, 1.0, 0.0, 0.0, 0.0, 0.0);
 sound_environment_set_strength_model(20000.0, 150.0);
 }
 
