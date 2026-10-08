@@ -695,9 +695,42 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	sorunu, duyulabilir bir kusur degil.
 	
 	STREAM_FROM_UPDATE akisi update cagrisina baglayarak ikisini de cozuyor.
-	CIHAZDA KULLANILMIYOR bilerek: orada cozme oyun ipligine duserdi ve bir
-	kare icinde 5.6 MB'lik bir ortam sesinin blogunu cozmek tam olarak
-	kacinmak istedigimiz sey. */
+	CIHAZDA KULLANILMIYOR, ve gerekcesi KARE MALIYETI DEGIL.
+
+	Once oyle yazmistim ("cozme oyun ipligine duserdi") ve elimde bir sayi da
+	vardi: en kotu tek guncelleme 11861 us, 60 fps karesinin %71'i. O SAYI
+	YANLISTI -- sahnelerin SIRASI ters cevrilince sicrama tamamen kayboldu,
+	yani olculen sey dosyanin SOGUK ilk okumasiydi, bir yenileme patlamasi
+	degil. Gercek kare maliyeti (21 ms dilimler, 1200 ms ses, oyunun kendi
+	5.6 MB ogg'si):
+
+	     1 akis   ortalama 0.13 ms   en kotu 0.3 ms
+	     4 akis   ortalama 0.37 ms   en kotu 0.8 ms
+	     8 akis   ortalama 0.78 ms   en kotu 2.4 ms
+	    16 akis   ortalama 1.49 ms   en kotu 2.8 ms
+	    yarim kareyi asan: her sayida 0/57
+
+	ASIL GEREKCE KIMIN AC KALABILECEGI:
+
+	    asenkron (dagitilan)  cozucu kendi ipliginde, yani takilan bir oyun
+	                          ipligi onu durdurmuyor
+	    senkron (bu bayrak)   cozme tga_update icinde, yani oyun ipligi
+	                          arabellekten uzun takilirsa BUTUN akislar birden
+	                          ac kaliyor
+
+	Ve oyun ipligi takiliyor: harita gecisi 650 ms yukleme, ki 400 ms'lik
+	arabellekten uzun. Yani senkron besleme tam GECISLERDE tik verirdi -- en
+	cok sesin basladigi an. Bayrak sebebi kaldirmiyor, YERINI DEGISTIRIYOR ve
+	yeni yeri bu oyunda daha sik olan olay.
+
+	OYUNDA DUYULURSA SIRASI, en ucuz ve en guvenliden:
+	  1. sound_set_stream_buffer_preinit -- okuma payi, kilavuzun yavas medya
+	     icin adlandirdigi kol, oyun ipligine bedeli yok
+	  2. sound_set_stream_threshold'u yukselt, daha az ses aksin
+	  3. yenilemeleri kaydir: decodebuffersize PER SES, yani akislara 380-420
+	     ms arasi degerler vermek fazlarini ayirir ve bir kare iki yenileme
+	     tasimaz
+	  4. en son care, senkron besleme */
 	/* AKIS ARABELLEGI, INIT'TEN ONCE. Init'ten SONRA cagirmak etkisiz kaldi
 	-- olculdu: 10 / 25 / 50 / 100 / 1000 ms verildiginde tik periyodu her
 	seferinde 400 ms kaldi, ki o FMOD'un VARSAYILANI. Yani cagri yutuluyor ve
