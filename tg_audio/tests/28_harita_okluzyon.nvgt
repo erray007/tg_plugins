@@ -1,0 +1,145 @@
+#pragma plugin map_system
+#pragma console
+#include "_harness.nvgt"
+
+/* THE OCCLUSION WALK IN map_system, AND WHETHER IT AGREES WITH THE SCRIPT.
+ *
+ * The walk lives here rather than in the audio engine because the spatial
+ * index already does: the map keeps a multi-resolution hash
+ * (map_get_tile_at), while tg_audio keeps a linear box list. Measured on this
+ * machine, 25 cells cost 137 us walked from script - two string crossings of
+ * the script boundary per cell - against 14 us for the engine's linear query
+ * over 1371 boxes, and about 100 ns a cell walked in C++.
+ *
+ * WHAT MATTERS MOST IS AGREEMENT, not speed. The walk resolves submaps the way
+ * get_tile_at does (platform.nvgt:11): highest priority area containing the
+ * point wins, a passthrough area whose tile is "" or "blank" hands down to the
+ * next, "air" STOPS the descent because it is a real tile, and with no area at
+ * all the point falls to the world's own map and then to its shell. A walk
+ * that is fast and disagrees is worse than no walk, so the agreement cases are
+ * first and the timing is last.
+ *
+ * LENGTH, NOT CELL COUNT. Amanatides-Woo gives the exact segment length inside
+ * each cell, which keeps the properties already measured in the audio engine:
+ * one unit head-on costs one, 45 degrees costs 1.41 rather than 2, a corner
+ * clip costs less than either, and thickness accumulates evenly. */
+
+const string D = "okluzyon_testi";
+
+void kur()
+{
+map_reset_system();
+map_create(D);
+map_occ_clear_areas();
+map_occ_clear_weights();
+/* One unit of path through "tas" costs one unit of amount, so every
+expectation below is a plain number. */
+map_occ_weight("tas", 1.0);
+map_occ_weight("su", 0.5);
+}
+
+void main()
+{
+section("POZITIF KONTROL: yuruyus gercekten kosuyor");
+kur();
+/* A one-unit slab at x=10, wide in y and z, crossed head-on. Without this the
+zeros below would be equally consistent with a walk that never ran. */
+map_add_tile(D, 10, 11, -50, 50, -50, 50, "tas", 1, false, false);
+double karsidan = map_occlusion_amount(D, 0,0.5,0.5, 20,0.5,0.5);
+println("   tam karsidan 1 birim: " + karsidan + " (beklenen 1.0)");
+check(karsidan > 0.9 && karsidan < 1.1, "yuruyus kosuyor, 1 birim = 1.0");
+
+section("agirligi olmayan karo SAYILMIYOR");
+kur();
+/* "air" is the map's largest platform by far - 501x501x1001 - and it must
+cost nothing. Today that happens because no weight is registered for it; this
+pins it so adding a weight later cannot silence the world by accident. */
+map_add_tile(D, -50, 50, -50, 50, -50, 50, "air", 1, false, false);
+check(map_occlusion_amount(D, 0,0.5,0.5, 20,0.5,0.5) == 0.0,
+  "agirligi kayitli olmayan karo okluzyon uretmiyor");
+
+section("kalinlik YOLA gore, hucreye gore DEGIL");
+kur();
+map_add_tile(D, 10, 11, -50, 50, -50, 50, "tas", 1, false, false);
+double capraz = map_occlusion_amount(D, 0,0,0.5, 20,20,0.5);
+println("   45 derece: " + capraz + " (beklenen 1.414, hucre saymada 2.0)");
+check(capraz > 1.30 && capraz < 1.52, "45 derece 1.41 kat (2.0 degil)");
+
+kur();
+map_add_tile(D, 10, 13, -50, 50, -50, 50, "tas", 1, false, false);
+double kalin = map_occlusion_amount(D, 0,0.5,0.5, 20,0.5,0.5);
+println("   3 birim kalin: " + kalin + " (beklenen 3.0)");
+check(kalin > 2.8 && kalin < 3.2, "kalinlik orantili birikiyor");
+
+section("agirlik materyale gore");
+kur();
+map_add_tile(D, 10, 11, -50, 50, -50, 50, "su", 1, false, false);
+double su = map_occlusion_amount(D, 0,0.5,0.5, 20,0.5,0.5);
+println("   1 birim su (agirlik 0.5): " + su + " (beklenen 0.5)");
+check(su > 0.4 && su < 0.6, "agirlik carpan olarak uygulaniyor");
+
+section("ALT HARITA: script ile AYNI karoyu cozmeli");
+kur();
+/* The world's own tile under the point, and a split submap placed over it
+whose own map carries a different tile. The script resolves the submap when it
+covers the point; so must the walk. */
+map_create("alt");
+map_add_tile(D, 0, 100, 0, 100, -5, 5, "tas", 1, false, false);
+map_add_tile("alt", 0, 100, 0, 100, -5, 5, "su", 1, false, false);
+/* Priority 5, split, origin at (20,0,0): world x 20..40 maps to local 0..20. */
+map_occ_add_area(D, "alt", 20, 40, -50, 50, -50, 50, 20, 0, 0, 5, true, false);
+/* A path entirely inside the submap's box: every cell must resolve to "su"
+(weight 0.5), so 10 units of path costs 5.0 rather than the 10.0 the world's
+own "tas" would have cost. */
+double icinde = map_occlusion_amount(D, 25,0.5,0.5, 35,0.5,0.5);
+println("   alt harita icinde 10 birim: " + icinde + " (su ise 5.0, tas ise 10.0)");
+check(icinde > 4.5 && icinde < 5.5, "alt harita karosu cozuluyor (dunyanin karosu DEGIL)");
+
+/* Outside its box the world's own tile wins again. */
+double disinda = map_occlusion_amount(D, 5,0.5,0.5, 15,0.5,0.5);
+println("   alt haritanin disinda 10 birim: " + disinda + " (beklenen 10.0)");
+check(disinda > 9.0 && disinda < 11.0, "kutunun disinda dunyanin karosu geri geliyor");
+
+section("PASSTHROUGH: bos karo bir alt katmana devrediyor");
+kur();
+map_create("ust");
+map_add_tile(D, 0, 100, 0, 100, -5, 5, "tas", 1, false, false);
+/* The upper area is split and passthrough, and its own map has NO tile at the
+point - so the descent must reach the world's "tas". A non-passthrough area
+would stop there and report nothing. */
+map_occ_add_area(D, "ust", 0, 100, -50, 50, -50, 50, 0, 0, 0, 9, true, true);
+double gecis = map_occlusion_amount(D, 5,0.5,0.5, 15,0.5,0.5);
+println("   passthrough ustunden: " + gecis + " (beklenen 10.0)");
+check(gecis > 9.0 && gecis < 11.0, "bos passthrough alani alt katmana devrediyor");
+
+section("hiz");
+kur();
+/* The live map's scale: 1371 occluders. */
+/* THE LIVE MAP'S SPREAD, not just its count. A one unit tile lands in the
+finest frame, whose chunks are 32 units across (FRAME_SIZES, map_system.cpp:16),
+so what a lookup costs is the number of tiles sharing ITS chunk - not the total.
+The first version of this test packed 1371 tiles into a 117x117 area at 3 unit
+spacing, which is about 85 candidates per chunk, and measured 157 us for an 85
+cell walk. That was the benchmark's density, not the game's: mainmap spreads
+its occluders over x -1500..1000 and y -500..500, which is under one tile per
+chunk. */
+for (int i = 0; i < 1371; i++)
+{
+float gx = -1500.0 + float(i % 60) * 41.0;
+float gy = -500.0 + float((i / 60) % 23) * 43.0;
+float gz = float(i / 1380) * 3.0;
+map_add_tile(D, gx, gx + 1, gy, gy + 1, gz, gz + 1, "tas", i + 1, false, false);
+}
+uint64 t0 = ticks();
+for (int i = 0; i < 2000; i++) map_occlusion_amount(D, 0,0,0.5, 60,60,0.5);
+uint64 ms = ticks() - t0;
+double us = double(ms) * 1000.0 / 2000.0;
+println("   85 hucrelik yuruyus: " + us + " us/sorgu");
+println("   kiyas: script'ten 25 hucre 137 us, motorun 1371 kutusu 14 us");
+/* The number that justified moving the walk here. 40 us leaves room for a
+longer path than the gate allows while staying well under the script route. */
+check(us < 40.0, "C++ yuruyusu script yolundan belirgin hizli");
+
+map_reset_system();
+ozet();
+}

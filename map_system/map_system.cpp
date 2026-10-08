@@ -462,6 +462,207 @@ unregister_object_from_chunks(m,obj);
 }
 m->objects.erase(id);
 }
+/* ============================================================
+   OCCLUSION PATH WALK - see the commit message for why it lives here
+   ============================================================ */
+
+/* The tile at a point in ONE map, as a pointer so a walk pays no allocation
+   per cell. map_get_tile_at below returns a copy for the script; this is the
+   same lookup without it. */
+/* The map is taken as a POINTER, not a name: looking it up by string per cell
+   cost more than the spatial hash it was looking up. See the commit message -
+   85 cells went from 157 us to what the hash actually costs. */
+static const string* occ_tile_in(GameMapData* m,float x,float y,float z){
+if(m==nullptr)return nullptr;
+if(x<MIN_COORD_LIMIT||x>MAX_COORD_LIMIT)return nullptr;
+for(int i=TOTAL_FRAMES-1;i>=0;i--){
+int size=FRAME_SIZES[i];
+unsigned long long chunkKey=get_chunk_hash(x,y,z,size);
+auto it=m->chunks[i].find(chunkKey);
+if(it==m->chunks[i].end())continue;
+vector<int>& ids=it->second;
+for(int k=(int)ids.size()-1;k>=0;k--){
+int id=ids[k];
+auto oit=m->objects.find(id);
+if(oit==m->objects.end())continue;
+vector<MapObject>& list=oit->second;
+for(int j=(int)list.size()-1;j>=0;j--){
+if(list[j].contains(x,y,z))return &list[j].type;
+}
+}
+}
+return nullptr;
+}
+
+static GameMapData* occ_map_ptr(const string& mapName){
+auto it=all_maps.find(mapName);
+return (it==all_maps.end())?nullptr:it->second.get();
+}
+
+/* The script's area list, mirrored. Only what tile resolution needs - the
+   script keeps the rest. */
+struct OccArea{
+string world,plugin_map;
+float minx,maxx,miny,maxy,minz,maxz;
+float ox,oy,oz;
+int priority;
+bool split,passthrough;
+};
+static vector<OccArea> g_occ_areas;
+static unordered_map<string,double> g_occ_weights;
+
+static void map_occ_clear_areas(){g_occ_areas.clear();}
+static void map_occ_add_area(string world,string plugin_map,
+float minx,float maxx,float miny,float maxy,float minz,float maxz,
+float ox,float oy,float oz,int priority,bool split,bool passthrough){
+OccArea a;
+a.world=world;a.plugin_map=plugin_map;
+a.minx=minx;a.maxx=maxx;a.miny=miny;a.maxy=maxy;a.minz=minz;a.maxz=maxz;
+a.ox=ox;a.oy=oy;a.oz=oz;
+a.priority=priority;a.split=split;a.passthrough=passthrough;
+g_occ_areas.push_back(a);
+}
+static void map_occ_clear_weights(){g_occ_weights.clear();}
+static void map_occ_weight(string type,double w){
+if(!type.empty())g_occ_weights[type]=w;
+}
+static int map_occ_area_count(){return (int)g_occ_areas.size();}
+
+/* submap_at: the highest-priority area containing the point, strictly below
+   the priority handed in. Mirrors submap.nvgt:112. */
+static const OccArea* occ_area_at(const string& world,float x,float y,float z,int below){
+const OccArea* best=nullptr;
+for(size_t i=0;i<g_occ_areas.size();i++){
+const OccArea& a=g_occ_areas[i];
+if(a.world!=world)continue;
+if(x<a.minx||x>a.maxx)continue;
+if(y<a.miny||y>a.maxy)continue;
+if(z<a.minz||z>a.maxz)continue;
+if(a.priority>=below)continue;
+if(best==nullptr||a.priority>best->priority)best=&a;
+}
+return best;
+}
+
+/* The script's get_tile_at, cell by cell (platform.nvgt:11). The layer descent
+   runs for "" and "blank" only; "air" STOPS it, exactly as the script's note
+   says, because air is a real tile rather than an absence. */
+/* Everything a walk needs that does not change from cell to cell. Built once
+   per query, because the first version rebuilt the shell's NAME and re-looked
+   up every map by string on every cell. */
+struct OccCtx{
+const string* world;
+GameMapData* world_map;
+GameMapData* shell_map;
+vector<GameMapData*> area_maps;   /* parallel to g_occ_areas, lazily filled */
+vector<char> area_done;
+};
+
+static void occ_ctx_init(OccCtx& c,const string& world){
+c.world=&world;
+c.world_map=occ_map_ptr(world);
+c.shell_map=occ_map_ptr("shell_"+world);
+c.area_maps.assign(g_occ_areas.size(),nullptr);
+c.area_done.assign(g_occ_areas.size(),0);
+}
+
+static GameMapData* occ_area_map(OccCtx& c,size_t idx){
+if(!c.area_done[idx]){
+c.area_maps[idx]=occ_map_ptr(g_occ_areas[idx].plugin_map);
+c.area_done[idx]=1;
+}
+return c.area_maps[idx];
+}
+
+static const OccArea* occ_area_at_idx(const string& world,float x,float y,float z,
+int below,size_t& out_idx){
+const OccArea* best=nullptr;
+for(size_t i=0;i<g_occ_areas.size();i++){
+const OccArea& a=g_occ_areas[i];
+if(a.world!=world)continue;
+if(x<a.minx||x>a.maxx)continue;
+if(y<a.miny||y>a.maxy)continue;
+if(z<a.minz||z>a.maxz)continue;
+if(a.priority>=below)continue;
+if(best==nullptr||a.priority>best->priority){best=&a;out_idx=i;}
+}
+return best;
+}
+
+static const string* occ_resolve(OccCtx& c,float x,float y,float z){
+int below=2147483647;
+for(int guard=0;guard<16;guard++){
+size_t idx=0;
+const OccArea* s=occ_area_at_idx(*c.world,x,y,z,below,idx);
+if(s==nullptr){
+/* unsplit_map(world) is the world itself, then its shell. */
+const string* t=occ_tile_in(c.world_map,x,y,z);
+if(t!=nullptr&&!t->empty()&&*t!="blank")return t;
+return occ_tile_in(c.shell_map,x,y,z);
+}
+const string* t=s->split
+? occ_tile_in(occ_area_map(c,idx),x-s->ox,y-s->oy,z-s->oz)
+: occ_tile_in(c.world_map,x,y,z);
+if(s->passthrough&&(t==nullptr||t->empty()||*t=="blank")){
+below=s->priority;
+continue;
+}
+return t;
+}
+return nullptr;
+}
+
+/* Amanatides-Woo: every cell the segment touches, with the exact length spent
+   inside each one. Length is what makes thickness behave - a 45 degree
+   crossing of a one unit slab costs 1.41 and not 2. */
+static double map_occlusion_amount(string world,double x1,double y1,double z1,
+double x2,double y2,double z2){
+if(g_occ_weights.empty())return 0.0;
+OccCtx ctx;
+occ_ctx_init(ctx,world);
+double dx=x2-x1,dy=y2-y1,dz=z2-z1;
+double len=sqrt(dx*dx+dy*dy+dz*dz);
+if(!(len>1e-6))return 0.0;
+dx/=len;dy/=len;dz/=len;
+int cx=(int)floor(x1),cy=(int)floor(y1),cz=(int)floor(z1);
+const int ex=(int)floor(x2),ey=(int)floor(y2),ez=(int)floor(z2);
+const int sx=(dx>0)?1:((dx<0)?-1:0);
+const int sy=(dy>0)?1:((dy<0)?-1:0);
+const int sz=(dz>0)?1:((dz<0)?-1:0);
+const double BIG=1e30;
+double tmx=(sx==0)?BIG:(((sx>0)?(cx+1-x1):(x1-cx))/fabs(dx));
+double tmy=(sy==0)?BIG:(((sy>0)?(cy+1-y1):(y1-cy))/fabs(dy));
+double tmz=(sz==0)?BIG:(((sz>0)?(cz+1-z1):(z1-cz))/fabs(dz));
+const double tdx=(sx==0)?BIG:1.0/fabs(dx);
+const double tdy=(sy==0)?BIG:1.0/fabs(dy);
+const double tdz=(sz==0)?BIG:1.0/fabs(dz);
+double t=0.0,toplam=0.0;
+for(int guard=0;guard<4096;guard++){
+double tnext=tmx;
+if(tmy<tnext)tnext=tmy;
+if(tmz<tnext)tnext=tmz;
+if(tnext>len)tnext=len;
+const double boy=tnext-t;
+if(boy>0.0){
+/* The cell is sampled at its CENTRE rather than at the entry point: an
+entry sits exactly on a face, where a closed-bounds containment test
+would claim both neighbouring cells. */
+const string* tip=occ_resolve(ctx,(float)(cx+0.5),(float)(cy+0.5),(float)(cz+0.5));
+if(tip!=nullptr){
+auto wit=g_occ_weights.find(*tip);
+if(wit!=g_occ_weights.end())toplam+=wit->second*boy;
+}
+}
+if(tnext>=len)break;
+if(cx==ex&&cy==ey&&cz==ez)break;
+t=tnext;
+if(tmx<=tmy&&tmx<=tmz){cx+=sx;tmx+=tdx;}
+else if(tmy<=tmz){cy+=sy;tmy+=tdy;}
+else{cz+=sz;tmz+=tdz;}
+}
+return toplam;
+}
+
 string map_get_tile_at(string mapName,float x,float y,float z){
 if(all_maps.find(mapName)==all_maps.end())return"";
 GameMapData* m=all_maps[mapName].get();
@@ -1333,6 +1534,12 @@ shared->script_engine->RegisterGlobalFunction("void map_add_tile(string map, flo
 shared->script_engine->RegisterGlobalFunction("void map_add_wall(string map, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, int id)",asFUNCTION(map_add_wall),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_remove_tile_from_id(string map, int id)",asFUNCTION(map_remove_tile_from_id),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_tile_at(string map, float x, float y, float z)",asFUNCTION(map_get_tile_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("void map_occ_clear_areas()",asFUNCTION(map_occ_clear_areas),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("void map_occ_add_area(string world, string plugin_map, float minx, float maxx, float miny, float maxy, float minz, float maxz, float ox, float oy, float oz, int priority, bool split, bool passthrough)",asFUNCTION(map_occ_add_area),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("void map_occ_clear_weights()",asFUNCTION(map_occ_clear_weights),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("void map_occ_weight(string type, double oct_per_unit)",asFUNCTION(map_occ_weight),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("int map_occ_area_count()",asFUNCTION(map_occ_area_count),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("double map_occlusion_amount(string world, double x1, double y1, double z1, double x2, double y2, double z2)",asFUNCTION(map_occlusion_amount),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_tile_index_from_id(string map, int id)",asFUNCTION(map_get_tile_index_from_id),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_tile_list(string map, float px, float py, float pz, int dist, string parse=\":\")",asFUNCTION(map_get_tile_list),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("bool map_is_stair(string map, float x, float y, float z)",asFUNCTION(map_is_stair),asCALL_CDECL);

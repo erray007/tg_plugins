@@ -73,6 +73,7 @@ def main():
               "25_okluzyon_sorgu": [],
               "26_okluzyon_filtresi": ["biquad_kontrol.py"],
               "27_okluzyon_uctan_uca": ["okluzyon_kontrol.py"],
+              "28_harita_okluzyon": [],
               "18_legacy_mesafe": [],
               "19_yakin_alan": []}
         """04b renders two files: one without a spatialiser and one with.
