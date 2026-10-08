@@ -395,6 +395,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool sound_environment_get_auto_occlusion()", asFUNCTION(tga_get_auto_occlusion), asCALL_CDECL);
 	e->RegisterObjectMethod("sound", "void set_occlusion_cutoff(double) property", asFUNCTION(tga_sound_set_occlusion), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "double get_occlusion_cutoff() const property", asFUNCTION(tga_sound_get_occlusion), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "void set_occlusion_db(double) property", asFUNCTION(tga_sound_set_occlusion_db), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "double get_occlusion_db() const property", asFUNCTION(tga_sound_get_occlusion_db), asCALL_CDECL_OBJFIRST);
 	e->RegisterGlobalFunction("void tga_set_occlusion_q(double)", asFUNCTION(tga_set_occlusion_q), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_get_occlusion_q()", asFUNCTION(tga_get_occlusion_q), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_occlusion_glide(double)", asFUNCTION(tga_set_occlusion_glide), asCALL_CDECL);

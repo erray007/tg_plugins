@@ -135,6 +135,29 @@ static void tga_sound_set_occlusion(tga_sound* s, double hz) {
 			std::memory_order_relaxed);
 	}
 }
+/* The occlusion LEVEL drop in dB, kept apart from the game's own volume so
+ * the two cannot fight: the game restores its value on every update, and an
+ * engine that wrote there would see its reduction flicker.
+ *
+ * This exists because the cutoff alone cannot express submersion. Measured in
+ * game, a listener at z=-24 under water had a cutoff of 150 Hz - the floor -
+ * and the sound was still not muffled enough, which is the right answer from a
+ * filter that has run out of range. Water does not only filter, it blocks. */
+static void tga_sound_set_occlusion_db(tga_sound* s, double db) {
+	if (!s || !s->space) return;
+	float g = 1.0f;
+	if (db > 0.0) {
+		if (db > 80.0) db = 80.0;
+		g = powf(10.0f, (float)(-db) / 20.0f);
+	}
+	s->space->occ_gain.store(g, std::memory_order_relaxed);
+}
+static double tga_sound_get_occlusion_db(tga_sound* s) {
+	if (!s || !s->space) return 0.0;
+	const float g = s->space->occ_gain.load(std::memory_order_relaxed);
+	return (g > 0.0f && g < 1.0f) ? (double)(-20.0f * log10f(g)) : 0.0;
+}
+
 static double tga_sound_get_occlusion(tga_sound* s) {
 	return (s && s->space)
 		? (double)s->space->occ_cutoff.load(std::memory_order_relaxed) : 0.0;
