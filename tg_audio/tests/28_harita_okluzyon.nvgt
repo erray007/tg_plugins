@@ -112,6 +112,36 @@ double gecis = map_occlusion_amount(D, 5,0.5,0.5, 15,0.5,0.5);
 println("   passthrough ustunden: " + gecis + " (beklenen 10.0)");
 check(gecis > 9.0 && gecis < 11.0, "bos passthrough alani alt katmana devrediyor");
 
+section("SINIR: tip degisimi bir kez ucretlendiriliyor");
+kur();
+/* A medium charged BY LENGTH saturated everything: measured in game, a
+submerged listener read 150 Hz - the floor - on all 18 live sounds, because 38
+units of water at 0.2 octaves each is 7.6 against a ceiling of 7.06. Water
+carries sound well; what muffles is the INTERFACE. So water gets a gentle
+length term and the crossing gets a real one. */
+map_occ_weight("su", 0.03);
+map_occ_boundary("su", 2.0);
+/* A 10 unit slab of water. A path from outside to outside crosses it twice. */
+map_add_tile(D, 10, 20, -50, 50, -50, 50, "su", 1, false, false);
+double iki_gecis = map_occlusion_amount(D, 0,0.5,0.5, 30,0.5,0.5);
+println("   iki sinir + 10 birim yol: " + iki_gecis + " (beklenen 4.3)");
+/* 2.0 in, 2.0 out, plus 10 x 0.03 of path. */
+check(iki_gecis > 4.0 && iki_gecis < 4.6, "her gecis bir kez ucretlendiriliyor");
+
+/* Starting INSIDE the medium crosses it once, not twice - and the first cell
+charges nothing, which is the case that was saturating: a listener already in
+the water has no interface between itself and a sound sharing it. */
+double tek_gecis = map_occlusion_amount(D, 15,0.5,0.5, 30,0.5,0.5);
+println("   icinden disariya: " + tek_gecis + " (beklenen 2.15)");
+check(tek_gecis > 1.9 && tek_gecis < 2.4, "icinde baslamak tek gecis");
+
+/* Entirely inside it: no crossing at all, only the gentle length term. This is
+what let a nearby submerged sound come out clear, and why the listener's own
+medium had to become a separate term in the game. */
+double hic_gecis = map_occlusion_amount(D, 11,0.5,0.5, 19,0.5,0.5);
+println("   tamamen icinde: " + hic_gecis + " (beklenen 0.24, sinir YOK)");
+check(hic_gecis < 0.5, "ortamin icinde sinir ucretlendirilmiyor");
+
 section("hiz");
 kur();
 /* The live map's scale: 1371 occluders. */

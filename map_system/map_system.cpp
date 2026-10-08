@@ -510,6 +510,11 @@ bool split,passthrough;
 };
 static vector<OccArea> g_occ_areas;
 static unordered_map<string,double> g_occ_weights;
+/* Charged when the path CROSSES into or out of this type, rather than per unit
+   of it. See the commit message: water carries sound well and it is the
+   air-water interface that muffles, so charging the interface by length made
+   every submerged sound saturate. */
+static unordered_map<string,double> g_occ_boundary;
 
 static void map_occ_clear_areas(){g_occ_areas.clear();}
 static void map_occ_add_area(string world,string plugin_map,
@@ -522,7 +527,15 @@ a.ox=ox;a.oy=oy;a.oz=oz;
 a.priority=priority;a.split=split;a.passthrough=passthrough;
 g_occ_areas.push_back(a);
 }
-static void map_occ_clear_weights(){g_occ_weights.clear();}
+static void map_occ_clear_weights(){g_occ_weights.clear();g_occ_boundary.clear();}
+static void map_occ_boundary(string type,double oct){
+if(!type.empty())g_occ_boundary[type]=oct;
+}
+static double occ_boundary_of(const string* t){
+if(t==nullptr)return 0.0;
+auto it=g_occ_boundary.find(*t);
+return (it==g_occ_boundary.end())?0.0:it->second;
+}
 static void map_occ_weight(string type,double w){
 if(!type.empty())g_occ_weights[type]=w;
 }
@@ -617,7 +630,7 @@ return nullptr;
    crossing of a one unit slab costs 1.41 and not 2. */
 static double map_occlusion_amount(string world,double x1,double y1,double z1,
 double x2,double y2,double z2){
-if(g_occ_weights.empty())return 0.0;
+if(g_occ_weights.empty()&&g_occ_boundary.empty())return 0.0;
 OccCtx ctx;
 occ_ctx_init(ctx,world);
 double dx=x2-x1,dy=y2-y1,dz=z2-z1;
@@ -637,6 +650,11 @@ const double tdx=(sx==0)?BIG:1.0/fabs(dx);
 const double tdy=(sy==0)?BIG:1.0/fabs(dy);
 const double tdz=(sz==0)?BIG:1.0/fabs(dz);
 double t=0.0,toplam=0.0;
+/* The previous cell's type, for spotting a crossing. ilk stays true through
+   the first cell so a listener already standing in a medium is not charged for
+   an interface it is not on - the case that saturated every submerged sound. */
+const string* onceki=nullptr;
+bool ilk=true;
 for(int guard=0;guard<4096;guard++){
 double tnext=tmx;
 if(tmy<tnext)tnext=tmy;
@@ -652,6 +670,20 @@ if(tip!=nullptr){
 auto wit=g_occ_weights.find(*tip);
 if(wit!=g_occ_weights.end())toplam+=wit->second*boy;
 }
+/* A crossing, charged at the higher of the two sides so the interface costs
+the same whichever way it is travelled and is counted once. A type compares by
+VALUE rather than by pointer: the same type in two different map objects is
+still the same material. */
+if(!ilk){
+const bool degisti=(onceki==nullptr)!=(tip==nullptr)
+||(onceki!=nullptr&&tip!=nullptr&&*onceki!=*tip);
+if(degisti){
+const double a=occ_boundary_of(onceki),b=occ_boundary_of(tip);
+toplam+=(a>b)?a:b;
+}
+}
+onceki=tip;
+ilk=false;
 }
 if(tnext>=len)break;
 if(cx==ex&&cy==ey&&cz==ez)break;
@@ -1538,6 +1570,7 @@ shared->script_engine->RegisterGlobalFunction("void map_occ_clear_areas()",asFUN
 shared->script_engine->RegisterGlobalFunction("void map_occ_add_area(string world, string plugin_map, float minx, float maxx, float miny, float maxy, float minz, float maxz, float ox, float oy, float oz, int priority, bool split, bool passthrough)",asFUNCTION(map_occ_add_area),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_occ_clear_weights()",asFUNCTION(map_occ_clear_weights),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_occ_weight(string type, double oct_per_unit)",asFUNCTION(map_occ_weight),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("void map_occ_boundary(string type, double oct)",asFUNCTION(map_occ_boundary),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("int map_occ_area_count()",asFUNCTION(map_occ_area_count),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("double map_occlusion_amount(string world, double x1, double y1, double z1, double x2, double y2, double z2)",asFUNCTION(map_occlusion_amount),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_tile_index_from_id(string map, int id)",asFUNCTION(map_get_tile_index_from_id),asCALL_CDECL);
