@@ -77,6 +77,79 @@ section("KIRPMA SINIRLARI");
 check_near(occ_kesim_hz(100.0),OCC_ZEMIN,0.001,"cok buyuk oktav -> ZEMIN");
 check(occ_kesim_hz(0.000001)<=OCC_TABAN,"cok kucuk oktav TABANI asmiyor");
 
+section("ISLAKLIK TABLOSU: en uzun eslesme, siradan BAGIMSIZ");
+check_near(occ_karo_islak("underwater"),1.0,0.001,"underwater tam islak");
+check_near(occ_karo_islak("water"),0.5,0.001,"water yuzey, yarim islak");
+check(occ_karo_islak("air")==0.0,"air kuru");
+check(occ_karo_islak("")==0.0,"bos karo kuru");
+check(occ_karo_islak("wallstone")==0.0,"tas duvar kuru");
+/* ASIL KURAL: "underwater" icinde "water" geciyor, yani kisa adi once
+sinayan bir zincir dolu su hucresini YUZEY sanir ve denizin tamaminda
+boguklugu yariya dusururdu -- biri dalana kadar belirtisi yok. Uzunluk
+kazaniyor, sira degil. */
+check_near(occ_karo_islak("underwater"),1.0,0.001,"underwater, water'i uzunlukla YENIYOR");
+check_near(occ_karo_islak("wallunderwater"),1.0,0.001,"deniz kenar duvari tam islak");
+/* GELECEK ADLAR: numarali varyantlar yeni kayit GEREKTIRMEMELI. */
+check_near(occ_karo_islak("water1"),0.5,0.001,"water1 kayitsiz ama yuzey olarak cozuluyor");
+check_near(occ_karo_islak("water2"),0.5,0.001,"water2 ayni");
+check_near(occ_karo_islak("underwater2"),1.0,0.001,"underwater2 kayitsiz ama TAM islak");
+/* shallow ZATEN haritalarda var (dort platform) ve bugune kadar kuru
+okuyordu. Ayakta durulan sig su demek, yani kulaklar havada -- water yuzey
+karosunun anlattigi seyin aynisi. */
+check_near(occ_karo_islak("shallow"),0.5,0.001,"shallow kayitli, yuzey gibi yarim islak");
+check_near(occ_karo_islak("shallow_pond"),0.5,0.001,"varyanti da cozuluyor");
+/* Paylasilan govdesi olmayan ve HENUZ hicbir haritada olmayan bir ad: kayitsiz
+KURU okuyor (guvenli yon -- boguk gelmeyen ses rapor edilir, tersi dunyayi
+sessizce boguyor) ve tek satirla eklenebiliyor. */
+check(occ_karo_islak("swimming")==0.0,"swimming kayitsiz, kuru okuyor");
+occ_su("swimming",1.0);
+check_near(occ_karo_islak("swimming"),1.0,0.001,"tek satirla eklendi");
+occ_su("swimming",0.0);
+check(occ_karo_islak("swimming")==0.0,"ayni ad yeniden yazilinca KOPYA yigilmiyor");
+
+section("YARI BATMA: orandan KESIME, geometrik");
+/* Kesim logaritmik duyuluyor, yani yarisi batmis dinleyici 20000 ile 350'nin
+GEOMETRIK ortasina ait. Aritmetik orta 10175 Hz olurdu, yani neredeyse hic
+boguk degil. */
+check(occ_ortam_kesim(0.0)==0,"oran 0 -> suzgec KAPALI");
+check_near(occ_ortam_kesim(1.0),OCC_SU_KESIM,0.5,"oran 1 -> tam su kesimi");
+check_near(occ_ortam_kesim(0.5),2645.8,1.0,"oran 0.5 -> geometrik orta 2645.8 Hz");
+check(occ_ortam_kesim(0.5)<10000.0,"geometrik orta ARITMETIK ortadan (10175) cok daha koyu");
+check_near(occ_ortam_kesim(5.0),OCC_SU_KESIM,0.5,"oran 1'in ustune KIRPILIYOR");
+double onceki_k=OCC_TABAN+1;
+int ters_k=0;
+for(int i=1;i<=100;i++)
+{
+double k=occ_ortam_kesim(double(i)*0.01);
+if(k>onceki_k+0.0001) ters_k++;
+onceki_k=k;
+}
+check(ters_k==0,"oran buyurken kesim hic YUKSELMIYOR ("+ters_k+" ters cift)");
+
+section("YARI BATMA: denizin kendi merdiveni");
+/* Haritadaki gercek deniz: platform z=0 "water", z=-25..-1 "underwater".
+Dinleyici iki hucre kapliyor (me.z ayak, me.z+1 bas) ve kulaklar bas
+seviyesinde oldugu icin agirligin cogu orada. */
+double o_yuzey=occ_karo_islak("water")*OCC_SU_AYAK_PAYI+occ_karo_islak("air")*OCC_SU_BAS_PAYI;
+double o_bas_yuzeyde=occ_karo_islak("underwater")*OCC_SU_AYAK_PAYI+occ_karo_islak("water")*OCC_SU_BAS_PAYI;
+double o_tam=occ_karo_islak("underwater")*OCC_SU_AYAK_PAYI+occ_karo_islak("underwater")*OCC_SU_BAS_PAYI;
+check_near(o_yuzey,0.125,0.001,"z=0 yuzeyde oran 0.125");
+check_near(o_bas_yuzeyde,0.625,0.001,"z=-1 bas yuzeyde oran 0.625");
+check_near(o_tam,1.0,0.001,"z=-2 tamamen batmis oran 1.0");
+check_near(occ_ortam_kesim(o_yuzey),12059.0,20.0,"yuzeyde 12059 Hz -- hafif");
+check_near(occ_ortam_kesim(o_bas_yuzeyde),1596.0,10.0,"bas yuzeyde 1596 Hz");
+check_near(occ_ortam_kesim(o_tam),OCC_SU_KESIM,0.5,"tamamen batmis 350 Hz");
+/* Uc kademe BIRBIRINDEN AYIRT EDILEBILIR olmali, yoksa yari batma duyulmaz. */
+check(occ_ortam_kesim(o_yuzey)>occ_ortam_kesim(o_bas_yuzeyde)*3.0,"yuzey ile bas-yuzeyde arasi en az 3 kat");
+check(occ_ortam_kesim(o_bas_yuzeyde)>occ_ortam_kesim(o_tam)*3.0,"bas-yuzeyde ile tam arasi en az 3 kat");
+/* AYAK TEK BASINA DALMAK DEGIL: basin battigi an tek sert anahtar olmamali,
+ama ayagi islanmak da dalmak gibi duyulmamali. */
+check(occ_ortam_kesim(o_yuzey)>OCC_TABAN*0.5,"ayak islakligi tek basina hafif kaliyor");
+/* VE KULAK AGIRLIKLI: ayni miktar su, basta ayaktan daha cok boguyor. */
+double o_sadece_ayak=occ_karo_islak("underwater")*OCC_SU_AYAK_PAYI;
+double o_sadece_bas=occ_karo_islak("underwater")*OCC_SU_BAS_PAYI;
+check(occ_ortam_kesim(o_sadece_bas)<occ_ortam_kesim(o_sadece_ayak),"bas hucresi ayaktan DAHA COK boguyor (kulaklar orada)");
+
 section("ORTAM SABITLERI, motora gidenler");
 /* Degerler burada duruyor cunku bu projede materyalleri script tanimliyor;
 motor yalnizca uyguluyor. 350 Hz ve Q 0.5 STW'nin olculmus degerleri. */
