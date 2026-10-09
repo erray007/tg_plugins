@@ -150,26 +150,42 @@ same stationary call, so the only thing that knows is the caller.
 The game decides it by whether an environment fx list was supplied - world
 calls pass fx_at(me.x,me.y,me.z) and interface calls pass null - which is a
 convention already in that code rather than one invented here. */
-static void tga_sound_set_interface(tga_sound* s, bool v) {
-	if (!s) return;
-	if (s->arayuz == v) return;
-	s->arayuz = v;
-	/* A sound already on a channel is moved, so the flag works after play()
-	as well as before it. */
+/* NOW AN ALIAS FOR THE ui BUS rather than a second mechanism. The game writes
+this one line and nothing else (`interface_sound = (@fx == null)`), so it has
+to keep working unchanged while the engine underneath grew five more
+destinations. */
+static void tga_sound_set_bus_id(tga_sound* s, int bus) {
+	if (!s || bus < 0 || bus >= TGA_BUS_SAYI) return;
+	if (s->bus == bus) return;
+	s->bus = bus;
+	/* A sound already on a channel is moved, so the assignment works after
+	play() as well as before it. */
 	if (s->channel) {
-		FMOD_CHANNELGROUP* grup = v ? nullptr : tga_world_group();
-		if (!v && !grup) return;
-		if (v) {
-			FMOD_CHANNELGROUP* master = nullptr;
-			if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) == FMOD_OK && master)
-				FMOD_Channel_SetChannelGroup(s->channel, master);
-		} else {
-			FMOD_Channel_SetChannelGroup(s->channel, grup);
-		}
+		FMOD_CHANNELGROUP* grup = tga_bus_group(bus);
+		if (grup) FMOD_Channel_SetChannelGroup(s->channel, grup);
 	}
 }
+
+static void tga_sound_set_interface(tga_sound* s, bool v) {
+	tga_sound_set_bus_id(s, v ? TGA_BUS_UI : TGA_BUS_WORLD);
+}
 static bool tga_sound_get_interface(tga_sound* s) {
-	return s ? s->arayuz : false;
+	return s ? (s->bus == TGA_BUS_UI) : false;
+}
+
+/* BY NAME from the script, because the game speaks in names: ambpool gets
+"ambience", the voice chat gets "voice", the sleep sound gets "state". An
+unknown name leaves the sound where it was - a typo must not make a sound
+inaudible, which is what silently routing it to a bus nobody mixes would do. */
+static void tga_sound_set_bus(tga_sound* s, const std::string& ad) {
+	if (!s) return;
+	const int i = tga_bus_bul(ad);
+	if (i < 0) return;
+	tga_sound_set_bus_id(s, i);
+}
+static std::string tga_sound_get_bus(tga_sound* s) {
+	if (!s || s->bus < 0 || s->bus >= TGA_BUS_SAYI) return std::string();
+	return std::string(g_tga_bus[s->bus].ad);
 }
 
 static void tga_sound_set_occlusion_db(tga_sound* s, double db) {

@@ -379,6 +379,19 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("float get_sound_master_volume() property", asFUNCTION(tga_get_master_volume), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_master_volume(float) property", asFUNCTION(tga_set_master_volume), asCALL_CDECL);
 
+	/* THE BUS TREE (tga_dsp.h has the shape and the reasoning). Two gains per
+	bus - the player's setting and a duck - multiplied into the group's volume,
+	both percentages like the master volume above rather than a second unit in
+	the same mixer. The duck's optional ms gives a ramp instead of a step, so
+	no caller has to write the fade loop by hand. */
+	e->RegisterGlobalFunction("bool sound_bus_exists(const string &in)", asFUNCTION(tga_bus_var), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_set_bus_volume(const string &in, float pct)", asFUNCTION(tga_bus_set_volume), asCALL_CDECL);
+	e->RegisterGlobalFunction("float sound_get_bus_volume(const string &in)", asFUNCTION(tga_bus_get_volume), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_set_bus_duck(const string &in, float pct, double ms = 0)", asFUNCTION(tga_bus_set_duck), asCALL_CDECL);
+	e->RegisterGlobalFunction("float sound_get_bus_duck(const string &in)", asFUNCTION(tga_bus_get_duck), asCALL_CDECL);
+	e->RegisterGlobalFunction("float sound_get_bus_duck_now(const string &in)", asFUNCTION(tga_bus_get_duck_now), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_bus_reset()", asFUNCTION(tga_bus_reset), asCALL_CDECL);
+
 	/* Stubs: walls, materials and occlusion need a design of their own, so
 	until then the world sounds open everywhere - a missing feature rather
 	than a fault. */
@@ -404,6 +417,10 @@ plugin_main(nvgt_plugin_shared* shared) {
 	behaves like its neighbours instead of being the one that stayed dry. */
 	e->RegisterObjectMethod("sound", "void set_interface_sound(bool) property", asFUNCTION(tga_sound_set_interface), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool get_interface_sound() const property", asFUNCTION(tga_sound_get_interface), asCALL_CDECL_OBJFIRST);
+	/* The same decision by name, for the four destinations interface_sound
+	cannot express: "world", "ambience", "voice", "state", "music", "ui". */
+	e->RegisterObjectMethod("sound", "void set_bus(const string &in) property", asFUNCTION(tga_sound_set_bus), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("sound", "string get_bus() const property", asFUNCTION(tga_sound_get_bus), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "double get_occlusion_db() const property", asFUNCTION(tga_sound_get_occlusion_db), asCALL_CDECL_OBJFIRST);
 	e->RegisterGlobalFunction("void tga_set_occlusion_q(double)", asFUNCTION(tga_set_occlusion_q), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_get_occlusion_q()", asFUNCTION(tga_get_occlusion_q), asCALL_CDECL);

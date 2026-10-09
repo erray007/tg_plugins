@@ -44,6 +44,10 @@ static void tga_update() {
 	draining and the capture reports dropped frames rather than stalling
 	anything. */
 	tga_capture_drain();
+	/* Bus duck ramps. Timed off the DSP clock rather than off this call, so a
+	400 ms duck lasts 400 ms whether update runs once per frame on a device or
+	once per block in an offline render. */
+	tga_bus_update();
 }
 
 static void tga_render(int ms) {
@@ -53,7 +57,18 @@ static void tga_render(int ms) {
 	const double blok_ms = 1000.0 * (double)g_tga_block / (double)g_tga_rate;
 	int adim = (int)((double)ms / blok_ms + 0.5);
 	if (adim < 1) adim = 1;
-	for (int i = 0; i < adim; i++) FMOD_System_Update(g_tga_system);
+	for (int i = 0; i < adim; i++) {
+		/* BEFORE the block is mixed, so the gain this step computed applies to
+		the samples it was computed for. This loop does not go through
+		tga_update - it drives FMOD directly - so anything that has to advance
+		per block has to be named here as well. A duck ramp was written and
+		passed its in-script check while never reaching the audio at all for
+		exactly this reason: the script read the engine's own interpolation and
+		the group's volume was never written. The rendered file is what caught
+		it. */
+		tga_bus_update();
+		FMOD_System_Update(g_tga_system);
+	}
 	/* Sounds whose fade has finished can now be released. */
 	tga_drain_pending(false);
 	/* Offline too: capturing an NRT render alongside the wavwriter is how the

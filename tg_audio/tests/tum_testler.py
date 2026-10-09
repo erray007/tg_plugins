@@ -74,6 +74,7 @@ def main():
               "26_okluzyon_filtresi": ["biquad_kontrol.py"],
               "27_okluzyon_uctan_uca": ["okluzyon_kontrol.py"],
               "30_dinleyici_ortami": ["ortam_kontrol.py"],
+              "33_bus": ["bus_kontrol.py"],
               "28_harita_okluzyon": [],
               "18_legacy_mesafe": [],
               "19_yakin_alan": []}

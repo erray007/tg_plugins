@@ -1144,7 +1144,8 @@ static unsigned int tga_kismi_son() { return g_tga_kismi_son.load(std::memory_or
 static unsigned int tga_kismi_onceki() { return g_tga_kismi_onceki.load(std::memory_order_relaxed); }
 static int tga_son_kare() { return g_tga_son_kare.load(std::memory_order_relaxed); }
 
-/* THE WORLD BUS AND ITS FILTER.
+/* THE MEDIUM FILTER. It hangs off the DIEGETIC bus - see the bus tree below
+ * for why that is one level above `world`.
  *
  * One filter for the whole mix rather than one per sound, which is what STW
  * does (stw.nvgt:5305 puts "$slp:lowpass:350:0:0.5" on game_mix) and what the
@@ -1159,7 +1160,6 @@ static int tga_son_kare() { return g_tga_son_kare.load(std::memory_order_relaxed
  *
  * Interface sounds stay off this group. A menu click is not in the world and
  * must not be filtered; STW keeps ui_mix clear for the same reason. */
-static FMOD_CHANNELGROUP* g_tga_world_group = nullptr;
 static FMOD_DSP* g_tga_world_dsp = nullptr;
 static FMOD_DSP_DESCRIPTION g_tga_ortam_desc{};
 
@@ -1232,48 +1232,263 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 	return FMOD_OK;
 }
 
-/* Created on first use rather than at init, so an engine that never plays a
-world sound never builds it - and so this file needs nothing from the engine's
-startup order, which it is included after. */
-static unsigned int g_tga_world_nesil = 0;
+/* ---- THE BUS TREE ----
+ *
+ * There used to be one group here, carrying the medium filter, with everything
+ * else landing on FMOD's master. Sleep is what that could not express: the
+ * player wants world, ambience and voice chat lowered while music, the
+ * interface and a sleep-background sound stay up. Two destinations cannot name
+ * five groups.
+ *
+ *     master                 sound_master_volume (tga_uyum.h)
+ *     +- diegetic            THE MEDIUM FILTER LIVES HERE
+ *     |  +- world            steps, guns, objects, NPCs, doors
+ *     |  +- ambience         ambience loops, night, rain, wind
+ *     |  +- voice            voice chat
+ *     +- state               sleep breathing, heartbeat - inside the head
+ *     +- music               musicpool
+ *     +- ui                  menus, play_dry, notifications
+ *
+ * DIEGETIC IS A PARENT BECAUSE OF WHERE THE FILTER SITS. Ambience has to be
+ * filtered by the medium - underwater you do not hear wind clearly - but has
+ * to duck separately from the world. While the filter lived on the world group
+ * those two were the same knob: ducking the group that carries the filter
+ * ducks ambience with it. One level up and both fall out. Music must NOT be
+ * filtered, so it hangs off master instead.
+ *
+ * VOICE IS DIEGETIC TOO (user's call, 2026-10-09): underwater and behind a
+ * wall, speech does not get through in real life either. It was briefly a
+ * child of master so that speech would stay intelligible, and that was the
+ * wrong trade - the game is a survival game and the water is supposed to cut
+ * you off. Being a SIBLING of world rather than world itself is what keeps its
+ * own duck knob, which is all the sleep case ever needed. The medium filter is
+ * only half of it: the wall is per-sound occlusion, written by whoever drives
+ * the sound (sound_pool does it for everything else; voice_chat.nvgt now does
+ * it for itself, because the pool cannot own a push_memory stream).
+ *
+ * TWO GAINS, MULTIPLIED. Each bus keeps the player's own setting and a duck,
+ * and the group's volume is their product. One value would make a sleep duck
+ * overwrite the player's setting and give it back wrong on waking - the same
+ * trap master volume has with a fade, and cheaper to avoid here than to find
+ * later in a bug report.
+ *
+ * PERCENT, NOT dB. The master volume on this engine is a percentage
+ * (king_microphone.h:43, and reading it as dB is what once set the master bus
+ * to 100000x gain), so these match it rather than introducing a second unit
+ * into the same mixer.
+ *
+ * Groups are created on first use rather than at init, so an engine that never
+ * plays a world sound never builds them - and so this file needs nothing from
+ * the engine's startup order, which it is included after. */
+enum tga_bus_id {
+	TGA_BUS_DIEGETIC = 0,
+	TGA_BUS_WORLD,
+	TGA_BUS_AMBIENCE,
+	TGA_BUS_VOICE,
+	TGA_BUS_STATE,
+	TGA_BUS_MUSIC,
+	TGA_BUS_UI,
+	TGA_BUS_SAYI
+};
 
-static FMOD_CHANNELGROUP* tga_world_group() {
-	if (!g_tga_system) return nullptr;
-	/* FMOD releases the group and its DSPs with the system, so after a shutdown
-	both pointers dangle and handing the stale group to the next engine's
-	channels would be worse than rebuilding. Keyed on the generation the engine
-	publishes rather than on a teardown call, because there is no path that can
-	forget a check. */
-	if (g_tga_world_nesil != g_tga_generation) {
-		g_tga_world_nesil = g_tga_generation;
-		g_tga_world_group = nullptr;
+struct tga_bus {
+	const char* ad;
+	int ebeveyn;                 /* -1 means FMOD's master group */
+	FMOD_CHANNELGROUP* grup;
+	float oyuncu;                /* the player's setting, percent */
+	float duck_hedef;            /* where the duck is going, percent */
+	float duck_bas;              /* where the current ramp started from */
+	unsigned long long ramp_bas; /* DSP clock, in samples */
+	unsigned long long ramp_son; /* ramp_son <= ramp_bas means no ramp */
+};
+
+static tga_bus g_tga_bus[TGA_BUS_SAYI] = {
+	{"diegetic", -1,               nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
+	{"world",    TGA_BUS_DIEGETIC, nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
+	{"ambience", TGA_BUS_DIEGETIC, nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
+	{"voice",    TGA_BUS_DIEGETIC, nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
+	{"state",    -1,               nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
+	{"music",    -1,               nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
+	{"ui",       -1,               nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
+};
+static unsigned int g_tga_bus_nesil = 0;
+
+static int tga_bus_bul(const std::string& ad) {
+	/* An unknown name is refused rather than quietly creating a bus nobody
+	routes to: a typo in the game would otherwise "work" and be inaudible. */
+	for (int i = 0; i < TGA_BUS_SAYI; i++)
+		if (ad == g_tga_bus[i].ad) return i;
+	return -1;
+}
+
+static float tga_bus_kirp(float v) {
+	if (v < 0.0f) return 0.0f;
+	if (v > 100.0f) return 100.0f;
+	return v;
+}
+
+/* RAMP TIME COMES FROM THE DSP CLOCK, not from how often update() is called.
+On a device tga_update runs once per frame and in an offline render once per
+block, so counting calls would make the same 400 ms request last a different
+time in the two - and the tests run offline while the game runs on a device.
+The DSP clock counts rendered samples in both. */
+static unsigned long long tga_dsp_saat() {
+	if (!g_tga_system) return 0;
+	FMOD_CHANNELGROUP* master = nullptr;
+	unsigned long long saat = 0, ust = 0;
+	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) == FMOD_OK && master
+		&& FMOD_ChannelGroup_GetDSPClock(master, &saat, &ust) == FMOD_OK) return saat;
+	return 0;
+}
+
+static float tga_bus_duck_simdi(int i) {
+	if (i < 0 || i >= TGA_BUS_SAYI) return 0.0f;
+	const tga_bus& b = g_tga_bus[i];
+	if (b.ramp_son <= b.ramp_bas) return b.duck_hedef;
+	const unsigned long long t = tga_dsp_saat();
+	if (t >= b.ramp_son) return b.duck_hedef;
+	if (t <= b.ramp_bas) return b.duck_bas;
+	const double o = (double)(t - b.ramp_bas) / (double)(b.ramp_son - b.ramp_bas);
+	return (float)(b.duck_bas + (b.duck_hedef - b.duck_bas) * o);
+}
+
+static FMOD_CHANNELGROUP* tga_bus_group(int i);
+
+static void tga_bus_uygula(int i) {
+	if (i < 0 || i >= TGA_BUS_SAYI) return;
+	tga_bus& b = g_tga_bus[i];
+	if (!b.grup) return;
+	/* FMOD smooths a volume write across the block it lands in, so stepping
+	the ramp once per update is already click-free; the ramp exists so that no
+	caller has to write the fade loop by hand the way night.nvgt does. */
+	FMOD_ChannelGroup_SetVolume(b.grup, (b.oyuncu / 100.0f) * (tga_bus_duck_simdi(i) / 100.0f));
+}
+
+/* Called once per frame from tga_update (declared in tga_engine.h because this
+header is included after the one that holds the update hook). A bus with no
+ramp running costs one comparison. */
+static void tga_bus_update() {
+	for (int i = 0; i < TGA_BUS_SAYI; i++) {
+		tga_bus& b = g_tga_bus[i];
+		if (b.ramp_son <= b.ramp_bas) continue;
+		tga_bus_uygula(i);
+		if (tga_dsp_saat() >= b.ramp_son) { b.ramp_bas = 0; b.ramp_son = 0; }
+	}
+}
+
+static FMOD_CHANNELGROUP* tga_bus_group(int i) {
+	if (!g_tga_system || i < 0 || i >= TGA_BUS_SAYI) return nullptr;
+	/* FMOD releases the groups and their DSPs with the system, so after a
+	shutdown every pointer here dangles and handing a stale group to the next
+	engine's channels would be worse than rebuilding. Keyed on the generation
+	the engine publishes rather than on a teardown call, because there is no
+	path that can forget a check. The gains are NOT reset: they are a setting,
+	and the game writes them once at startup. */
+	if (g_tga_bus_nesil != g_tga_generation) {
+		g_tga_bus_nesil = g_tga_generation;
+		for (int k = 0; k < TGA_BUS_SAYI; k++) g_tga_bus[k].grup = nullptr;
 		g_tga_world_dsp = nullptr;
 	}
-	if (g_tga_world_group) return g_tga_world_group;
-	if (FMOD_System_CreateChannelGroup(g_tga_system, "tg_audio world", &g_tga_world_group)
-		!= FMOD_OK) {
-		g_tga_world_group = nullptr;
+	tga_bus& b = g_tga_bus[i];
+	if (b.grup) return b.grup;
+	const std::string ad = std::string("tg_audio ") + b.ad;
+	if (FMOD_System_CreateChannelGroup(g_tga_system, ad.c_str(), &b.grup) != FMOD_OK) {
+		b.grup = nullptr;
 		return nullptr;
 	}
-	FMOD_CHANNELGROUP* master = nullptr;
-	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) == FMOD_OK && master) {
-		FMOD_ChannelGroup_AddGroup(master, g_tga_world_group, 0, nullptr);
+	FMOD_CHANNELGROUP* ust = nullptr;
+	if (b.ebeveyn >= 0) ust = tga_bus_group(b.ebeveyn);
+	else if (FMOD_System_GetMasterChannelGroup(g_tga_system, &ust) != FMOD_OK) ust = nullptr;
+	if (ust) FMOD_ChannelGroup_AddGroup(ust, b.grup, 0, nullptr);
+	if (i == TGA_BUS_DIEGETIC) {
+		g_tga_ortam_desc = FMOD_DSP_DESCRIPTION{};
+		g_tga_ortam_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
+		strncpy(g_tga_ortam_desc.name, "tg_audio medium", sizeof(g_tga_ortam_desc.name) - 1);
+		g_tga_ortam_desc.version = 1;
+		g_tga_ortam_desc.numinputbuffers = 1;
+		g_tga_ortam_desc.numoutputbuffers = 1;
+		g_tga_ortam_desc.read = tga_ortam_read_cb;
+		if (FMOD_System_CreateDSP(g_tga_system, &g_tga_ortam_desc, &g_tga_world_dsp) == FMOD_OK
+			&& g_tga_world_dsp) {
+			FMOD_ChannelGroup_AddDSP(b.grup, FMOD_CHANNELCONTROL_DSP_TAIL, g_tga_world_dsp);
+		} else {
+			g_tga_world_dsp = nullptr;
+		}
 	}
-	g_tga_ortam_desc = FMOD_DSP_DESCRIPTION{};
-	g_tga_ortam_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
-	strncpy(g_tga_ortam_desc.name, "tg_audio medium", sizeof(g_tga_ortam_desc.name) - 1);
-	g_tga_ortam_desc.version = 1;
-	g_tga_ortam_desc.numinputbuffers = 1;
-	g_tga_ortam_desc.numoutputbuffers = 1;
-	g_tga_ortam_desc.read = tga_ortam_read_cb;
-	if (FMOD_System_CreateDSP(g_tga_system, &g_tga_ortam_desc, &g_tga_world_dsp) == FMOD_OK
-		&& g_tga_world_dsp) {
-		FMOD_ChannelGroup_AddDSP(g_tga_world_group, FMOD_CHANNELCONTROL_DSP_TAIL,
-			g_tga_world_dsp);
-	} else {
-		g_tga_world_dsp = nullptr;
+	/* A gain written before the engine existed is applied the moment it does,
+	which is the case the game actually has: options are read from disk and
+	written long before anything plays. */
+	tga_bus_uygula(i);
+	return b.grup;
+}
+
+/* The world bus by name, kept because two callers outside this file ask for it
+and neither should have to know the enum. */
+static FMOD_CHANNELGROUP* tga_world_group() { return tga_bus_group(TGA_BUS_WORLD); }
+
+static void tga_bus_set_volume(const std::string& ad, float pct) {
+	const int i = tga_bus_bul(ad);
+	if (i < 0) return;
+	g_tga_bus[i].oyuncu = tga_bus_kirp(pct);
+	tga_bus_group(i);
+	tga_bus_uygula(i);
+}
+
+static float tga_bus_get_volume(const std::string& ad) {
+	const int i = tga_bus_bul(ad);
+	return (i < 0) ? 0.0f : g_tga_bus[i].oyuncu;
+}
+
+/* ms <= 0 is instant, which is the default because most callers want a state
+change rather than an effect - and a caller who wants the fade asks for it. */
+static void tga_bus_set_duck(const std::string& ad, float pct, double ms) {
+	const int i = tga_bus_bul(ad);
+	if (i < 0) return;
+	tga_bus& b = g_tga_bus[i];
+	const float hedef = tga_bus_kirp(pct);
+	tga_bus_group(i);
+	if (ms <= 0.0 || g_tga_rate <= 0 || !b.grup) {
+		b.duck_hedef = hedef;
+		b.duck_bas = hedef;
+		b.ramp_bas = 0;
+		b.ramp_son = 0;
+		tga_bus_uygula(i);
+		return;
 	}
-	return g_tga_world_group;
+	/* Starts from where the CURRENT ramp has reached, not from the old target,
+	so a duck interrupted half way does not jump before it glides. */
+	b.duck_bas = tga_bus_duck_simdi(i);
+	b.duck_hedef = hedef;
+	b.ramp_bas = tga_dsp_saat();
+	b.ramp_son = b.ramp_bas + (unsigned long long)((double)g_tga_rate * ms / 1000.0);
+	tga_bus_uygula(i);
+}
+
+static float tga_bus_get_duck(const std::string& ad) {
+	const int i = tga_bus_bul(ad);
+	return (i < 0) ? 0.0f : g_tga_bus[i].duck_hedef;
+}
+
+static float tga_bus_get_duck_now(const std::string& ad) {
+	const int i = tga_bus_bul(ad);
+	return (i < 0) ? 0.0f : tga_bus_duck_simdi(i);
+}
+
+static bool tga_bus_var(const std::string& ad) { return tga_bus_bul(ad) >= 0; }
+
+/* Back to defaults. The tests need it for isolation and the game needs it for
+"restore defaults" in the options menu; without it every caller would have to
+know the list of buses. */
+static void tga_bus_reset() {
+	for (int i = 0; i < TGA_BUS_SAYI; i++) {
+		tga_bus& b = g_tga_bus[i];
+		b.oyuncu = 100.0f;
+		b.duck_hedef = 100.0f;
+		b.duck_bas = 100.0f;
+		b.ramp_bas = 0;
+		b.ramp_son = 0;
+		tga_bus_uygula(i);
+	}
 }
 
 
