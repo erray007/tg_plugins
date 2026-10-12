@@ -23,6 +23,8 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_space.h"
 #include "tga_dsp.h"
 #include "tga_pack.h"
+/* Efekt tablosu sesten ONCE: tga_sound uyeleri icinde tga_fx_kayit tutuyor. */
+#include "tga_fx.h"
 #include "tga_sound.h"
 #include "tga_oyun_api.h"
 #include "tga_ses_sohbeti.h"

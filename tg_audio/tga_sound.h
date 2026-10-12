@@ -303,6 +303,12 @@ struct tga_sound {
 			-- ve defterden de dusuyorlar, yoksa yoklama olu bir isaretciyi
 			okur. */
 			tga_akis_sil(snd);
+			/* Efekt DSP'leri de sarkan tutamac: FMOD cagrilmadan birakiliyor,
+			tutamaclarla birlikte defterden de dusuyorlar. */
+			for (size_t i = 0; i < fx.size(); i++) {
+				if (fx[i].dsp) tga_live_dsp_remove(fx[i].dsp);
+			}
+			fx.clear();
 			channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true;
 		}
 		/* NO DRAIN HERE EITHER, and this was the expensive one.
@@ -340,6 +346,10 @@ struct tga_sound {
 		the OLD one, and carrying it onto the next load would start an
 		unrelated sound at a position nobody asked for. */
 		bekleyen_seek_ms = -1.0;
+		/* Efektler de gidiyor: close() sesi bitiriyor, yeniden kurulacak bir
+		kanal yok. Kanal zaten yukarida birakildi, o yuzden cikarma adimi
+		gereksiz -- yalniz DSP'ler birakiliyor. */
+		tga_fx_birak(fx, nullptr);
 		return true;
 	}
 
@@ -438,6 +448,13 @@ struct tga_sound {
 				(unsigned int)bekleyen_seek_ms, FMOD_TIMEUNIT_MS);
 			bekleyen_seek_ms = -1.0;
 		}
+		/* EFEKTLER DE BURADA, HALA DURAKLATILMISKEN. Iki gerekce, ikisi de
+		olculmus: DSP'yi calma sirasinda takmak tikliyor
+		(king_environment.h:452), ve unpause'dan sonra takilan bir DSP mikserin
+		once suzgecsiz blok islemesine yol aciyor -- spatialiser icin yukarida
+		yazili olan tam bu. Ustune oyun efektleri play'den ONCE veriyor
+		(sound_pool.nvgt:166), yani kurulacak yer zaten burasi. */
+		tga_fx_kanala_kur(fx, channel);
 		return FMOD_Channel_SetPaused(channel, false) == FMOD_OK;
 	}
 
@@ -485,6 +502,12 @@ struct tga_sound {
 	"Still paused at this point, so the seek lands before a sample is heard"),
 	so this is that engine's convention rather than a new one. */
 	double bekleyen_seek_ms = -1.0;
+
+	/* PER-SOUND EFFECTS, as specs. The DSPs inside live only as long as the
+	channel they are attached to; the strings are what survives a replay. See
+	tga_fx.h for the whole contract and for why lowpass does not use FMOD's
+	own lowpass. */
+	std::vector<tga_fx_kayit> fx;
 
 	static const int STOP_FADE_MS = 10;
 
@@ -573,6 +596,12 @@ struct tga_sound {
 			to reach the drain or it would play its fade tail forever. */
 			g_tga_pending.push_back(tga_pending_release{ nullptr, nullptr, channel, dur_saati });
 		}
+		/* THE EFFECTS GO THE SAME WAY as the spatialiser: attached to a
+		channel that is still fading, so they cannot be released here. Their
+		SPECS stay on the sound, which is what lets the next play rebuild
+		them - a game sound in a reverb zone keeps its reverb across every
+		replay without the caller setting it again. */
+		tga_fx_kanaldan_park_et(fx, channel);
 		channel = nullptr;
 		return true;
 	}
@@ -724,6 +753,15 @@ struct tga_sound {
 	Beyond the end is NOT wrapped. FMOD rejects it and this reports that
 	honestly: wrapping here would hide the caller's arithmetic, and the caller
 	is the only one who knows whether its timeline loops. */
+	/* PER-SOUND EFFECT, the game's room reverb and filters. The whole
+	contract (ids, in-place update, removal) is in tga_fx.h; the pairing that
+	belongs here is "effects always go with THIS sound's channel", which is
+	why the channel is read at the call rather than stored. */
+	int set_fx(const std::string& spec, int idx) {
+		if (olu()) return -1;
+		return tga_fx_set(fx, channel, spec, idx);
+	}
+
 	bool seek(double ms) {
 		if (olu() || !snd) return false;
 		if (ms < 0.0) ms = 0.0;

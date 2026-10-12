@@ -290,9 +290,15 @@ static void tga_oyun_sound_set_pitch(tga_sound* s, float v) {
 }
 static float tga_oyun_sound_get_pitch(tga_sound* s) { return s ? s->oyun_pitch : 100.0f; }
 
-static int tga_oyun_set_fx(tga_sound*, const std::string&, int) {
-	tga_stub_hit("sound.set_fx");
-	return -1;
+/* No longer a stub: the game's fx zones reach the mixer.
+ *
+ * The map gives sound_pool a list of effect strings for the sound's position
+ * and the pool sets each one BEFORE play (sound_pool.nvgt:166), so the
+ * records are kept and materialised in play_ex's paused window. tga_fx.h
+ * holds the grammar, the parameter order and the reason lowpass is built from
+ * MULTIBAND_EQ rather than FMOD's own resonant lowpass. */
+static int tga_oyun_set_fx(tga_sound* s, const std::string& spec, int idx) {
+	return s ? s->set_fx(spec, idx) : -1;
 }
 
 static bool tga_oyun_sound_set_mixer(tga_sound*, tga_mixer*) {
