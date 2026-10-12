@@ -24,48 +24,9 @@
 
 #include <string>
 
-struct tga_microphone {
-	int ref = 1;
-	int device = 0;
-	float volume = 1.0f;
-	int sample_rate = 48000;
-	int channels = 1;
-	float buffer_length = 0.1f;
-	float gain = 1.0f;
-
-	void add_ref() { ref++; }
-	void release() { if (--ref <= 0) delete this; }
-
-	bool start() { tga_stub_hit("microphone.start"); return false; }
-	bool stop() { tga_stub_hit("microphone.stop"); return false; }
-	bool active() const { return false; }
-	bool play_back() { tga_stub_hit("microphone.play_back"); return false; }
-	bool play_back_mixer(tga_mixer*) { tga_stub_hit("microphone.play_back"); return false; }
-	void stop_playback() { tga_stub_hit("microphone.stop_playback"); }
-	bool save(const std::string&) { tga_stub_hit("microphone.save"); return false; }
-	std::string data() { tga_stub_hit("microphone.data"); return std::string(); }
-	bool is_recording() const { return false; }
-
-	int get_device() const { return device; }
-	void set_device(int v) { tga_stub_hit("microphone.device"); device = v; }
-	float get_volume() const { return volume; }
-	void set_volume(float v) { volume = v; }
-	int get_sample_rate() const { return sample_rate; }
-	void set_sample_rate(int v) { sample_rate = v; }
-	int get_channels() const { return channels; }
-	void set_channels(int v) { channels = v; }
-	float get_buffer_length() const { return buffer_length; }
-	void set_buffer_length(float v) { buffer_length = v; }
-	float get_gain() const { return gain; }
-	void set_gain(float v) { gain = v; }
-};
-
-static tga_microphone* tga_microphone_factory() { return new tga_microphone(); }
-static tga_microphone* tga_microphone_factory_device(int d) {
-	tga_microphone* m = new tga_microphone();
-	m->device = d;
-	return m;
-}
+/* MIKROFON ARTIK SAPLAMA DEGIL: gercek yakalama tga_mikrofon.h icinde,
+FMOD kayit yolu ve gerekceleriyle. Burada duran saplama yalniz oyunun
+derlenmesini sagliyordu. */
 
 /* ---- output and input device selection ----
  *

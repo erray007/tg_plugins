@@ -30,6 +30,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_oyun_api.h"
 #include "tga_opus.h"
 #include "tga_push.h"
+#include "tga_mikrofon.h"
 #include "tga_ses_sohbeti.h"
 #include "tga_uyum.h"
 
