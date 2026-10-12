@@ -251,7 +251,16 @@ static bool tga_oyun_play_looped(tga_sound* s) {
 	return s ? s->play_looped() : false;
 }
 
-static bool tga_oyun_seek(tga_sound*, float) { tga_stub_hit("sound.seek"); return false; }
+/* No longer a stub. MILLISECONDS, matching position()/length() and king's
+ * seek(float position_ms); the unit note lives on tga_sound::seek.
+ *
+ * Asked for by the game's music: a track already running should be heard from
+ * where it IS, not from its start, so a player arriving late joins the same
+ * timeline as everyone else. The offset is the caller's arithmetic - this only
+ * moves the playhead. */
+static bool tga_oyun_seek(tga_sound* s, float ms) {
+	return s ? s->seek((double)ms) : false;
+}
 
 /* No longer a stub: the value reaches the spatialiser as a direction offset.
  * FMOD_Channel_SetPan is deliberately NOT called - see tga_pan_rotate. */

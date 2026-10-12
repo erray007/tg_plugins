@@ -336,6 +336,10 @@ struct tga_sound {
 		if (snd) { tga_akis_sil(snd); FMOD_Sound_Release(snd); snd = nullptr; }
 		if (dsp) { tga_live_dsp_remove(dsp); FMOD_DSP_Release(dsp); dsp = nullptr; }
 		path.clear();
+		/* A held seek belongs to the file that is going away: its timeline is
+		the OLD one, and carrying it onto the next load would start an
+		unrelated sound at a position nobody asked for. */
+		bekleyen_seek_ms = -1.0;
 		return true;
 	}
 
@@ -425,6 +429,15 @@ struct tga_sound {
 		Attaching while paused makes the race impossible by construction
 		rather than unlikely. */
 		attach_dsp();
+		/* A SEEK ASKED FOR BEFORE PLAY LANDS HERE, still paused, so no sample
+		of the beginning is ever heard. Consumed rather than kept: it is a
+		request for THIS start, and leaving it set would silently move every
+		later replay of the same sound to the same spot. */
+		if (bekleyen_seek_ms >= 0.0) {
+			FMOD_Channel_SetPosition(channel,
+				(unsigned int)bekleyen_seek_ms, FMOD_TIMEUNIT_MS);
+			bekleyen_seek_ms = -1.0;
+		}
 		return FMOD_Channel_SetPaused(channel, false) == FMOD_OK;
 	}
 
@@ -455,6 +468,23 @@ struct tga_sound {
 	FMOD is actually told. The accessors answer from intent during that
 	window; see pause() for why. */
 	bool duraklatma_bekliyor = false;
+
+	/* A SEEK ASKED FOR BEFORE THERE IS A CHANNEL, in milliseconds; negative
+	means none pending.
+
+	The game's reason for seeking at all is joining a track that is already
+	running - a radio heard from wherever it currently is rather than from its
+	start. Done as play() then seek(), the first milliseconds of the track are
+	already on their way out of the mixer before the jump lands, so the
+	listener hears a tick of the intro every time. Holding the request and
+	applying it inside play_ex's PAUSED window removes that by construction:
+	the position is set before a single sample is heard, which is the same
+	reason the spatialiser and the loop mode are set there.
+
+	king does the equivalent for its own resume path (king_sound.h:1146,
+	"Still paused at this point, so the seek lands before a sample is heard"),
+	so this is that engine's convention rather than a new one. */
+	double bekleyen_seek_ms = -1.0;
 
 	static const int STOP_FADE_MS = 10;
 
@@ -670,6 +700,36 @@ struct tga_sound {
 		unsigned int ms = 0;
 		if (FMOD_Channel_GetPosition(channel, &ms, FMOD_TIMEUNIT_MS) != FMOD_OK) return 0.0;
 		return (double)ms;
+	}
+
+	/* MILLISECONDS, the same unit position() and length() report.
+
+	The unit is the whole decision here and it is not free to pick: king's is
+	milliseconds and says so in the parameter name (king_sound.h:1218,
+	"seek(float position_ms)"), legacy registers seek_in_milliseconds, and our
+	own position()/length() are FMOD_TIMEUNIT_MS. A seek in seconds would read
+	back through position() as a thousandfold error, and the game computes the
+	offset it wants by SUBTRACTING timestamps - so the two have to agree.
+
+	Without a channel the request is HELD rather than refused; see
+	bekleyen_seek_ms for why that is the better path for the only caller this
+	exists for. Refusing would push the game into play-then-seek, which is
+	audible.
+
+	A STREAM seeks too, but not for free: FMOD refills the decode buffer, so a
+	seek on a long stream can cost a short stall on the calling thread. That is
+	a property of streaming, not of this call - a sound loaded into memory
+	(load() rather than stream()) seeks without it.
+
+	Beyond the end is NOT wrapped. FMOD rejects it and this reports that
+	honestly: wrapping here would hide the caller's arithmetic, and the caller
+	is the only one who knows whether its timeline loops. */
+	bool seek(double ms) {
+		if (olu() || !snd) return false;
+		if (ms < 0.0) ms = 0.0;
+		if (!channel) { bekleyen_seek_ms = ms; return true; }
+		return FMOD_Channel_SetPosition(channel,
+			(unsigned int)ms, FMOD_TIMEUNIT_MS) == FMOD_OK;
 	}
 
 	/* CLAMPED to -100..0, which is what the game expects and what keeps this
