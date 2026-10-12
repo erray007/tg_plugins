@@ -67,7 +67,6 @@ static void tga_oyun_system_update() { tga_update(); }
  * value would make the game disagree with itself. Whether they DO anything is
  * a separate question, and the counter is what says they were set at all. */
 static bool g_tga_oyun_global_hrtf = true;
-static float g_tga_oyun_blend_distance = 3.0f;
 static float g_tga_oyun_direction_ease = 0.0f;
 
 static void tga_oyun_set_global_hrtf(bool v) {
@@ -76,11 +75,21 @@ static void tga_oyun_set_global_hrtf(bool v) {
 }
 static bool tga_oyun_get_global_hrtf() { return g_tga_oyun_global_hrtf; }
 
+/* ARTIK SAPLAMA DEGIL, ve eksik olan tek sey KABLOYDU: ayni isi yapan
+gercek fonksiyon motorda zaten kayitliydi (tga_set_blend_distance,
+tg_audio.cpp:187). Saplama kendi GOLGE degiskenine yaziyordu, yani oyun
+degeri geri okudugunda dogru sayiyi goruyor ama ses hic degismiyordu --
+bulunmasi en zor kusur sinifi. Golge degisken kaldirildi: tek kaynak
+motorun knob'u, okuma da oradan geliyor.
+
+NE YAPAR: yakin alan karisimi. Kaynak dinleyiciye cok yaklastiginda yon
+anlamsizlasiyor (olculdu: 0.01 birimdeki bir kaynak kurenin herhangi bir
+yerini gosterebiliyor), blend bunu yumusatiyor. Buyuk deger uzaktaki
+sesi bile ortada tutar, kucuk deger her seyi tam binaural yapar. */
 static void tga_oyun_set_blend_distance(float v) {
-	tga_stub_hit("king_hrtf_blend_distance(set)");
-	g_tga_oyun_blend_distance = v;
+	tga_set_blend_distance((double)v);
 }
-static float tga_oyun_get_blend_distance() { return g_tga_oyun_blend_distance; }
+static float tga_oyun_get_blend_distance() { return (float)tga_get_blend_distance(); }
 
 static void tga_oyun_set_direction_ease(float v) {
 	tga_stub_hit("king_hrtf_direction_ease(set)");
