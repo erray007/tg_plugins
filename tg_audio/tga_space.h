@@ -60,6 +60,11 @@ struct tga_space_snapshot {
 	every update, and an engine that wrote there would see its reduction
 	flicker. Multiplied into the distance attenuation instead. */
 	std::atomic<float> occ_gain{1.0f};
+	/* HRTF THIS SOUND: false routes it through the flat stereo path instead
+	of the binaural one. Per sound AND global, combined with AND: the pool
+	writes this on every spawn (sound_pool.nvgt set_hrtf(king_global_hrtf)),
+	so one sound must not be able to undo the player's global choice. */
+	std::atomic<bool> hrtf{true};
 };
 
 static std::atomic<float> g_tga_lx{0.0f};

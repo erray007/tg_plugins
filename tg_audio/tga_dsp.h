@@ -584,6 +584,40 @@ static void tga_set_occlusion_glide(double g) {
 }
 static double tga_get_occlusion_glide() { return (double)g_tga_occ_glide.load(std::memory_order_relaxed); }
 
+/* HRTF ON/OFF, global. The binaural path stays the default; false sends
+every sound through the flat stereo path (amplitude pan law) in the DSP
+below. Not an optimisation - HRTF costs 0.023 ms per source per block,
+measured - but a player preference: some listeners want plain stereo. */
+/* FLAT PATH GAIN: ONE CONSTANT, AND THE REASON IS A MEASUREMENT THAT
+ * KILLED THE FANCIER VERSION.
+ *
+ * Constant power keeps gl^2+gr^2 = 1 at every angle, so this path has a
+ * flat level by construction. The binaural path does NOT: Steam Audio's
+ * output varies with angle, and - this is the part that decided the
+ * design - it varies DIFFERENTLY at different frequencies. Measured with
+ * per-channel peaks, binaural level relative to its own centre:
+ *
+ *     broadband ambience, 90 deg out   3.8 dB QUIETER than centre
+ *     1 kHz tone,         60 deg out   1.7 dB LOUDER  than centre
+ *
+ * An angular gain profile was written first (1.608 ahead falling to 1.0
+ * at the sides, fitted to the broadband numbers). It matched the centre
+ * to 0.002 dB and then missed the tone at 60 degrees by 3.9 dB, because
+ * it was fitting a frequency-dependent curve with a frequency-independent
+ * law. A flat 1.608 is within 0.9 dB on the tone and 2.3 dB on the
+ * broadband material - worse at one point, better everywhere else, and
+ * honest about what a pan law can do.
+ *
+ * 1.608 (+4.12 dB) is measured: constant power alone came out 4.12 dB
+ * quiet against the binaural path, because Steam Audio does not
+ * normalise its binaural output to the same convention. The number
+ * belongs to the HRTF data it ships; if that changes, t_duz_stereo says
+ * so rather than someone noticing by ear a year later. */
+static const float TGA_DUZ_KAZANC = 1.608f;
+static std::atomic<bool> g_tga_hrtf_acik{true};
+static void tga_set_hrtf_acik(bool v) { g_tga_hrtf_acik.store(v, std::memory_order_relaxed); }
+static bool tga_get_hrtf_acik() { return g_tga_hrtf_acik.load(std::memory_order_relaxed); }
+
 static std::atomic<float> g_tga_blend_distance{3.0f};
 static void tga_set_blend_distance(double d) {
 	float v = (float)d;
@@ -1078,6 +1112,55 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 		}
 	}
 
+	/* The near-field blend is needed by BOTH paths, so it is computed once
+	here rather than inside the binaural parameters. */
+	const float karisim = tga_blend_for(
+		st->space ? st->space->x.load(std::memory_order_relaxed) : 0.0f,
+		st->space ? st->space->y.load(std::memory_order_relaxed) : 0.0f,
+		st->space ? st->space->z.load(std::memory_order_relaxed) : 0.0f,
+		st->space ? st->space->pan_step.load(std::memory_order_relaxed) : 1.0f);
+
+	/* ---- FLAT STEREO: the HRTF-off path ----
+	 *
+	 * Everything upstream is shared with the binaural path - the distance
+	 * gain through iplDirectEffect and the occlusion lowpass both ran on the
+	 * mono chain above - so turning HRTF off changes the IMAGE and nothing
+	 * else. That is not a hope: t_duz_stereo measures the two paths against
+	 * each other and requires the same distance curve (+/-1 dB) and the same
+	 * centre level (+/-0.5 dB).
+	 *
+	 * CONSTANT POWER, and the law is a cosine pair rather than a linear
+	 * fade: linear panning dips 3 dB in the middle, and a dip that appears
+	 * only when the player turns a setting on is exactly the kind of thing
+	 * that gets reported as "HRTF off is quieter". cos/sin keeps
+	 * gl^2 + gr^2 = 1 at every position, so the sweep has no step in it -
+	 * the kinked balance law in the engine this replaced produced a 10 dB
+	 * swing (king_hrtf.h:270), and the sweep is measured here too.
+	 *
+	 * The pan parameter needs no special case: it was already folded into
+	 * the DIRECTION by tga_pan_rotate, so dx carries it.
+	 *
+	 * The near-field blend applies here as well, through dx: a source on
+	 * top of the listener centres instead of flicking between the speakers,
+	 * the same protection the binaural path gets. */
+	if (!(g_tga_hrtf_acik.load(std::memory_order_relaxed)
+		&& (!st->space || st->space->hrtf.load(std::memory_order_relaxed)))) {
+		float yan = dx * karisim;
+		if (yan < -1.0f) yan = -1.0f;
+		if (yan > 1.0f) yan = 1.0f;
+		/* -1 -> 0, 0 -> pi/4, +1 -> pi/2 */
+		const float aci = (yan + 1.0f) * 0.78539816339744831f;
+		const float gl = cosf(aci) * TGA_DUZ_KAZANC;
+		const float gr = sinf(aci) * TGA_DUZ_KAZANC;
+		const float* m = (zincir && zincir->data) ? zincir->data[0] : nullptr;
+		if (!m) return FMOD_OK;
+		for (unsigned int i = 0; i < length; i++) {
+			outbuffer[i * 2 + 0] = m[i] * gl;
+			outbuffer[i * 2 + 1] = m[i] * gr;
+		}
+		return FMOD_OK;
+	}
+
 	IPLBinauralEffectParams bp{};
 	bp.direction = IPLVector3{ dx, dy, dz };
 	bp.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
@@ -1096,11 +1179,7 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	source 0.01 units from the listener can point anywhere on the sphere, and a
 	hundredth of a unit of movement swings the image 180 degrees. The game
 	reaches that state - the src box clips the source onto the listener. */
-	bp.spatialBlend = tga_blend_for(
-		st->space ? st->space->x.load(std::memory_order_relaxed) : 0.0f,
-		st->space ? st->space->y.load(std::memory_order_relaxed) : 0.0f,
-		st->space ? st->space->z.load(std::memory_order_relaxed) : 0.0f,
-		st->space ? st->space->pan_step.load(std::memory_order_relaxed) : 1.0f);
+	bp.spatialBlend = karisim;
 	bp.hrtf = g_tga_hrtf;
 	iplBinauralEffectApply(st->binaural, &bp, zincir, &st->stereo_out);
 

@@ -66,14 +66,14 @@ static void tga_oyun_system_update() { tga_update(); }
  * them back to decide what to pass to set_hrtf, so a setter that forgot its
  * value would make the game disagree with itself. Whether they DO anything is
  * a separate question, and the counter is what says they were set at all. */
-static bool g_tga_oyun_global_hrtf = true;
 static float g_tga_oyun_direction_ease = 0.0f;
 
-static void tga_oyun_set_global_hrtf(bool v) {
-	tga_stub_hit("king_global_hrtf(set)");
-	g_tga_oyun_global_hrtf = v;
-}
-static bool tga_oyun_get_global_hrtf() { return g_tga_oyun_global_hrtf; }
+/* ARTIK SAPLAMA DEGIL: false, butun sesleri duz stereo yoluna gonderiyor
+(tga_dsp.h'deki genlik pan yasasi). Golge degisken yok, tek kaynak
+motorun bayragi -- blend_distance'ta ayni kusur vardi ve oyun degeri
+dogru okurken ses hic degismiyordu. */
+static void tga_oyun_set_global_hrtf(bool v) { tga_set_hrtf_acik(v); }
+static bool tga_oyun_get_global_hrtf() { return tga_get_hrtf_acik(); }
 
 /* ARTIK SAPLAMA DEGIL, ve eksik olan tek sey KABLOYDU: ayni isi yapan
 gercek fonksiyon motorda zaten kayitliydi (tga_set_blend_distance,
@@ -297,7 +297,11 @@ static bool tga_oyun_sound_set_mixer(tga_sound* s, tga_mixer* m) {
 	return s ? s->set_mixer(m) : false;
 }
 
-static void tga_oyun_sound_set_hrtf(tga_sound*, bool) { tga_stub_hit("sound.set_hrtf"); }
+/* SES BASINA ANAHTAR, kuresel olanla VE ile birlesiyor (tga_dsp.h). Havuz
+bunu her dogumda yaziyor, yani sicak yolda: tek atomik yazma. */
+static void tga_oyun_sound_set_hrtf(tga_sound* s, bool v) {
+	if (s && s->space) s->space->hrtf.store(v, std::memory_order_relaxed);
+}
 
 static bool tga_oyun_push_memory(tga_sound*, const std::string&, bool, int, int) {
 	tga_stub_hit("sound.push_memory");
