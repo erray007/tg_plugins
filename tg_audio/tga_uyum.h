@@ -158,6 +158,10 @@ static void tga_sound_set_bus_id(tga_sound* s, int bus) {
 	if (!s || bus < 0 || bus >= TGA_BUS_SAYI) return;
 	if (s->bus == bus) return;
 	s->bus = bus;
+	/* With a mixer attached the mixer owns the channel's group: moving the
+	channel here would tear the sound out of it. The request is still
+	recorded, because detaching the mixer returns the sound to this bus. */
+	if (s->mikser) return;
 	/* A sound already on a channel is moved, so the assignment works after
 	play() as well as before it. */
 	if (s->channel) {

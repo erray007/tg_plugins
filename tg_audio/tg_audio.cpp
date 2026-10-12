@@ -25,6 +25,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_pack.h"
 /* Efekt tablosu sesten ONCE: tga_sound uyeleri icinde tga_fx_kayit tutuyor. */
 #include "tga_fx.h"
+#include "tga_mikser.h"
 #include "tga_sound.h"
 #include "tga_oyun_api.h"
 #include "tga_ses_sohbeti.h"
@@ -214,7 +215,11 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("mixer", "void set_pitch(float) property", asMETHOD(tga_mixer, set_pitch), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "float get_pitch() const property", asMETHOD(tga_mixer, get_pitch), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "int set_fx(const string &in, int = -1)", asMETHOD(tga_mixer, set_fx), asCALL_THISCALL);
-	e->RegisterObjectMethod("mixer", "bool set_mixer(mixer@ = null)", asMETHOD(tga_mixer, set_mixer), asCALL_THISCALL);
+	/* The bus a mixer hangs under. A void setter because it is a property;
+	an unknown name is refused and the property reads back unchanged. */
+	e->RegisterObjectMethod("mixer", "void set_bus(const string &in) property", asFUNCTION(tga_mixer_set_bus), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("mixer", "string get_bus() const property", asFUNCTION(tga_mixer_get_bus), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("mixer", "bool set_mixer(mixer@+ = null)", asMETHOD(tga_mixer, set_mixer), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "void set_hrtf(bool = true)", asMETHOD(tga_mixer, set_hrtf), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "bool set_position(float, float, float, float, float, float)", asMETHOD(tga_mixer, set_position), asCALL_THISCALL);
 
@@ -270,7 +275,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "void set_pitch(float) property", asFUNCTION(tga_oyun_sound_set_pitch), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "float get_pitch() const property", asFUNCTION(tga_oyun_sound_get_pitch), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "int set_fx(const string &in, int = -1)", asFUNCTION(tga_oyun_set_fx), asCALL_CDECL_OBJFIRST);
-	e->RegisterObjectMethod("sound", "bool set_mixer(mixer@ = null)", asFUNCTION(tga_oyun_sound_set_mixer), asCALL_CDECL_OBJFIRST);
+	/* `mixer@+` (auto handle): AngelScript releases the caller's reference
+	after the call, so the sound takes its own - see tga_sound set_mixer. */
+	e->RegisterObjectMethod("sound", "bool set_mixer(mixer@+ = null)", asFUNCTION(tga_oyun_sound_set_mixer), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "void set_hrtf(bool = true)", asFUNCTION(tga_oyun_sound_set_hrtf), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool push_memory(const string &in, bool = false, int = 0, int = 0)", asFUNCTION(tga_oyun_push_memory), asCALL_CDECL_OBJFIRST);
 

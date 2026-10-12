@@ -95,29 +95,9 @@ static float tga_oyun_get_direction_ease() { return g_tga_oyun_direction_ease; }
  * no-op still plays; what does NOT work is group volume, so the game's master
  * and category sliders will not move anything yet. That is a real gap and it
  * is named here rather than left for someone to discover by ear. */
-struct tga_mixer {
-	int ref = 1;
-	float volume_db = 0.0f;
-	float pan = 0.0f;
-	float pitch = 100.0f;
-	void add_ref() { ref++; }
-	void release() { if (--ref <= 0) delete this; }
-
-	void set_volume(float v) { tga_stub_hit("mixer.volume"); volume_db = v; }
-	float get_volume() const { return volume_db; }
-	void set_pan(float v) { tga_stub_hit("mixer.pan"); pan = v; }
-	float get_pan() const { return pan; }
-	void set_pitch(float v) { tga_stub_hit("mixer.pitch"); pitch = v; }
-	float get_pitch() const { return pitch; }
-	int set_fx(const std::string&, int) { tga_stub_hit("mixer.set_fx"); return -1; }
-	bool set_mixer(tga_mixer*) { tga_stub_hit("mixer.set_mixer"); return false; }
-	void set_hrtf(bool) { tga_stub_hit("mixer.set_hrtf"); }
-	bool set_position(float, float, float, float, float, float) {
-		tga_stub_hit("mixer.set_position");
-		return false;
-	}
-};
-static tga_mixer* tga_mixer_factory() { return new tga_mixer(); }
+/* The mixer type itself now lives in tga_mikser.h and is REAL: a channel
+ * group parented to a bus. The stub that used to sit here only kept the
+ * script compiling. */
 
 /* ---- packs: real, see tga_pack.h ----
  *
@@ -301,9 +281,11 @@ static int tga_oyun_set_fx(tga_sound* s, const std::string& spec, int idx) {
 	return s ? s->set_fx(spec, idx) : -1;
 }
 
-static bool tga_oyun_sound_set_mixer(tga_sound*, tga_mixer*) {
-	tga_stub_hit("sound.set_mixer");
-	return false;
+/* ARTIK SAPLAMA DEGIL: sesi mikserin grubuna tasiyor, mikser de bus'in
+cocugu oldugu icin oyuncunun kaydiricisi ve uykunun duck'i zincirde
+kaliyor. Gerekce ve olculen sinirlar tga_mikser.h'de. */
+static bool tga_oyun_sound_set_mixer(tga_sound* s, tga_mixer* m) {
+	return s ? s->set_mixer(m) : false;
 }
 
 static void tga_oyun_sound_set_hrtf(tga_sound*, bool) { tga_stub_hit("sound.set_hrtf"); }

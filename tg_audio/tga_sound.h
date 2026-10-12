@@ -17,6 +17,7 @@
 #include "tga_engine.h"
 #include "tga_space.h"
 #include "tga_dsp.h"
+#include "tga_mikser.h"
 
 static float tga_db_to_linear(double db) {
 	if (db <= -100.0) return 0.0f;
@@ -134,11 +135,21 @@ struct tga_sound {
 	which is what sound_pool already writes, is now an alias for the ui bus
 	rather than a second mechanism beside this one. */
 	int bus = TGA_BUS_WORLD;
+	/* THE MIXER THIS SOUND PLAYS THROUGH, or null for the bus directly.
+	A mixer is a child of a bus (tga_mikser.h), so routing a sound into one
+	does NOT take it out of the tree: the player gain, the duck and the
+	group filters still apply, and the mixer adds its own knob on top.
+	THE SOUND HOLDS A REFERENCE. If the script dropped the last handle
+	while our channel was still inside the group, the group would be
+	released from under a playing channel. */
+	tga_mixer* mikser = nullptr;
 	FMOD_DSP* dsp;
 	/* The engine generation these handles belong to; see g_tga_generation. */
 	unsigned int nesil;
 
 	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0), dsp(nullptr), nesil(0), space(std::make_shared<tga_space_snapshot>()) {}
+
+	~tga_sound() { if (mikser) { mikser->release(); mikser = nullptr; } }
 
 	void add_ref() { refcount++; }
 	void release() { if (--refcount < 1) { close(); delete this; } }
@@ -290,6 +301,24 @@ struct tga_sound {
 	music or ambience. No longer a stub. */
 	bool stream_file(const std::string& p) { return load_pack(p, nullptr, true); }
 
+	/* The incoming handle is NOT owned here: it arrives through an
+	AngelScript auto handle (`mixer@+`), so the script side guarantees the
+	release and this function takes its own reference to keep it - the same
+	rule tga_pack.h set_default_pack_base follows. */
+	bool set_mixer(tga_mixer* m) {
+		if (m == mikser) return true;
+		if (m) m->add_ref();
+		if (mikser) mikser->release();
+		mikser = m;
+		/* A sound that is already playing moves, so set_mixer works before
+		and after play(). Detaching (null) puts it back on its own bus. */
+		if (channel && !olu()) {
+			FMOD_CHANNELGROUP* grup = mikser ? mikser->grup_al() : tga_bus_group(bus);
+			if (grup) FMOD_Channel_SetChannelGroup(channel, grup);
+		}
+		return true;
+	}
+
 	bool close() {
 		/* FMOD_System_Close invalidates every sound and channel the system
 		owns, so once the engine is gone these handles dangle and must be
@@ -402,7 +431,11 @@ struct tga_sound {
 		mistake as attaching the spatialiser after unpausing. */
 		/* nullptr if the group could not be built, which FMOD reads as the
 		master group - the sound is heard unrouted rather than not at all. */
-		FMOD_CHANNELGROUP* grup = tga_bus_group(bus);
+		/* With a mixer attached the channel STARTS in the mixer group, for
+		the same reason it starts in its bus group: a channel that begins
+		elsewhere and is moved afterwards plays its first blocks with the
+		wrong gain. */
+		FMOD_CHANNELGROUP* grup = mikser ? mikser->grup_al() : tga_bus_group(bus);
 		if (FMOD_System_PlaySound(g_tga_system, snd, grup, true, &channel) != FMOD_OK) {
 			channel = nullptr;
 			return false;
