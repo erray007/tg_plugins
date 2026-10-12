@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <cmath>
 #include <algorithm>
+#include <climits>
 #include <queue>
 #include <sstream>
 #include <memory>
@@ -730,6 +731,34 @@ return obj.type;
 }
 }
 return"";
+}
+/* Legacy HVR semantics: when objects overlap, the one added LAST wins, no
+matter which spatial frame it lives in. map_get_tile_at checks the smallest
+frame first, so a later object of 256+ on any axis loses to an earlier smaller
+one; HVR maps rely on later lines (walls over floors, doors in walls)
+overriding earlier ones. Callers give each line an increasing id, so the
+highest id is the last line. */
+string map_get_top_tile_at(string mapName,float x,float y,float z){
+auto mit=all_maps.find(mapName);
+if(mit==all_maps.end())return"";
+GameMapData* m=mit->second.get();
+if(x<MIN_COORD_LIMIT||x>MAX_COORD_LIMIT)return"";
+int best_id=INT_MIN;
+const MapObject* best=nullptr;
+for(int i=0;i<TOTAL_FRAMES;i++){
+auto ck=m->chunks[i].find(get_chunk_hash(x,y,z,FRAME_SIZES[i]));
+if(ck==m->chunks[i].end())continue;
+for(int id:ck->second){
+if(id<=best_id)continue;
+auto ob=m->objects.find(id);
+if(ob==m->objects.end())continue;
+const vector<MapObject>& list=ob->second;
+for(int j=(int)list.size()-1;j>=0;j--){
+if(list[j].contains(x,y,z)){best_id=id;best=&list[j];break;}
+}
+}
+}
+return best?best->type:"";
 }
 string map_get_tile_index_from_id(string mapName,int id){
 if(all_maps.find(mapName)!=all_maps.end()){
@@ -1577,6 +1606,7 @@ shared->script_engine->RegisterGlobalFunction("void map_add_tile(string map, flo
 shared->script_engine->RegisterGlobalFunction("void map_add_wall(string map, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, int id)",asFUNCTION(map_add_wall),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_remove_tile_from_id(string map, int id)",asFUNCTION(map_remove_tile_from_id),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_tile_at(string map, float x, float y, float z)",asFUNCTION(map_get_tile_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("string map_get_top_tile_at(string map, float x, float y, float z)",asFUNCTION(map_get_top_tile_at),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_occ_clear_areas()",asFUNCTION(map_occ_clear_areas),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_occ_add_area(string world, string plugin_map, float minx, float maxx, float miny, float maxy, float minz, float maxz, float ox, float oy, float oz, int priority, bool split, bool passthrough)",asFUNCTION(map_occ_add_area),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_occ_clear_weights()",asFUNCTION(map_occ_clear_weights),asCALL_CDECL);
