@@ -28,6 +28,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_mikser.h"
 #include "tga_sound.h"
 #include "tga_oyun_api.h"
+#include "tga_opus.h"
 #include "tga_ses_sohbeti.h"
 #include "tga_uyum.h"
 
@@ -362,12 +363,12 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int opus_encoder_create(int sample_rate, int channels, int bitrate = 24000, int frame_ms = 20)", asFUNCTION(tga_opus_encoder_create), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool opus_encoder_destroy(int id)", asFUNCTION(tga_opus_encoder_destroy), asCALL_CDECL);
 	e->RegisterGlobalFunction("string opus_encode(int id, const string &in pcm_data)", asFUNCTION(tga_opus_encode), asCALL_CDECL);
-	e->RegisterGlobalFunction("bool opus_encoder_set_bitrate(int id, int bitrate)", asFUNCTION(tga_opus_enc_set_i), asCALL_CDECL);
-	e->RegisterGlobalFunction("bool opus_encoder_set_complexity(int id, int complexity)", asFUNCTION(tga_opus_enc_set_i), asCALL_CDECL);
-	e->RegisterGlobalFunction("bool opus_encoder_set_fec(int id, bool enable)", asFUNCTION(tga_opus_enc_set_b), asCALL_CDECL);
-	e->RegisterGlobalFunction("bool opus_encoder_set_dtx(int id, bool enable)", asFUNCTION(tga_opus_enc_set_b), asCALL_CDECL);
-	e->RegisterGlobalFunction("bool opus_encoder_set_packet_loss(int id, int percentage)", asFUNCTION(tga_opus_enc_set_i), asCALL_CDECL);
-	e->RegisterGlobalFunction("bool opus_encoder_set_signal(int id, int signal_type)", asFUNCTION(tga_opus_enc_set_i), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_bitrate(int id, int bitrate)", asFUNCTION(tga_opus_enc_set_bitrate), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_complexity(int id, int complexity)", asFUNCTION(tga_opus_enc_set_complexity), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_fec(int id, bool enable)", asFUNCTION(tga_opus_enc_set_fec), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_dtx(int id, bool enable)", asFUNCTION(tga_opus_enc_set_dtx), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_packet_loss(int id, int percentage)", asFUNCTION(tga_opus_enc_set_packet_loss), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool opus_encoder_set_signal(int id, int signal_type)", asFUNCTION(tga_opus_enc_set_signal), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool opus_encoder_reset(int id)", asFUNCTION(tga_opus_encoder_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("int opus_decoder_create(int sample_rate, int channels, int frame_ms = 20)", asFUNCTION(tga_opus_decoder_create), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool opus_decoder_destroy(int id)", asFUNCTION(tga_opus_decoder_destroy), asCALL_CDECL);

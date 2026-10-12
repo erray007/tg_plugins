@@ -182,28 +182,6 @@ static float tga_sc_elapsed() {
  * some subtler way. The encoder side is what the game calls per frame while
  * the user talks, so these are the counters that will say whether voice chat
  * is even exercised in a test session. */
-static int tga_opus_encoder_create(int, int, int, int) {
-	tga_stub_hit("opus_encoder_create");
-	/* Zero is a VALID id in this API, so a caller cannot tell failure from
-	success by the handle alone - but every call that uses the id returns
-	failure or an empty buffer, so nothing silently appears to work. */
-	return 0;
-}
-static bool tga_opus_encoder_destroy(int) { tga_stub_hit("opus_encoder_destroy"); return false; }
-static std::string tga_opus_encode(int, const std::string&) {
-	tga_stub_hit("opus_encode");
-	return std::string();
-}
-static bool tga_opus_enc_set_i(int, int) { tga_stub_hit("opus_encoder_set"); return false; }
-static bool tga_opus_enc_set_b(int, bool) { tga_stub_hit("opus_encoder_set"); return false; }
-static bool tga_opus_encoder_reset(int) { tga_stub_hit("opus_encoder_reset"); return false; }
-static int tga_opus_decoder_create(int, int, int) {
-	tga_stub_hit("opus_decoder_create");
-	return 0;
-}
-static bool tga_opus_decoder_destroy(int) { tga_stub_hit("opus_decoder_destroy"); return false; }
-static std::string tga_opus_decode(int, const std::string&) {
-	tga_stub_hit("opus_decode");
-	return std::string();
-}
-static bool tga_opus_decoder_reset(int) { tga_stub_hit("opus_decoder_reset"); return false; }
+/* OPUS ARTIK SAPLAMA DEGIL: gercek kodlayici ve cozucu tga_opus.h icinde,
+cerceveleme karariyla birlikte. Burada duran saplamalar yalniz oyunun
+derlenmesini sagliyordu. */
