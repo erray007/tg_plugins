@@ -18,6 +18,7 @@
 #include "tga_space.h"
 #include "tga_dsp.h"
 #include "tga_mikser.h"
+#include "tga_push.h"
 
 static float tga_db_to_linear(double db) {
 	if (db <= -100.0) return 0.0f;
@@ -143,13 +144,21 @@ struct tga_sound {
 	while our channel was still inside the group, the group would be
 	released from under a playing channel. */
 	tga_mixer* mikser = nullptr;
+	/* LIVE PCM STREAM, for push_memory. Null until the game pushes the
+	first buffer; see tga_push.h for the ring and the prebuffer. */
+	tga_push_akis* akis = nullptr;
 	FMOD_DSP* dsp;
 	/* The engine generation these handles belong to; see g_tga_generation. */
 	unsigned int nesil;
 
 	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0), dsp(nullptr), nesil(0), space(std::make_shared<tga_space_snapshot>()) {}
 
-	~tga_sound() { if (mikser) { mikser->release(); mikser = nullptr; } }
+	~tga_sound() {
+		if (mikser) { mikser->release(); mikser = nullptr; }
+		/* close() normally takes this; here for the path where a sound is
+		destroyed without one. */
+		if (akis) { delete akis; akis = nullptr; }
+	}
 
 	void add_ref() { refcount++; }
 	void release() { if (--refcount < 1) { close(); delete this; } }
@@ -301,6 +310,72 @@ struct tga_sound {
 	music or ambience. No longer a stub. */
 	bool stream_file(const std::string& p) { return load_pack(p, nullptr, true); }
 
+	/* PCM AKITMA. Oyun bunu voice_chat.nvgt:203'te cagiriyor ve play()
+	hic cagirmiyor: baslatmak BURANIN isi. Gerekcesi ve on tamponlama
+	karari tga_push.h'de.
+
+	FMOD_OPENUSER + CREATESTREAM + LOOP_NORMAL: geri cagri surekli
+	cagriliyor ve halkadan okuyor; halka bosalirsa sessizlik. Ses NORMAL
+	yoldan caliyor (play_ex), yani uzamsallastirici, bus ve efektler
+	aynen gecerli -- oyun bu sesin uzerine s.bus, set_position ve
+	occlusion_cutoff yaziyor. */
+	bool push_memory(const std::string& veri, bool sifirla, int oran, int kanal) {
+		/* TEMBEL KURULUM, load/stream ile ayni satir (:199): oyun hicbir
+		yerde init cagirmiyor, ve ses sohbeti pekala ilk ses olabilir --
+		bu satir olmadan ilk push sessizce false donuyordu. */
+		if (!g_tga_system && !tga_engine_init()) return false;
+		if (oran <= 0) oran = g_tga_rate > 0 ? g_tga_rate : 48000;
+		if (kanal <= 0) kanal = 1;
+		if (kanal > 2) kanal = 2;
+		const bool bicim_degisti = akis && (akis->oran != oran || akis->kanal != kanal);
+		if (!akis || !snd || sifirla || bicim_degisti || olu()) {
+			close();
+			tga_push_akis* a = new tga_push_akis();
+			a->kur(oran, kanal);
+			FMOD_CREATESOUNDEXINFO ex{};
+			ex.cbsize = sizeof(ex);
+			ex.numchannels = kanal;
+			ex.defaultfrequency = oran;
+			ex.format = FMOD_SOUND_FORMAT_PCM16;
+			ex.decodebuffersize = (unsigned int)(oran / 20);
+			ex.length = (unsigned int)(oran * kanal * 2);
+			ex.pcmreadcallback = tga_push_read_cb;
+			ex.pcmsetposcallback = tga_push_setpos_cb;
+			ex.userdata = a;
+			FMOD_SOUND* ns = nullptr;
+			if (FMOD_System_CreateSound(g_tga_system, nullptr,
+				FMOD_OPENUSER | FMOD_CREATESTREAM | FMOD_LOOP_NORMAL | FMOD_2D,
+				&ex, &ns) != FMOD_OK || !ns) {
+				delete a;
+				return false;
+			}
+			snd = ns;
+			akis = a;
+			nesil = g_tga_generation;
+			path = "push_memory";
+		}
+		const size_t n = veri.size() / 2;
+		if (n) akis->yaz_pcm((const short*)veri.data(), n);
+		if (!akis->basladi) {
+			/* ON TAMPON: yeterince birikmeden baslamiyor, yoksa ilk bloklar
+			kacinilmaz olarak acliga duser. */
+			const unsigned long long esik =
+				(unsigned long long)((double)oran * kanal * TGA_PUSH_ON_MS / 1000.0);
+			if (akis->dolu() >= esik) {
+				akis->basladi = true;
+				if (!play_ex(true)) return false;
+			}
+		} else if (channel) {
+			/* Kanal bir sekilde bittiyse (FMOD kanal hirsizligi) yeniden
+			basliyor: akis canli, susmasi icin sebep yok. */
+			FMOD_BOOL caliyor = 0;
+			if (FMOD_Channel_IsPlaying(channel, &caliyor) != FMOD_OK || !caliyor) play_ex(true);
+		} else {
+			play_ex(true);
+		}
+		return true;
+	}
+
 	/* The incoming handle is NOT owned here: it arrives through an
 	AngelScript auto handle (`mixer@+`), so the script side guarantees the
 	release and this function takes its own reference to keep it - the same
@@ -338,6 +413,8 @@ struct tga_sound {
 				if (fx[i].dsp) tga_live_dsp_remove(fx[i].dsp);
 			}
 			fx.clear();
+			/* Sarkan ses artik okunamaz, yani halkayi okuyacak kimse de yok. */
+			if (akis) { delete akis; akis = nullptr; }
 			channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true;
 		}
 		/* NO DRAIN HERE EITHER, and this was the expensive one.
@@ -354,6 +431,17 @@ struct tga_sound {
 
 		This sound still joins the pending list below; only the draining moves
 		to where it belongs. */
+		/* !!! SIRA ONEMLI !!! Mikser ipligi halkayi SESIN userdata'sindan
+		buluyor, ve ses asagida PENDING listesine girip SONRA birakiliyor.
+		O yuzden once userdata sifirlaniyor (geri cagri null gorunce
+		sessizlik yaziyor), ancak ondan sonra halka siliniyor. Ters sirada
+		calan bir kanalin altindan tampon cekilmis olurdu -- DSP'leri
+		kanalla park etme kuralinin aynisi. */
+		if (akis) {
+			if (snd) FMOD_Sound_SetUserData(snd, nullptr);
+			delete akis;
+			akis = nullptr;
+		}
 		if (channel) {
 			/* Fade the channel exactly as stop() does, then hand the sound to
 			the pending list so the fade is not cut off by its release. */

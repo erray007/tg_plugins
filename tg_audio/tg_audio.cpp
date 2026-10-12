@@ -29,6 +29,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_sound.h"
 #include "tga_oyun_api.h"
 #include "tga_opus.h"
+#include "tga_push.h"
 #include "tga_ses_sohbeti.h"
 #include "tga_uyum.h"
 
@@ -78,6 +79,10 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool tga_engine_init_offline(const string&in)", asFUNCTION(tga_engine_init_offline), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_render(int)", asFUNCTION(tga_render), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_update()", asFUNCTION(tga_update), asCALL_CDECL);
+	/* Kac kez push_memory tamponu bosaldi. "Ses kesik kesik geliyor"
+	raporunu tahminden ayirmanin tek yolu bir sayi. */
+	e->RegisterGlobalFunction("double tga_push_underruns()", asFUNCTION(tga_push_underruns), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_push_underruns_reset()", asFUNCTION(tga_push_underruns_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_phonon_ready()", asFUNCTION(tga_phonon_ready), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_phonon_frame_size()", asFUNCTION(tga_phonon_frame_size), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_phonon_sample_rate()", asFUNCTION(tga_phonon_sample_rate), asCALL_CDECL);

@@ -303,7 +303,9 @@ static void tga_oyun_sound_set_hrtf(tga_sound* s, bool v) {
 	if (s && s->space) s->space->hrtf.store(v, std::memory_order_relaxed);
 }
 
-static bool tga_oyun_push_memory(tga_sound*, const std::string&, bool, int, int) {
-	tga_stub_hit("sound.push_memory");
-	return false;
+/* ARTIK SAPLAMA DEGIL: ses sohbetinin son halkasi. Govde tga_sound
+icinde, gerekce tga_push.h'de. */
+static bool tga_oyun_push_memory(tga_sound* s, const std::string& veri, bool sifirla,
+	int oran, int kanal) {
+	return s ? s->push_memory(veri, sifirla, oran, kanal) : false;
 }
