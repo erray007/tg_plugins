@@ -206,8 +206,16 @@ static bool tga_capture_start(const std::string& yol, double saniye) {
 		g_tgc_group = nullptr;
 		return false;
 	}
-	/* The TAIL of the master group: the last thing before the output, so what
-	is recorded is what is played, including the master fade. */
+	/* Master grubun TAIL'i.
+	!!! ONCEKI YORUM YANLISTI: "cikistan once en son sey, yani kaydedilen sey
+	calanin aynisi, master fade dahil" diyordu. FMOD'da TAIL GIRISE en yakin
+	uc (fmod_common.h: HEAD = cikisa en yakin, TAIL = girise en yakin) ve
+	fader ikisinin arasinda. Yani teyp MASTER FADER'DAN ONCE dinliyor --
+	olculmus davranis da bu ve butun ses testleri ona dayaniyor:
+	set_sound_master_volume(0) ile kosarken kayitta tepe hala cikiyor, yani
+	paket sessiz kosup gercek seviyeleri olcebiliyor. Master EQ ise HEAD'de,
+	yani teyp onu GORMEZ; EQ'nun etkisi cevrimdisi render ile olculuyor
+	(t_master_eq). */
 	if (FMOD_ChannelGroup_AddDSP(g_tgc_group, FMOD_CHANNELCONTROL_DSP_TAIL,
 		g_tgc_dsp) != FMOD_OK) {
 		FMOD_DSP_Release(g_tgc_dsp);

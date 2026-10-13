@@ -386,6 +386,12 @@ burada bildiriliyor: tanimi tga_sound.h'de, ama cagiran tga_update
 ondan once gelen bir baslikta. Kaydirani olmayan bir oturumda bir bos
 liste kontrolu kadar. */
 static void tga_kaydirma_update();
+/* Saklanmis master EQ kazanclarini YENI motora yazar. tga_bus_update ile
+ayni sebeple burada bildiriliyor (tanimi tga_dsp.h). Gerekcesi: EQ kazanci
+kuresel, motor ise kapanip yeniden kurulabiliyor -- yenilenmezse saklanan
+deger ile DUYULAN ses ayrisir ve okunan sayi yalan olur. Butun bantlar 0
+ise hicbir sey kurulmuyor. */
+static void tga_master_eq_yenile();
 
 /* Releases per drain call. 8 by default, and the default is measured rather
  * than chosen: a single FMOD_Sound_Release was timed at up to 10 ms, so an
@@ -819,6 +825,11 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 		g_tga_block = 0;
 		return false;
 	}
+	/* Saklanmis master EQ kazanclari YENI motora yaziliyor. Olculdu: olmadan,
+	motor kapanip yeniden kurulduktan sonra EQ bir daha YAZILANA KADAR sese
+	donmuyordu -- okunan sayi 12 derken ses duz caliyordu. Bus kazanclari ayni
+	kurali zaten tasiyor. */
+	tga_master_eq_yenile();
 	return true;
 }
 

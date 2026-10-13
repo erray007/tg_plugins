@@ -1443,6 +1443,112 @@ static void tga_bus_uygula(int i) {
 	FMOD_ChannelGroup_SetVolume(b.grup, (b.oyuncu / 100.0f) * (tga_bus_duck_simdi(i) / 100.0f));
 }
 
+/* MASTER EQ: UC BANT, dB.
+ *
+ * FMOD'un THREE_EQ'su master grubun BASINDA (HEAD = cikisa en yakin), yani
+ * mix'in son sekillendiricisi. Bir gun master'a limiter eklenirse onun EQ'dan
+ * SONRA gelmesi gerekir -- bas yukseltmesi mix'i tam olcegin ustune geri
+ * itebilir ve limiter onu gormeden gecmis olur (king'in notu da bu,
+ * king_init.h:134).
+ *
+ * KESISIM FREKANSLARI 250 / 4000 Hz: BASS'in varsayilanlari, king de onlari
+ * kullaniyor. Secim serbest degil -- eski motora karsi ayarlanmis bir oyunun
+ * "bas" ve "tiz" kaydiricilari ayni bandi etkilemeli.
+ *
+ * TEMBEL: DSP ilk YAZMADA kuruluyor. Okuma kurmuyor, yani EQ'ya hic dokunmayan
+ * bir oyun kare basina bir DSP odemiyor. Bir kez kurulduktan sonra KALIYOR,
+ * butun bantlar 0'a donse bile: duz bir THREE_EQ zaten saydam, ve canli mikser
+ * grafigine DSP ekleyip cikarmak tiklama riski (tga_fx.h'deki olculmus not).
+ *
+ * SAKLANAN DEGER FMOD'DAN GERI OKUNUYOR, kendi kirpma tablomuzdan degil:
+ * FMOD kazanci kendi araligina kirpiyor ve okunan sayi CALAN seyi anlatmali.
+ * Perde tabanindaki ayni ders (tga_sound.h pitch_kirp). Motor henuz yokken
+ * yazilan deger dogrulanmamis olarak saklaniyor ve DSP kurulurken FMOD'un
+ * kabul ettigi degere oturuyor. */
+static FMOD_DSP* g_tga_master_eq = nullptr;
+static unsigned int g_tga_master_eq_nesil = 0;
+static float g_tga_eq_alt = 0.0f;
+static float g_tga_eq_orta = 0.0f;
+static float g_tga_eq_ust = 0.0f;
+
+/* Bir bandi yazar ve FMOD'un kabul ettigi degeri geri okur. */
+static void tga_eq_bant_yaz(FMOD_DSP* dsp, int pid, float& saklanan, float istenen) {
+	saklanan = istenen;
+	if (!dsp) return;
+	if (FMOD_DSP_SetParameterFloat(dsp, pid, istenen) != FMOD_OK) return;
+	float geri = istenen;
+	if (FMOD_DSP_GetParameterFloat(dsp, pid, &geri, nullptr, 0) == FMOD_OK) saklanan = geri;
+}
+
+static FMOD_DSP* tga_master_eq_al() {
+	if (!g_tga_system && !tga_engine_init()) return nullptr;
+	if (!g_tga_system) return nullptr;
+	if (g_tga_master_eq && g_tga_master_eq_nesil != g_tga_generation) {
+		/* Motor yeniden kuruldu: tutamac sarkiyor. FMOD CAGRILMADAN defterden
+		dusuruluyor -- bus tablosu ve tga_sound::close ile ayni kural. */
+		tga_live_dsp_remove(g_tga_master_eq);
+		g_tga_master_eq = nullptr;
+	}
+	if (g_tga_master_eq) return g_tga_master_eq;
+	FMOD_CHANNELGROUP* master = nullptr;
+	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) != FMOD_OK || !master) {
+		return nullptr;
+	}
+	if (FMOD_System_CreateDSPByType(g_tga_system, FMOD_DSP_TYPE_THREE_EQ, &g_tga_master_eq) != FMOD_OK
+		|| !g_tga_master_eq) {
+		g_tga_master_eq = nullptr;
+		return nullptr;
+	}
+	FMOD_DSP_SetParameterFloat(g_tga_master_eq, FMOD_DSP_THREE_EQ_LOWCROSSOVER, 250.0f);
+	FMOD_DSP_SetParameterFloat(g_tga_master_eq, FMOD_DSP_THREE_EQ_HIGHCROSSOVER, 4000.0f);
+	/* Saklanan kazanclar YENI DSP'ye yaziliyor: motor yokken yazilan bir deger
+	ancak boyle sese doner (bus kazanclarinda da ayni kural). */
+	tga_eq_bant_yaz(g_tga_master_eq, FMOD_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, g_tga_eq_alt);
+	tga_eq_bant_yaz(g_tga_master_eq, FMOD_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, g_tga_eq_orta);
+	tga_eq_bant_yaz(g_tga_master_eq, FMOD_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, g_tga_eq_ust);
+	/* GRAFIGE PARAMETRELERDEN SONRA: taze bir DSP kendi varsayilanlariyla
+	birkac blok kosar, ve bu durumda o blok duyulur (mikser yankisindaki ayni
+	gerekce). */
+	if (FMOD_ChannelGroup_AddDSP(master, FMOD_CHANNELCONTROL_DSP_HEAD, g_tga_master_eq) != FMOD_OK) {
+		FMOD_DSP_Release(g_tga_master_eq);
+		g_tga_master_eq = nullptr;
+		return nullptr;
+	}
+	tga_live_dsp_add_grup(g_tga_master_eq, master);
+	g_tga_master_eq_nesil = g_tga_generation;
+	return g_tga_master_eq;
+}
+
+/* Motor yeniden kurulduktan sonra: sifir olmayan bir EQ varsa DSP'yi hemen
+kur. tga_master_eq_al saklanan kazanclari yeni DSP'ye zaten yaziyor, yani
+burada cagirmak yetiyor. Hepsi 0 iken hicbir sey kurulmuyor -- EQ'ya
+dokunmayan bir oyun kare basina bir DSP odemesin. */
+static void tga_master_eq_yenile() {
+	if (g_tga_eq_alt == 0.0f && g_tga_eq_orta == 0.0f && g_tga_eq_ust == 0.0f) return;
+	tga_master_eq_al();
+}
+
+static void tga_master_eq_set(float alt, float orta, float ust) {
+	FMOD_DSP* d = tga_master_eq_al();
+	tga_eq_bant_yaz(d, FMOD_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, alt);
+	tga_eq_bant_yaz(d, FMOD_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, orta);
+	tga_eq_bant_yaz(d, FMOD_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, ust);
+}
+static void tga_master_eq_set_alt(float v) {
+	tga_eq_bant_yaz(tga_master_eq_al(), FMOD_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, v);
+}
+static void tga_master_eq_set_orta(float v) {
+	tga_eq_bant_yaz(tga_master_eq_al(), FMOD_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, v);
+}
+static void tga_master_eq_set_ust(float v) {
+	tga_eq_bant_yaz(tga_master_eq_al(), FMOD_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, v);
+}
+/* OKUMA DSP KURMUYOR: EQ'ya hic dokunmamis bir oyun 0 okur ve hicbir sey
+odemez. */
+static float tga_master_eq_get_alt() { return g_tga_eq_alt; }
+static float tga_master_eq_get_orta() { return g_tga_eq_orta; }
+static float tga_master_eq_get_ust() { return g_tga_eq_ust; }
+
 /* Called once per frame from tga_update (declared in tga_engine.h because this
 header is included after the one that holds the update hook). A bus with no
 ramp running costs one comparison. */

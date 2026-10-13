@@ -480,6 +480,15 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool get_SOUND_AVAILABLE() property", asFUNCTION(tga_oyun_sound_available), asCALL_CDECL);
 	e->RegisterGlobalFunction("float get_sound_master_volume() property", asFUNCTION(tga_get_master_volume), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_master_volume(float) property", asFUNCTION(tga_set_master_volume), asCALL_CDECL);
+	/* MASTER EQ, uc bant dB. Imzalar king'le birebir. Okunan deger FMOD'un
+	kabul ettigi deger (gerekce tga_dsp.h'de). */
+	e->RegisterGlobalFunction("void sound_master_eq(float low, float mid, float high)", asFUNCTION(tga_master_eq_set), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_master_eq_low() property", asFUNCTION(tga_master_eq_get_alt), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_master_eq_low(float) property", asFUNCTION(tga_master_eq_set_alt), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_master_eq_mid() property", asFUNCTION(tga_master_eq_get_orta), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_master_eq_mid(float) property", asFUNCTION(tga_master_eq_set_orta), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_master_eq_high() property", asFUNCTION(tga_master_eq_get_ust), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_master_eq_high(float) property", asFUNCTION(tga_master_eq_set_ust), asCALL_CDECL);
 
 	/* THE BUS TREE (tga_dsp.h has the shape and the reasoning). Two gains per
 	bus - the player's setting and a duck - multiplied into the group's volume,
