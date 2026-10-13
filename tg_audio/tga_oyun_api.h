@@ -257,7 +257,14 @@ static void tga_oyun_sound_set_pan(tga_sound* s, float v) {
 	if (!s) return;
 	s->set_pan(v);
 }
-static float tga_oyun_sound_get_pan(tga_sound* s) { return s ? s->get_pan() : 0.0f; }
+/* ONCE KAYDIRMAYI ILERLETIYOR: kaydirma varken okunan deger ARA DEGER
+olmali (referans testi 06 pan'in yolda oldugunu gormek istiyor) ve soran
+ilerletmezse bayrak hic dusmez. */
+static float tga_oyun_sound_get_pan(tga_sound* s) {
+	if (!s) return 0.0f;
+	s->kaydirma_ilerlet();
+	return s->get_pan();
+}
 
 static void tga_oyun_sound_set_pitch(tga_sound* s, float v) {
 	if (!s) return;
@@ -274,10 +281,19 @@ static void tga_oyun_sound_set_pitch(tga_sound* s, float v) {
 	rejects anything below 0.05 so nothing reaches the channel at all
 	(sound.cpp:1392). Pitch was a stub here until today, which is why a value
 	the game has always sent only became audible now. */
-	s->oyun_pitch = (v > 0.0f) ? v : 100.0f;
+	/* Elle yazilan deger kaydirmayi iptal eder (king ile ayni). */
+	s->kaydirma_iptal(&s->pitch_kay);
+	/* SAKLANAN DEGER DE KIRPILIYOR, yalniz kanala giden degil: okunan sayi
+	calan seyi anlatmali. Kirpmasiz 0.5 yazip 0.5 okunuyordu, oysa kanal
+	1'de caliyordu -- ve pitch_lower_limit'in 1 demesi o halde yalan olurdu. */
+	s->oyun_pitch = (v > 0.0f) ? tga_sound::pitch_kirp(v) : 100.0f;
 	s->pitch_uygula();
 }
-static float tga_oyun_sound_get_pitch(tga_sound* s) { return s ? s->oyun_pitch : 100.0f; }
+static float tga_oyun_sound_get_pitch(tga_sound* s) {
+	if (!s) return 100.0f;
+	s->kaydirma_ilerlet();
+	return s->oyun_pitch;
+}
 
 /* No longer a stub: the game's fx zones reach the mixer.
  *

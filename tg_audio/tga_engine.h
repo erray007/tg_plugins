@@ -374,6 +374,11 @@ static bool tga_capture_running();
 /* Advances any running bus duck ramp. Defined in tga_dsp.h, which is included
 after the header that holds the per-frame update hook. */
 static void tga_bus_update();
+/* Kaydirmalari (slide) ilerletir. tga_bus_update ile ayni sebeple
+burada bildiriliyor: tanimi tga_sound.h'de, ama cagiran tga_update
+ondan once gelen bir baslikta. Kaydirani olmayan bir oturumda bir bos
+liste kontrolu kadar. */
+static void tga_kaydirma_update();
 
 /* Releases per drain call. 8 by default, and the default is measured rather
  * than chosen: a single FMOD_Sound_Release was timed at up to 10 ms, so an

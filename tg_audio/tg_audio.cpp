@@ -22,6 +22,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_render.h"
 #include "tga_space.h"
 #include "tga_dsp.h"
+#include "tga_kaydirma.h"
 #include "tga_pack.h"
 /* Efekt tablosu sesten ONCE: tga_sound uyeleri icinde tga_fx_kayit tutuyor. */
 #include "tga_fx.h"
@@ -220,6 +221,14 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectBehaviour("mixer", asBEHAVE_RELEASE, "void f()", asMETHOD(tga_mixer, release), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "void set_volume(float) property", asMETHOD(tga_mixer, set_volume), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "float get_volume() const property", asMETHOD(tga_mixer, get_volume), asCALL_THISCALL);
+	/* Mikserde YALNIZ seviye kaydirmasi var; sebebi tga_mikser.h'de (notr pan
+	yazmanin 3 dB'lik olculmus tuzagi). slide_pan/slide_pitch bu yuzden HIC
+	kaydedilmedi: cagiran derleme hatasi alir, sessizce false alip "neden
+	olmadi" diye aramaz. get_sliding mikserde volume_sliding ile ayni sey,
+	cunku kayabilen tek sey o. */
+	e->RegisterObjectMethod("mixer", "bool slide_volume(float, uint)", asMETHOD(tga_mixer, slide_volume), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "bool get_volume_sliding() const property", asMETHOD(tga_mixer, volume_sliding), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "bool get_sliding() const property", asMETHOD(tga_mixer, volume_sliding), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "void set_pan(float) property", asMETHOD(tga_mixer, set_pan), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "float get_pan() const property", asMETHOD(tga_mixer, get_pan), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "void set_pitch(float) property", asMETHOD(tga_mixer, set_pitch), asCALL_THISCALL);
@@ -282,6 +291,19 @@ plugin_main(nvgt_plugin_shared* shared) {
 	/* king: play_wait -- cal ve bitene kadar BLOKLA (gerekcesi tga_sound.h). */
 	e->RegisterObjectMethod("sound", "bool play_wait()", asMETHOD(tga_sound, play_wait), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool seek(float)", asFUNCTION(tga_oyun_seek), asCALL_CDECL_OBJFIRST);
+	/* KAYDIRMA (slide). Imzalar king'le birebir (float hedef, uint ms) ve
+	bayraklar onun gibi "const property": okuma kaydirmayi ilerletiyor, yani
+	C++ tarafi const degil -- king de oyle (king_audio_engine.cpp:376). Script
+	icin sorulan sey degismiyor, degisen yalniz cevabin ne zaman hesaplandigi.
+	Sozlesme ve olculen farklar tga_kaydirma.h'de. */
+	e->RegisterObjectMethod("sound", "bool slide_volume(float, uint)", asMETHOD(tga_sound, slide_volume), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool slide_pitch(float, uint)", asMETHOD(tga_sound, slide_pitch), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool slide_pan(float, uint)", asMETHOD(tga_sound, slide_pan), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_sliding() const property", asMETHOD(tga_sound, sliding), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_volume_sliding() const property", asMETHOD(tga_sound, volume_sliding), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_pitch_sliding() const property", asMETHOD(tga_sound, pitch_sliding), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_pan_sliding() const property", asMETHOD(tga_sound, pan_sliding), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "double get_pitch_lower_limit() const property", asMETHOD(tga_sound, pitch_lower_limit), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "void set_pan(float) property", asFUNCTION(tga_oyun_sound_set_pan), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "float get_pan() const property", asFUNCTION(tga_oyun_sound_get_pan), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "void set_pitch(float) property", asFUNCTION(tga_oyun_sound_set_pitch), asCALL_CDECL_OBJFIRST);

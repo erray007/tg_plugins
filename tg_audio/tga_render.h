@@ -48,6 +48,10 @@ static void tga_update() {
 	400 ms duck lasts 400 ms whether update runs once per frame on a device or
 	once per block in an offline render. */
 	tga_bus_update();
+	/* Kaydirmalar. Bus rampalariyla ayni yerde ve ayni sebeple: zamani DSP
+	saatinden aliyorlar, ama birinin onlari ADIMLAMASI gerekiyor -- yoksa
+	deger yalniz soran biri oldugunda degisir ve fade duyulmaz. */
+	tga_kaydirma_update();
 }
 
 static void tga_render(int ms) {
@@ -67,6 +71,7 @@ static void tga_render(int ms) {
 		the group's volume was never written. The rendered file is what caught
 		it. */
 		tga_bus_update();
+		tga_kaydirma_update();
 		FMOD_System_Update(g_tga_system);
 	}
 	/* Sounds whose fade has finished can now be released. */

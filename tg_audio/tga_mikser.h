@@ -40,12 +40,22 @@
  * -100..100 (:363). Scripts written against the old engine keep their
  * numbers; the bus API is the one that speaks percent. */
 
+#include <vector>
 #include "tga_dsp.h"
+#include "tga_kaydirma.h"
 
 static float tga_mik_db_lin(float db) {
 	if (db <= -100.0f) return 0.0f;
 	return (float)pow(10.0, db / 20.0);
 }
+
+/* KAYDIRAN MIKSERLERIN DEFTERI. Bos oldugu surece tga_update'e bir vektor
+kontrolu kadar: mikser sayisi degil KAYDIRAN mikser sayisi kadar is. Defterden
+dusme uc yoldan oluyor -- kaydirma biter, set_volume onu iptal eder, ya da
+mikser yok olur (yikici) -- cunku defter ham isaretci tutuyor. */
+struct tga_mixer;
+static void tga_mikser_kay_ekle(tga_mixer* m);
+static void tga_mikser_kay_sil(tga_mixer* m);
 
 struct tga_mixer {
 	int ref = 1;
@@ -59,11 +69,19 @@ struct tga_mixer {
 	float volume_db = 0.0f;
 	float pan = 0.0f;
 	float pitch = 100.0f;
+	/* Seviye kaydirmasi. YALNIZ seviye: king'in mikserinde pan ve perde
+	kaydirmasi da var, ama mikserin pan'i bizde bir TUZAK tasiyor -- notr pan
+	yazmak sesi 0.7071 yapiyor (dugmeleri_yaz'daki olcum), yani 0'a oturan bir
+	pan kaydirmasi sessizce 3 dB goturur. Ihtiyac dogunca once o duzelecek. */
+	tga_kaydirma vol_kay;
 
 	void add_ref() { ref++; }
 	void release() { if (--ref <= 0) delete this; }
 
 	~tga_mixer() {
+		/* Defter ham isaretci tutuyor: yok olan mikser kendini dusurmezse
+		bir sonraki tga_update sarkan bir isaretciyi okur. */
+		tga_mikser_kay_sil(this);
 		if (grup && g_tga_system && nesil == g_tga_generation) FMOD_ChannelGroup_Release(grup);
 		grup = nullptr;
 	}
@@ -118,6 +136,11 @@ struct tga_mixer {
 	}
 
 	void set_volume(float v) {
+		/* ELLE YAZILAN DEGER KAYDIRMAYI KAZANIR (king ile ayni): yoksa
+		kaydirma bir sonraki adimda yazilani ezer ve "yazdim ama olmadi"
+		halini uretir. */
+		vol_kay.iptal();
+		tga_mikser_kay_sil(this);
 		if (v < -100.0f) v = -100.0f;
 		/* The upper clamp is legacy's and it is not cosmetic: this game hands
 		the same number to a percent API and to a dB one, and without the clamp
@@ -127,7 +150,43 @@ struct tga_mixer {
 		volume_db = v;
 		if (grup) FMOD_ChannelGroup_SetVolume(grup, tga_mik_db_lin(volume_db));
 	}
-	float get_volume() const { return volume_db; }
+	/* Kaydirma varken ARA DEGERI donduruyor: hedefi dondurmek "kaydirma
+	bitti mi" sorusunu okunan degerden cevaplanamaz yapardi. Once ilerletiyor,
+	cunku kaydirmayi soran ilerletmezse bayrak hic dusmez. */
+	float get_volume() {
+		kaydirma_ilerlet();
+		return volume_db;
+	}
+
+	/* ADIM: kaydirmayi simdiki DSP saatine getirip gruba yaziyor. Donus
+	degeri "hala kaydiriyor" -- defter bununla temizleniyor. */
+	bool kaydirma_ilerlet() {
+		if (!vol_kay.aktif) return false;
+		if (!grup || nesil != g_tga_generation || !g_tga_system) {
+			vol_kay.iptal();
+			return false;
+		}
+		volume_db = (float)vol_kay.ilerlet();
+		FMOD_ChannelGroup_SetVolume(grup, tga_mik_db_lin(volume_db));
+		return vol_kay.aktif;
+	}
+
+	/* GRUP SART (king: king_mixer.h:318 "if (!group) return false"). Bizde
+	grup tembel kuruluyor, o yuzden once kurulmaya CALISILIYOR: motor yoksa
+	istek reddediliyor, sessizce yutulmuyor. */
+	bool slide_volume(float hedef, unsigned int ms) {
+		if (!grup_al()) return false;
+		if (hedef < -100.0f) hedef = -100.0f;
+		if (hedef > 0.0f) hedef = 0.0f;
+		vol_kay.basla(volume_db, hedef, ms);
+		tga_mikser_kay_ekle(this);
+		return true;
+	}
+
+	bool volume_sliding() {
+		kaydirma_ilerlet();
+		return vol_kay.aktif;
+	}
 
 	void set_pan(float v) {
 		if (v < -100.0f) v = -100.0f;
@@ -179,6 +238,32 @@ struct tga_mixer {
 		return false;
 	}
 };
+
+static std::vector<tga_mixer*> g_tga_kay_mikserler;
+
+static void tga_mikser_kay_ekle(tga_mixer* m) {
+	if (!m) return;
+	for (size_t i = 0; i < g_tga_kay_mikserler.size(); i++) {
+		if (g_tga_kay_mikserler[i] == m) return;
+	}
+	g_tga_kay_mikserler.push_back(m);
+}
+
+static void tga_mikser_kay_sil(tga_mixer* m) {
+	for (size_t i = 0; i < g_tga_kay_mikserler.size(); i++) {
+		if (g_tga_kay_mikserler[i] == m) {
+			g_tga_kay_mikserler.erase(g_tga_kay_mikserler.begin() + i);
+			return;
+		}
+	}
+}
+
+static void tga_mikser_kaydirma_update() {
+	for (size_t i = 0; i < g_tga_kay_mikserler.size(); ) {
+		if (g_tga_kay_mikserler[i]->kaydirma_ilerlet()) i++;
+		else g_tga_kay_mikserler.erase(g_tga_kay_mikserler.begin() + i);
+	}
+}
 
 static tga_mixer* tga_mixer_factory() { return new tga_mixer(); }
 

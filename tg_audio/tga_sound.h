@@ -20,6 +20,7 @@
 #include <thread>
 
 #include "tga_dsp.h"
+#include "tga_kaydirma.h"
 #include "tga_mikser.h"
 #include "tga_push.h"
 
@@ -123,6 +124,13 @@ static FMOD_RESULT F_CALL tga_dosya_ara(void* tutamac, unsigned int konum, void*
 	return FMOD_OK;
 }
 
+/* KAYDIRAN SESLERIN DEFTERI; gerekcesi tga_mikser.h'deki ikiziyle ayni
+(ham isaretci, uc dusme yolu) ve ustune bir tane daha: ses yok olurken
+yikicisi kendini dusuruyor, cunku bir ses close() cagrilmadan da olebilir. */
+struct tga_sound;
+static void tga_kaydirma_kayit_ekle(tga_sound* s);
+static void tga_kaydirma_kayit_sil(tga_sound* s);
+
 struct tga_sound {
 	int refcount;
 	FMOD_SOUND* snd;
@@ -157,6 +165,7 @@ struct tga_sound {
 	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0), dsp(nullptr), nesil(0), space(std::make_shared<tga_space_snapshot>()) {}
 
 	~tga_sound() {
+		tga_kaydirma_kayit_sil(this);
 		if (mikser) { mikser->release(); mikser = nullptr; }
 		/* close() normally takes this; here for the path where a sound is
 		destroyed without one. */
@@ -637,6 +646,18 @@ struct tga_sound {
 	because it reaches the output through the DIRECTION rather than through
 	FMOD's panner (see tga_pan_rotate). */
 	float oyun_pitch = 100.0f;
+
+	/* PERDENIN SINIRLARI, yuzde. TEK KAYNAK: kirpma, kaydirmanin hedefi,
+	saklanan deger ve pitch_lower_limit'in dondurdugu sayi hepsi buradan
+	okuyor. Ayri yazilsalardi API gercek tabandan baska bir sey soyleyebilir
+	ve hangisinin dogru oldugu yalniz kulakla anlasilirdi. */
+	static const int PITCH_ALT = 1;
+	static const int PITCH_UST = 400;
+	static float pitch_kirp(float v) {
+		if (v < (float)PITCH_ALT) return (float)PITCH_ALT;
+		if (v > (float)PITCH_UST) return (float)PITCH_UST;
+		return v;
+	}
 	/* True while a pan mix matrix of ours is installed on the channel, so the
 	identity is only written back over a matrix we put there. */
 	bool pan_matris = false;
@@ -649,6 +670,13 @@ struct tga_sound {
 	/* DURAKLATILMIS SESIN BILDIRILEN KONUMU, ms; negatif = mandal bos.
 	Neden gerektigi ve mandalin ne kadar yanildigi position()'da yazili. */
 	mutable double duraklatma_konumu = -1.0;
+
+	/* Seviye, perde ve pan kaydirmalari. Ucu bagimsiz: king'in sozlesmesi
+	"sliding" diye hepsini birden de soruyor ama her biri ayri bayrak
+	tasiyor. Birimleri ozelliklerin kendi birimi (tga_kaydirma.h). */
+	tga_kaydirma vol_kay;
+	tga_kaydirma pitch_kay;
+	tga_kaydirma pan_kay;
 
 	/* A SEEK ASKED FOR BEFORE THERE IS A CHANNEL, in milliseconds; negative
 	means none pending.
@@ -712,6 +740,10 @@ struct tga_sound {
 		released, and it would hold its voice forever. */
 		tga_pause_iptal(channel);
 		duraklatma_bekliyor = false;
+		/* DURAN SES KAYDIRMIYOR. Bayraklar stop'u atlatirsa kanal da
+		gittigi icin onlari dusurecek kimse kalmaz: "sliding" sonsuza kadar
+		true okunur (king aynisini yapiyor, king_sound.h:1145). */
+		kaydirmalari_iptal();
 		if (g_tga_stop_mod == STOP_DUZ) {
 			FMOD_Channel_Stop(channel);
 		} else if (g_tga_rate > 0 &&
@@ -1003,6 +1035,10 @@ struct tga_sound {
 	both the master bus and individual sounds - asks for 10^(100/20) = 100000x
 	gain. The user heard exactly that: menu sounds exploding. */
 	void set_volume(double db) {
+		/* ELLE YAZILAN DEGER KAYDIRMAYI KAZANIR (king ile ayni, referans
+		testi 06'nin son bolumu bunu olcuyor): yoksa kaydirma bir sonraki
+		adimda yazilani ezer. */
+		kaydirma_iptal(&vol_kay);
 		if (db < -100.0) db = -100.0;
 		if (db > 0.0) db = 0.0;
 		volume_db = db;
@@ -1019,6 +1055,12 @@ struct tga_sound {
 	binaural image, which is what king does to every 3D sound and what legacy
 	avoids by never running both paths at once. */
 	void set_pan(double pan) {
+		kaydirma_iptal(&pan_kay);
+		/* +/-100'E KIRPILIYOR, cunku okunan deger de yazilan deger: kirpmasiz
+		bir 250 geri 250 olarak okunur ve ustelik bir sonraki pan kaydirmasi
+		oradan baslar. king de her iki ucu kirpiyor (king_sound.h:1246). */
+		if (pan < -100.0) pan = -100.0;
+		if (pan > 100.0) pan = 100.0;
 		if (space) space->pan.store((float)pan, std::memory_order_relaxed);
 		pan_uygula();
 	}
@@ -1043,15 +1085,19 @@ struct tga_sound {
 	becomes an answer rather than a belief is to run the same call and measure.
 	If FMOD's pitch is clean, the old engine's jump came from the old engine.
 
-	Clamped to 5..400 percent. Zero would stop the sound without stopping it,
+	Clamped to PITCH_ALT..PITCH_UST percent. Zero would stop the sound without stopping it,
 	which is a state nothing above can reason about, and negative is
-	undefined. */
+	undefined.
+
+	TABAN 5'TEN 1'E INDI (2026-10-13). 5 legacy'nin tabaniydi (0.05
+	carpan, sound.cpp:1392) ve olculmus bir gerekcesi yoktu; king'in tabani
+	1 ve bunu API olarak da bildiriyor (pitch_lower_limit). Artik ikisi
+	ayni sayiyi soyluyor, yani pitch_lower_limit bir temenni degil bu
+	kodun gercek tabani. Oyun 1..4 arasi bir deger GONDERMIYOR: perde ya
+	gercek bir yuzde ya da 0 sentineli (asagidaki set_pitch notu). */
 	void pitch_uygula() {
 		if (!channel) return;
-		float p = oyun_pitch;
-		if (p < 5.0f) p = 5.0f;
-		if (p > 400.0f) p = 400.0f;
-		FMOD_Channel_SetPitch(channel, p * 0.01f);
+		FMOD_Channel_SetPitch(channel, pitch_kirp(oyun_pitch) * 0.01f);
 	}
 
 	void pan_uygula() {
@@ -1148,7 +1194,131 @@ struct tga_sound {
 		tga_live_dsp_add(dsp, channel);
 	}
 
-	double get_volume() const { return volume_db; }
+	/* Kaydirma varken ARA DEGER okunuyor; gerekcesi mikserdeki ikiziyle
+	ayni. volume_db'yi kaydirma adimi yaziyor, yani once ilerletmek yeter. */
+	double get_volume() {
+		kaydirma_ilerlet();
+		return volume_db;
+	}
+
+	/* ---------------------------- KAYDIRMA ----------------------------
+	Sozlesme king'den (king_sound.h:1207-1259) ve referans testi 06 onu
+	olcuyor:
+	  - KANAL SART. Calmayan sesde kaydirma false doner. Pan ve perde
+	    bizde calmadan ONCE de saklanabiliyor (oyun oyle kullaniyor), ama
+	    kaydirma bir kanal islemi: zamanla ilerleyen bir seyin
+	    ilerleyecek bir yeri olmali.
+	  - BULUNDUGU YERDEN baslar, merkezden/sifirdan degil. Pan'da bu
+	    gorunur bir fark: hard left'ten saga kaydirma -100'den baslamali.
+	  - Hedef, ozelligin kendi sinirlarina kirpilir.
+	  - Elle yazilan deger kaydirmayi IPTAL eder (setter'lar).
+	*/
+	bool slide_volume(float hedef, unsigned int ms) {
+		if (olu() || !channel) return false;
+		if (hedef < -100.0f) hedef = -100.0f;
+		if (hedef > 0.0f) hedef = 0.0f;
+		vol_kay.basla(volume_db, (double)hedef, ms);
+		tga_kaydirma_kayit_ekle(this);
+		return true;
+	}
+
+	bool slide_pitch(float hedef, unsigned int ms) {
+		if (olu() || !channel) return false;
+		hedef = pitch_kirp(hedef);
+		pitch_kay.basla((double)oyun_pitch, (double)hedef, ms);
+		tga_kaydirma_kayit_ekle(this);
+		return true;
+	}
+
+	bool slide_pan(float hedef, unsigned int ms) {
+		if (olu() || !channel) return false;
+		if (hedef < -100.0f) hedef = -100.0f;
+		if (hedef > 100.0f) hedef = 100.0f;
+		const double simdiki = space
+			? (double)space->pan.load(std::memory_order_relaxed) : 0.0;
+		pan_kay.basla(simdiki, (double)hedef, ms);
+		tga_kaydirma_kayit_ekle(this);
+		return true;
+	}
+
+	/* ADIM: canli kaydirmalari simdiki DSP saatine getirir. Donus degeri
+	"hala kaydiran bir sey var" -- defter bununla temizleniyor.
+
+	Kanal gittiyse kaydirmalar iptal: kanalsiz bir sese yazmak sessiz bir
+	no-op olurdu ve bayraklar sonsuza kadar true kalirdi. */
+	bool kaydirma_ilerlet() {
+		if (!vol_kay.aktif && !pitch_kay.aktif && !pan_kay.aktif) return false;
+		if (olu() || !channel) { kaydirmalari_iptal(); return false; }
+		if (vol_kay.aktif) {
+			volume_db = vol_kay.ilerlet();
+			FMOD_Channel_SetVolume(channel, tga_db_to_linear(volume_db));
+		}
+		if (pitch_kay.aktif) {
+			oyun_pitch = (float)pitch_kay.ilerlet();
+			pitch_uygula();
+		}
+		if (pan_kay.aktif) {
+			const float v = (float)pan_kay.ilerlet();
+			if (space) space->pan.store(v, std::memory_order_relaxed);
+			pan_uygula();
+		}
+		return vol_kay.aktif || pitch_kay.aktif || pan_kay.aktif;
+	}
+
+	bool sliding() {
+		kaydirma_ilerlet();
+		return vol_kay.aktif || pitch_kay.aktif || pan_kay.aktif;
+	}
+	bool volume_sliding() { kaydirma_ilerlet(); return vol_kay.aktif; }
+	bool pitch_sliding() { kaydirma_ilerlet(); return pitch_kay.aktif; }
+	bool pan_sliding() { kaydirma_ilerlet(); return pan_kay.aktif; }
+
+	/* PERDENIN ALT SINIRI, yuzde. Sabit yazilmadi: gercek kirpmayla ayni
+	kaynaktan okuyor, yoksa API bir gun kirpmadan baska bir sey soyler. */
+	double pitch_lower_limit() const { return (double)PITCH_ALT; }
+
+	void kaydirma_iptal(tga_kaydirma* k) {
+		if (k) k->iptal();
+		if (!vol_kay.aktif && !pitch_kay.aktif && !pan_kay.aktif) {
+			tga_kaydirma_kayit_sil(this);
+		}
+	}
+
+	void kaydirmalari_iptal() {
+		vol_kay.iptal();
+		pitch_kay.iptal();
+		pan_kay.iptal();
+		tga_kaydirma_kayit_sil(this);
+	}
 };
+
+static std::vector<tga_sound*> g_tga_kay_sesler;
+
+static void tga_kaydirma_kayit_ekle(tga_sound* s) {
+	if (!s) return;
+	for (size_t i = 0; i < g_tga_kay_sesler.size(); i++) {
+		if (g_tga_kay_sesler[i] == s) return;
+	}
+	g_tga_kay_sesler.push_back(s);
+}
+
+static void tga_kaydirma_kayit_sil(tga_sound* s) {
+	for (size_t i = 0; i < g_tga_kay_sesler.size(); i++) {
+		if (g_tga_kay_sesler[i] == s) {
+			g_tga_kay_sesler.erase(g_tga_kay_sesler.begin() + i);
+			return;
+		}
+	}
+}
+
+/* tga_engine.h'de bildirildi, cagirani tga_update (tga_render.h). Hem sesler
+hem mikserler burada ilerliyor: cagiranin iki ayri kanca tutmasi gerekmesin. */
+static void tga_kaydirma_update() {
+	tga_mikser_kaydirma_update();
+	for (size_t i = 0; i < g_tga_kay_sesler.size(); ) {
+		if (g_tga_kay_sesler[i]->kaydirma_ilerlet()) i++;
+		else g_tga_kay_sesler.erase(g_tga_kay_sesler.begin() + i);
+	}
+}
 
 static tga_sound* tga_sound_factory() { return new tga_sound(); }
