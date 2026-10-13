@@ -148,15 +148,89 @@ static bool tga_kp_exists(tga_mapk_pack* p, const std::string& ad) {
 	return p ? p->var(ad) : false;
 }
 
-/* Writing into a pack is still a stub: the game only does it in pack_tools,
- * which is a build-time utility rather than part of playing. */
-static bool tga_kp_add(tga_mapk_pack*, const std::string&, const std::string&) {
-	tga_stub_hit("king_pack.add_file");
-	return false;
+/* PAKETE YAZMA: artik saplama degil. Govdeler tga_pack.h'de; burada yalniz
+ * script tipleriyle eslestirme var. Sifre SIMETRIK oldugu icin encrypt ve
+ * decrypt ayni govdeye bakiyor (referans testi 02 bunu olcuyor). */
+static bool tga_kp_open3(tga_mapk_pack* p, const std::string& dosya,
+	const std::string& pwd, bool olustur) {
+	return p ? p->open(dosya, pwd, olustur) : false;
 }
-static bool tga_kp_extract(tga_mapk_pack*, const std::string&, const std::string&) {
-	tga_stub_hit("king_pack.extract_file");
-	return false;
+static bool tga_kp_add(tga_mapk_pack* p, const std::string& kaynak, const std::string& ad) {
+	return p ? p->ekle_dosyadan(kaynak, ad) : false;
+}
+static bool tga_kp_add_mem(tga_mapk_pack* p, const std::string& veri, const std::string& ad) {
+	return p ? p->ekle_veri(veri.empty() ? nullptr : veri.data(), veri.size(), ad) : false;
+}
+static bool tga_kp_extract(tga_mapk_pack* p, const std::string& ad, const std::string& hedef) {
+	return p ? p->cikar(ad, hedef) : false;
+}
+static bool tga_kp_remove(tga_mapk_pack* p, const std::string& ad) {
+	return p ? p->sil(ad) : false;
+}
+/* Okunamayan girdi BOS DIZGE donduruyor: king'in imzasi da string, yani
+hata bildirecek bir kanal yok. Cagiran file_exists ile ayirabiliyor. */
+static std::string tga_kp_content(tga_mapk_pack* p, const std::string& ad) {
+	std::vector<char> ham;
+	if (!p || !p->oku(ad, ham)) return std::string();
+	return std::string(ham.begin(), ham.end());
+}
+static std::uint64_t tga_kp_count(tga_mapk_pack* p) { return p ? p->adet() : 0ull; }
+static std::string tga_kp_name_at(tga_mapk_pack* p, std::uint64_t i) {
+	return p ? p->ad_indeks(i) : std::string();
+}
+static std::uint64_t tga_kp_size(tga_mapk_pack* p, const std::string& ad) {
+	return p ? (std::uint64_t)p->boyut_tahmini(ad) : 0ull;
+}
+static std::uint64_t tga_kp_wasted(tga_mapk_pack* p) {
+	return p ? (std::uint64_t)p->israf() : 0ull;
+}
+static bool tga_kp_compact(tga_mapk_pack* p) { return p ? p->sikistir() : false; }
+/* king'in imzasi void: basarisizligi bildiremiyor, o yuzden paket kapaliysa
+sessizce hicbir sey olmuyor ve is_batching false kaliyor -- cagiran oradan
+gorebiliyor. */
+static void tga_kp_batch_begin(tga_mapk_pack* p) { if (p) p->toplu_basla(); }
+static bool tga_kp_batch_end(tga_mapk_pack* p) { return p ? p->toplu_bitir() : false; }
+static bool tga_kp_batching(tga_mapk_pack* p) { return p ? p->toplu_mu() : false; }
+
+static bool tga_vp_open3(tga_virtual_pack* p, const std::string& dizin,
+	const std::string& pwd, bool olustur) {
+	return p ? p->open(dizin, pwd, olustur) : false;
+}
+static bool tga_vp_add(tga_virtual_pack* p, const std::string& kaynak, const std::string& ad) {
+	return p ? p->ekle_dosyadan(kaynak, ad) : false;
+}
+static bool tga_vp_add_mem(tga_virtual_pack* p, const std::string& veri, const std::string& ad) {
+	return p ? p->ekle_bellekten(veri, ad) : false;
+}
+static bool tga_vp_remove(tga_virtual_pack* p, const std::string& ad) {
+	return p ? p->sil(ad) : false;
+}
+static bool tga_vp_extract(tga_virtual_pack* p, const std::string& ad, const std::string& hedef) {
+	return p ? p->cikar(ad, hedef) : false;
+}
+static std::string tga_vp_content(tga_virtual_pack* p, const std::string& ad) {
+	std::vector<char> ham;
+	if (!p || !p->oku(ad, ham)) return std::string();
+	return std::string(ham.begin(), ham.end());
+}
+static std::uint64_t tga_vp_count(tga_virtual_pack* p) { return p ? p->adet() : 0ull; }
+static std::string tga_vp_name_at(tga_virtual_pack* p, std::uint64_t i) {
+	return p ? p->ad_indeks(i) : std::string();
+}
+static std::uint64_t tga_vp_size(tga_virtual_pack* p, const std::string& ad) {
+	return p ? (std::uint64_t)p->boyut_tahmini(ad) : 0ull;
+}
+
+/* TEK GOVDE, IKI ISIM: XOR simetrik, yani sifrelemek ile cozmek ayni islem.
+king de iki isim veriyor ve referans testi 02 "ayni anahtarla iki kez
+sifrelemek ozdeslik" diye bunu olcuyor. */
+static bool tga_king_encrypt_file(const std::string& kaynak, const std::string& hedef,
+	const std::string& pwd) {
+	return tga_dosya_sifrele(kaynak, hedef, pwd);
+}
+static bool tga_king_decrypt_file(const std::string& kaynak, const std::string& hedef,
+	const std::string& pwd) {
+	return tga_dosya_sifrele(kaynak, hedef, pwd);
 }
 
 /* The file list the game asks for through get_active_pack_file_list(). The

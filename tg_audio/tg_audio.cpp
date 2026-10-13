@@ -283,6 +283,23 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("king_pack", "bool add_file(const string &in, const string &in)", asFUNCTION(tga_kp_add), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_pack", "bool extract_file(const string &in, const string &in)", asFUNCTION(tga_kp_extract), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_pack", "string[]@ get_file_list()", asFUNCTION(tga_kp_list), asCALL_CDECL_OBJFIRST);
+	/* PAKETE YAZMA. Imzalar king'le birebir (uint64 donusler dahil), tek fark
+	open'in UCUNCU parametresi: "yoksa yarat". king'in iki parametreli open'i
+	olmayan hedefi sessizce YARATIP true donuyor; bizde okuyan bir cagiran
+	yanlis yolda basarisiz oluyor, yaratmak isteyen acikca soyluyor. Gerekce
+	tga_pack.h'de (olculmus tuzak: oyun sessizce susuyordu). */
+	e->RegisterObjectMethod("king_pack", "bool open(const string &in, const string &in, bool)", asFUNCTION(tga_kp_open3), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool add_from_memory(const string &in, const string &in)", asFUNCTION(tga_kp_add_mem), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool remove_file(const string &in)", asFUNCTION(tga_kp_remove), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "string get_file_content(const string &in)", asFUNCTION(tga_kp_content), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "uint64 get_file_count()", asFUNCTION(tga_kp_count), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "string get_file_name_at(uint64)", asFUNCTION(tga_kp_name_at), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "uint64 get_file_size(const string &in)", asFUNCTION(tga_kp_size), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "uint64 get_wasted_bytes()", asFUNCTION(tga_kp_wasted), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool compact()", asFUNCTION(tga_kp_compact), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "void begin_batch()", asFUNCTION(tga_kp_batch_begin), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool end_batch()", asFUNCTION(tga_kp_batch_end), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_pack", "bool is_batching()", asFUNCTION(tga_kp_batching), asCALL_CDECL_OBJFIRST);
 
 	e->RegisterObjectType("king_virtual_pack", 0, asOBJ_REF);
 	e->RegisterObjectBehaviour("king_virtual_pack", asBEHAVE_FACTORY, "king_virtual_pack@ f()", asFUNCTION(tga_virtual_pack_factory), asCALL_CDECL);
@@ -294,6 +311,21 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("king_virtual_pack", "bool get_active() const property", asFUNCTION(tga_vp_active), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_virtual_pack", "bool file_exists(const string &in)", asFUNCTION(tga_vp_exists), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_virtual_pack", "string[]@ get_file_list()", asFUNCTION(tga_vp_list), asCALL_CDECL_OBJFIRST);
+	/* Klasor paketine yazma: her girdi kendi dosyasi, girerken SIFRELENIYOR.
+	remove_file king'de YOK; burada var cunku bir paket ureten aracin ona
+	ihtiyaci oluyor ve karsiligi (add_file) zaten burada. */
+	e->RegisterObjectMethod("king_virtual_pack", "bool open(const string &in, const string &in, bool)", asFUNCTION(tga_vp_open3), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "bool add_file(const string &in, const string &in)", asFUNCTION(tga_vp_add), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "bool add_from_memory(const string &in, const string &in)", asFUNCTION(tga_vp_add_mem), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "bool remove_file(const string &in)", asFUNCTION(tga_vp_remove), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "bool extract_file(const string &in, const string &in)", asFUNCTION(tga_vp_extract), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "string get_file_content(const string &in)", asFUNCTION(tga_vp_content), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "uint64 get_file_count()", asFUNCTION(tga_vp_count), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "string get_file_name_at(uint64)", asFUNCTION(tga_vp_name_at), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("king_virtual_pack", "uint64 get_file_size(const string &in)", asFUNCTION(tga_vp_size), asCALL_CDECL_OBJFIRST);
+	/* DOSYA SIFRELEME, kuresel. Iki isim tek govde: XOR simetrik. */
+	e->RegisterGlobalFunction("bool king_encrypt_file(const string &in, const string &in, const string &in)", asFUNCTION(tga_king_encrypt_file), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool king_decrypt_file(const string &in, const string &in, const string &in)", asFUNCTION(tga_king_decrypt_file), asCALL_CDECL);
 	/* Mikserin paketten convolution asiri yuklemeleri: BURADA, cunku imzalari
 	king_pack ve king_virtual_pack tiplerini aniyor ve o tipler yukarida yeni
 	kaydedildi. */

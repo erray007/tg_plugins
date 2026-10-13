@@ -46,7 +46,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -130,27 +132,126 @@ static unsigned int tga_akis_oku(tga_pack_base::akis_kaynak* k,
 	return (unsigned int)okunan;
 }
 
+/* SIFRELEME SIMETRIK: ayni cagri hem sifreler hem cozer (saf XOR). king bu
+yuzden encrypt ve decrypt diye IKI isim veriyor ve ikisi de ayni islemi
+yapiyor -- referans testi 02 bunu acikca olcuyor ("encrypting twice with the
+same key is the identity"). Burada da tek govde var, iki isim ona bakiyor. */
+static bool tga_dosya_sifrele(const std::string& kaynak, const std::string& hedef,
+	const std::string& pwd) {
+	std::FILE* f = std::fopen(kaynak.c_str(), "rb");
+	if (!f) return false;
+	std::fseek(f, 0, SEEK_END);
+	const long boy = std::ftell(f);
+	std::fseek(f, 0, SEEK_SET);
+	if (boy < 0) { std::fclose(f); return false; }
+	std::vector<char> ham((size_t)boy);
+	const size_t okunan = ham.empty() ? 0 : std::fread(ham.data(), 1, ham.size(), f);
+	std::fclose(f);
+	if (okunan != ham.size()) return false;
+	if (!pwd.empty() && !ham.empty()) tga_sifre_coz(ham.data(), ham.size(), 0, pwd);
+	/* HEDEF KLASORU OLUSTURULMUYOR: olmayan bir klasore yazmak false doner ve
+	cagiran sebebini gorur. Yol yaratmak sessiz bir yan etki olur ve bir yazim
+	hatasini "neden calismadi" sorusuna cevirirdi. */
+	std::FILE* o = std::fopen(hedef.c_str(), "wb");
+	if (!o) return false;
+	const bool ok = ham.empty() || std::fwrite(ham.data(), 1, ham.size(), o) == ham.size();
+	std::fclose(o);
+	return ok;
+}
+
 /* ---- a directory of individually encrypted files ---- */
 struct tga_virtual_pack : tga_pack_base {
 	std::string kok;
 	std::string sifre;
 	bool open_ok = false;
 
-	bool open(const std::string& dizin, const std::string& pwd) {
+	/* olustur = "yoksa yarat". VARSAYILAN TRUE, cunku king'in sozlesmesi o ve
+	 * paket URETEN araclar iki parametreyle cagiriyor.
+	 *
+	 * AMA KATILIK KAYBOLMUYOR, SAHIBI DEGISIYOR: olmayan bir klasoru yaratip
+	 * true donmek OLCULMUS bir tuzak -- yanlis yol "basarili" raporluyor ve
+	 * oyun gosterecek hicbir sey olmadan susuyor. O yuzden ucuncu parametre
+	 * false ile KATI acilis duruyor ve OKUYAN taraf onu kullaniyor
+	 * (extra_functions.nvgt set_sound_pack).
+	 *
+	 * Ustune oyunun ikinci agi var ve o daha genis: paket acildiktan sonra
+	 * get_file_count() sifirsa paket KURULMUYOR. Kati acilisin hic
+	 * yakalamadigi durumu da yakaliyor -- VAR OLAN ama yanlis/bos bir klasor. */
+	bool open(const std::string& dizin, const std::string& pwd, bool olustur = true) {
 		open_ok = false;
 		kok.clear();
 		sifre = pwd;
 		std::error_code ec;
-		/* A MISSING DIRECTORY IS A FAILURE, and this is a deliberate
-		difference from the old engine: king_virtual_pack::open created the
-		directory and returned true, so a wrong path reported success and the
-		game went quiet with nothing to point at. Reporting false here turns
-		that into a visible failure at the call site. */
-		if (!std::filesystem::exists(dizin, ec) || ec) return false;
+		if (!std::filesystem::exists(dizin, ec) || ec) {
+			if (!olustur) return false;
+			std::error_code ec2;
+			std::filesystem::create_directories(dizin, ec2);
+			if (ec2) return false;
+		}
 		if (!std::filesystem::is_directory(dizin, ec) || ec) return false;
 		kok = dizin;
 		open_ok = true;
 		return true;
+	}
+
+	/* DISARIDAN ICERI: kaynak dosyayi okur, SIFRELER ve klasore yazar. Ic ad
+	alt klasor tasiyabilir ("sfx/tone.wav"), o yuzden ara klasorler burada
+	yaratiliyor -- bu bir YAZMA islemi, yani klasor yaratmak surpriz degil. */
+	bool ekle_dosyadan(const std::string& kaynak, const std::string& ad) {
+		if (!open_ok) return false;
+		const std::string hedef = tam_yol(ad);
+		std::error_code ec;
+		std::filesystem::path ust = std::filesystem::path(hedef).parent_path();
+		if (!ust.empty()) {
+			std::filesystem::create_directories(ust, ec);
+			if (ec) return false;
+		}
+		return tga_dosya_sifrele(kaynak, hedef, sifre);
+	}
+
+	bool ekle_bellekten(const std::string& veri, const std::string& ad) {
+		if (!open_ok) return false;
+		const std::string hedef = tam_yol(ad);
+		std::error_code ec;
+		std::filesystem::path ust = std::filesystem::path(hedef).parent_path();
+		if (!ust.empty()) {
+			std::filesystem::create_directories(ust, ec);
+			if (ec) return false;
+		}
+		std::vector<char> ham(veri.begin(), veri.end());
+		if (!sifre.empty() && !ham.empty()) tga_sifre_coz(ham.data(), ham.size(), 0, sifre);
+		std::FILE* o = std::fopen(hedef.c_str(), "wb");
+		if (!o) return false;
+		const bool ok = ham.empty() || std::fwrite(ham.data(), 1, ham.size(), o) == ham.size();
+		std::fclose(o);
+		return ok;
+	}
+
+	bool sil(const std::string& ad) {
+		if (!open_ok) return false;
+		std::error_code ec;
+		return std::filesystem::remove(tam_yol(ad), ec) && !ec;
+	}
+
+	std::uint64_t adet() {
+		std::vector<std::string> a;
+		liste(a);
+		return (std::uint64_t)a.size();
+	}
+	std::string ad_indeks(std::uint64_t i) {
+		std::vector<std::string> a;
+		liste(a);
+		if (i >= (std::uint64_t)a.size()) return std::string();
+		return a[(size_t)i];
+	}
+	bool cikar(const std::string& ad, const std::string& hedef) {
+		std::vector<char> ham;
+		if (!oku(ad, ham)) return false;
+		std::FILE* o = std::fopen(hedef.c_str(), "wb");
+		if (!o) return false;
+		const bool ok = ham.empty() || std::fwrite(ham.data(), 1, ham.size(), o) == ham.size();
+		std::fclose(o);
+		return ok;
 	}
 
 	void close() { open_ok = false; kok.clear(); sifre.clear(); }
@@ -242,12 +343,100 @@ struct tga_mapk_pack : tga_pack_base {
 
 	static const std::uint32_t MAGIC = 0x4B50414Du;
 	static const std::uint32_t FOOTER_MAGIC = 0x4D41504Bu;
+	static const std::uint64_t BASLIK = 32;
 
-	bool open(const std::string& dosya, const std::string& pwd) {
+	/* DIZININ DOSYADAKI YERI = yuk alaninin SONU. Bir sonraki girdi tam
+	buraya yaziliyor, dizin de onun arkasina. Yazma yolunun tek durum
+	degiskeni bu. */
+	std::uint64_t dizin_ofseti = BASLIK;
+	/* Toplu kip: her eklemede dizini bastan yazmak O(n) -- 300 dosyalik bir
+	paket kurmak bunu 300 kez oder. Toplu kipte yalnizca yuk yaziliyor, dizin
+	end_batch'te BIR kez. */
+	bool toplu = false;
+
+	/* --- kucuk sayi yazicilari ---
+	Bicim x86 LITTLE ENDIAN, cunku okuyan taraf memcpy ile okuyor ve VAR OLAN
+	dosyalar eski motor tarafindan oyle yazilmis. Yazarken de ayni yolu
+	kullaniyoruz: ikisi ayrisirsa eski paketler sessizce bozulur. */
+	static void u16_yaz(std::FILE* f, std::uint16_t v) { std::fwrite(&v, 1, 2, f); }
+	static void u32_yaz(std::FILE* f, std::uint32_t v) { std::fwrite(&v, 1, 4, f); }
+	static void u64_yaz(std::FILE* f, std::uint64_t v) { std::fwrite(&v, 1, 8, f); }
+
+	/* DIZIN VE ETIKET: dizin_ofseti'nden itibaren yazilir ve dosya tam
+	orada biter. Her yazma isleminden sonra cagriliyor (toplu kipte yalniz
+	end_batch'te). */
+	bool dizin_yaz() {
+		if (!open_ok) return false;
+		std::FILE* f = std::fopen(yol.c_str(), "r+b");
+		if (!f) return false;
+		if (std::fseek(f, (long)dizin_ofseti, SEEK_SET) != 0) { std::fclose(f); return false; }
+		u32_yaz(f, (std::uint32_t)tablo.size());
+		for (std::map<std::string, giris>::const_iterator i = tablo.begin();
+			i != tablo.end(); ++i) {
+			u16_yaz(f, (std::uint16_t)i->first.size());
+			if (!i->first.empty()) std::fwrite(i->first.data(), 1, i->first.size(), f);
+			u64_yaz(f, i->second.offset);
+			u64_yaz(f, i->second.size);
+		}
+		u64_yaz(f, dizin_ofseti);
+		u32_yaz(f, FOOTER_MAGIC);
+		const long son = std::ftell(f);
+		std::fclose(f);
+		if (son < 0) return false;
+		/* Kisalan dosya: silme sonrasi dizin eskisinden kisa olabiliyor, o
+		yuzden dosya buradan KESILIYOR -- yoksa eski dizinin kuyrugu dosyada
+		kalir.
+
+		!!! ONCE "paket bir daha acilmaz" diye yazmistim, VE BU DOGRU DEGIL !!!
+		Olculdu (kesmeyi kaldiran mutasyon): paket yine aciliyor, cunku kalan
+		kuyrugun sonunda ESKI ETIKET duruyor ve o etiket ayni dizin ofsetini
+		tasiyor -- dizin yeri degismedigi icin eski etiket hala dogru yeri
+		gosteriyor. Kesmenin gercek bedeli daha dar ama gercek: dosya olu
+		baytlari SONSUZA KADAR tasir ve israf/boyut aritmetigi yalan olur
+		(olculdu: sikistirma sonrasi beklenen fark 19 bayt iken 47 okundu).
+		Yani bu satirin pini t_paket_yazma'daki ARITMETIK kontrol. */
+		std::error_code ec;
+		std::filesystem::resize_file(yol, (std::uintmax_t)son, ec);
+		return !ec;
+	}
+
+	/* BOS BIR PAKET YARAT: baslik, bos dizin, etiket. */
+	bool olustur(const std::string& dosya, const std::string& pwd) {
+		close();
+		std::FILE* f = std::fopen(dosya.c_str(), "wb");
+		if (!f) return false;
+		unsigned char h[32];
+		std::memset(h, 0, sizeof(h));
+		std::memcpy(h, &MAGIC, 4);
+		const std::uint16_t surum = 1;
+		std::memcpy(h + 4, &surum, 2);
+		/* bayrak bit0 = sifreli. SALT ALANI SIFIR KALIYOR, ve bu kasitli:
+		sifre konumun saf bir fonksiyonu ve salt'i KULLANMIYOR (bu dosyanin
+		basligindaki not). Doldurmak, okuyan birine kullanildigini
+		dusundururdu. */
+		h[6] = pwd.empty() ? 0 : 1;
+		const bool ok = std::fwrite(h, 1, sizeof(h), f) == sizeof(h);
+		std::fclose(f);
+		if (!ok) return false;
+		yol = dosya;
+		sifre = pwd;
+		sifreli = !pwd.empty();
+		dizin_ofseti = BASLIK;
+		tablo.clear();
+		open_ok = true;
+		return dizin_yaz();
+	}
+
+	/* Varsayilan TRUE: bir kap dosyasi icin "yazmak uzere ac, yoksa yarat"
+	olagan arsiv semantigi (king de oyle, referans testi 03 bunu bekliyor).
+	Kati okuma icin ucuncu parametre false. */
+	bool open(const std::string& dosya, const std::string& pwd, bool olustur_yoksa = true) {
 		close();
 		sifre = pwd;
 		std::FILE* f = std::fopen(dosya.c_str(), "rb");
-		if (!f) return false;
+		/* YOKSA YARATMAK ACIKCA ISTENIYOR; gerekcesi sanal paketin open'inda
+		(okuyan bir cagiran yanlis yolda sessizce basarili olmamali). */
+		if (!f) return olustur_yoksa ? olustur(dosya, pwd) : false;
 
 		/* Header first: a file that is not a pack must be rejected before any
 		offset from it is trusted. */
@@ -284,11 +473,20 @@ struct tga_mapk_pack : tga_pack_base {
 		}
 		std::fclose(f);
 		yol = dosya;
+		dizin_ofseti = dir_offset;
 		open_ok = true;
 		return true;
 	}
 
-	void close() { open_ok = false; tablo.clear(); yol.clear(); sifre.clear(); sifreli = false; }
+	void close() {
+		open_ok = false;
+		tablo.clear();
+		yol.clear();
+		sifre.clear();
+		sifreli = false;
+		dizin_ofseti = BASLIK;
+		toplu = false;
+	}
 	bool acik() const override { return open_ok; }
 
 	bool var(const std::string& ad) override {
@@ -344,6 +542,177 @@ struct tga_mapk_pack : tga_pack_base {
 			i != tablo.end(); ++i) {
 			cik.push_back(i->first);
 		}
+	}
+
+	/* --------------------------- YAZMA ---------------------------
+	Yeni girdi DIZININ BULUNDUGU yere yaziliyor, dizin de onun arkasina
+	tasiniyor. Yani ekleme O(girdi boyu); dizin yeniden yazilmasi O(n) ve
+	toplu kip tam onu erteliyor.
+
+	AYNI ADA IKINCI KEZ EKLEMEK: eski yuk oldugu yerde kalir ve ISRAF olur,
+	tablo yeni yere bakar. Bastan yazmak dosyanin ortasini kaydirmak
+	demekti; israf get_wasted_bytes ile GORUNUYOR ve compact() topluyor. */
+	bool ekle_veri(const char* veri, size_t boy, const std::string& ad) {
+		if (!open_ok || ad.empty() || ad.size() > 0xFFFF) return false;
+		std::FILE* f = std::fopen(yol.c_str(), "r+b");
+		if (!f) return false;
+		if (std::fseek(f, (long)dizin_ofseti, SEEK_SET) != 0) { std::fclose(f); return false; }
+		bool ok = true;
+		if (boy) {
+			if (sifreli && !sifre.empty()) {
+				std::vector<char> ham(veri, veri + boy);
+				tga_sifre_coz(ham.data(), ham.size(), 0, sifre);
+				ok = std::fwrite(ham.data(), 1, ham.size(), f) == ham.size();
+			} else {
+				ok = std::fwrite(veri, 1, boy, f) == boy;
+			}
+		}
+		std::fclose(f);
+		if (!ok) return false;
+		giris g;
+		g.offset = dizin_ofseti;
+		g.size = (std::uint64_t)boy;
+		tablo[ad] = g;
+		dizin_ofseti += (std::uint64_t)boy;
+		return toplu ? true : dizin_yaz();
+	}
+
+	bool ekle_dosyadan(const std::string& kaynak, const std::string& ad) {
+		if (!open_ok) return false;
+		std::FILE* f = std::fopen(kaynak.c_str(), "rb");
+		if (!f) return false;
+		std::fseek(f, 0, SEEK_END);
+		const long boy = std::ftell(f);
+		std::fseek(f, 0, SEEK_SET);
+		if (boy < 0) { std::fclose(f); return false; }
+		std::vector<char> ham((size_t)boy);
+		const size_t okunan = ham.empty() ? 0 : std::fread(ham.data(), 1, ham.size(), f);
+		std::fclose(f);
+		if (okunan != ham.size()) return false;
+		return ekle_veri(ham.empty() ? nullptr : ham.data(), ham.size(), ad);
+	}
+
+	bool sil(const std::string& ad) {
+		if (!open_ok) return false;
+		std::map<std::string, giris>::iterator it = tablo.find(ad);
+		if (it == tablo.end()) return false;
+		tablo.erase(it);
+		return toplu ? true : dizin_yaz();
+	}
+
+	bool cikar(const std::string& ad, const std::string& hedef) {
+		std::vector<char> ham;
+		if (!oku(ad, ham)) return false;
+		std::FILE* o = std::fopen(hedef.c_str(), "wb");
+		if (!o) return false;
+		const bool ok = ham.empty() || std::fwrite(ham.data(), 1, ham.size(), o) == ham.size();
+		std::fclose(o);
+		return ok;
+	}
+
+	/* ISRAF HESAPLANIYOR, DEFTER TUTULMUYOR: yuk alani (dizin_ofseti -
+	baslik) eksi girdilerin toplami. Ayri bir sayac tutmak ucuncu bir
+	gercek kaynagi olurdu ve silme/ekleme/sikistirma yollarindan birinde
+	unutulsa sessizce yanlis olurdu; bu ifade her zaman dogru. */
+	unsigned long long israf() const {
+		std::uint64_t toplam = 0;
+		for (std::map<std::string, giris>::const_iterator i = tablo.begin();
+			i != tablo.end(); ++i) {
+			toplam += i->second.size;
+		}
+		const std::uint64_t yuk = (dizin_ofseti > BASLIK) ? (dizin_ofseti - BASLIK) : 0;
+		return (yuk > toplam) ? (unsigned long long)(yuk - toplam) : 0ull;
+	}
+
+	/* SIKISTIRMA: girdileri yan yana yeni bir dosyaya kopyalar, sonra
+	yerine koyar. Yuk SIFRELI kopyalaniyor -- cozup yeniden sifrelemek ayni
+	baytlari verirdi ama iki kat is ve bir yuvarlanma riski olurdu.
+
+	GECICI DOSYA UZERINDEN: yerinde sikistirma, yarida kesilen bir islemde
+	paketi kullanilamaz birakir. Yeni dosya tamamlanmadan eskisine
+	dokunulmuyor. */
+	bool sikistir() {
+		if (!open_ok) return false;
+		if (israf() == 0) return true;
+		const std::string gecici = yol + ".tgatmp";
+		std::FILE* kaynak = std::fopen(yol.c_str(), "rb");
+		if (!kaynak) return false;
+		std::FILE* hedef = std::fopen(gecici.c_str(), "wb");
+		if (!hedef) { std::fclose(kaynak); return false; }
+		unsigned char h[32];
+		bool ok = std::fread(h, 1, sizeof(h), kaynak) == sizeof(h)
+			&& std::fwrite(h, 1, sizeof(h), hedef) == sizeof(h);
+		std::map<std::string, giris> yeni_tablo;
+		std::uint64_t imlec = BASLIK;
+		std::vector<char> ara;
+		for (std::map<std::string, giris>::const_iterator i = tablo.begin();
+			ok && i != tablo.end(); ++i) {
+			ara.resize((size_t)i->second.size);
+			if (!ara.empty()) {
+				ok = std::fseek(kaynak, (long)i->second.offset, SEEK_SET) == 0
+					&& std::fread(ara.data(), 1, ara.size(), kaynak) == ara.size()
+					&& std::fwrite(ara.data(), 1, ara.size(), hedef) == ara.size();
+			}
+			if (!ok) break;
+			giris g;
+			g.offset = imlec;
+			g.size = i->second.size;
+			yeni_tablo[i->first] = g;
+			imlec += i->second.size;
+		}
+		std::fclose(kaynak);
+		std::fclose(hedef);
+		if (!ok) {
+			std::error_code ec;
+			std::filesystem::remove(gecici, ec);
+			return false;
+		}
+		std::error_code ec;
+		std::filesystem::rename(gecici, yol, ec);
+		if (ec) {
+			std::filesystem::remove(gecici, ec);
+			return false;
+		}
+		tablo.swap(yeni_tablo);
+		dizin_ofseti = imlec;
+		return dizin_yaz();
+	}
+
+	/* !!! TOPLU KIP SURERKEN DOSYA DISKTE ACILAMAZ, VE BU YAPISAL !!!
+	Yeni yuk tam DIZININ BULUNDUGU yere yaziliyor, yani etiket artik
+	EOF-12'de degil ve open() onu bulamiyor. Olculdu: toplu kipin ortasinda
+	ikinci bir tutamacla acmak false donuyor.
+
+	Ertelenen sey yalnizca bir yazma degil, dosyanin GECERLILIGI. Sonucu:
+	toplu kip surerken paketi baska kimse okumamali, ve surec o arada olurse
+	paket acilamaz kalir (yuk saglam, dizin eksik). Paket URETEN bir arac
+	icin kabul edilebilir -- paket yeniden kurulur -- ama oyun ici bir yolda
+	kullanilmamali. t_paket_yazma bunu sozlesme olarak pinliyor. */
+	bool toplu_basla() {
+		if (!open_ok) return false;
+		toplu = true;
+		return true;
+	}
+	bool toplu_bitir() {
+		if (!open_ok) return false;
+		if (!toplu) return false;
+		toplu = false;
+		return dizin_yaz();
+	}
+	bool toplu_mu() const { return toplu; }
+
+	/* Tipler king'in imzalariyla BIREBIR (uint64), cunku AngelScript'in
+	yerel cagri sozlesmesi bildirilen tipin gercek C++ tipiyle ayni olmasini
+	istiyor: uint64 diye bildirip unsigned int dondurmek yiginda cop verir. */
+	std::uint64_t adet() const { return (std::uint64_t)tablo.size(); }
+	/* SIRALI ADA GORE: tablo std::map, yani sira ADA gore ve her kosumda
+	AYNI. Ekleme sirasini korumak icin ayri bir vektor gerekirdi ve hicbir
+	cagiran onu istemiyor; belirlenimli olmasi yeter. */
+	std::string ad_indeks(std::uint64_t i) const {
+		if (i >= (std::uint64_t)tablo.size()) return std::string();
+		std::map<std::string, giris>::const_iterator it = tablo.begin();
+		std::advance(it, (std::ptrdiff_t)i);
+		return it->first;
 	}
 };
 
