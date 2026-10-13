@@ -416,6 +416,10 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("king_microphone", "void stop_playback()", asMETHOD(tga_microphone, stop_playback), asCALL_THISCALL);
 	e->RegisterObjectMethod("king_microphone", "int get_device() const property", asMETHOD(tga_microphone, get_device), asCALL_THISCALL);
 	e->RegisterObjectMethod("king_microphone", "void set_device(int) property", asMETHOD(tga_microphone, set_device), asCALL_THISCALL);
+	/* BIZIM EKLEMEMIZ (king'de yok): gercekten kullanilan surucu. "Cihazi
+	verilmemis mikrofon kuresel secimi izliyor" iddiasini olcmenin baska yolu
+	yok -- iki surucu de basariyla basliyor. Gerekce tga_mikrofon.h'de. */
+	e->RegisterObjectMethod("king_microphone", "int get_active_device() const property", asMETHOD(tga_microphone, get_active_device), asCALL_THISCALL);
 	e->RegisterObjectMethod("king_microphone", "float get_volume() const property", asMETHOD(tga_microphone, get_volume), asCALL_THISCALL);
 	e->RegisterObjectMethod("king_microphone", "void set_volume(float) property", asMETHOD(tga_microphone, set_volume), asCALL_THISCALL);
 	e->RegisterObjectMethod("king_microphone", "int get_sample_rate() const property", asMETHOD(tga_microphone, get_sample_rate), asCALL_THISCALL);

@@ -42,8 +42,8 @@ derlenmesini sagliyordu. */
  *
  * In offline mode the answer is honest but small - the NRT wav writer is the
  * output, so the list describes it and there is nothing to switch to. */
-static unsigned int g_tga_out_device = 0;
-static unsigned int g_tga_in_device = 0;
+/* Indeksler tga_engine.h'de: mikrofon da girisi okuyor ve o baslik daha
+once geliyor. */
 
 static bool tga_cihaz_hazir() { return g_tga_system || tga_engine_init(); }
 
@@ -81,10 +81,16 @@ static void tga_set_out_device(unsigned int v) {
 
 static unsigned int tga_get_in_device() { return g_tga_in_device; }
 static void tga_set_in_device(unsigned int v) {
-	/* Recording is not implemented yet, so this is remembered rather than
-	applied - and it is NOT counted as a stub, because the index is what the
-	menu needs and the recording that would consume it is a separate surface
-	with its own stub entry. */
+	/* ARTIK GERCEKTEN KULLANILIYOR. Onceki yorum "kayit henuz uygulanmadi,
+	yalnizca hatirlaniyor" diyordu; kayit geldi (king_microphone) ama bu indeks
+	kimse tarafindan OKUNMUYORDU -- yani sound_input_device = 2 yazan bir
+	script yine cihaz 0'dan kaydediyordu ve API sessizce yaniltiyordu.
+	Artik CIHAZI VERILMEMIS her mikrofon bunu izliyor (tga_mikrofon.h
+	cihaz_coz); acikca cihaz verilmis olan degismiyor.
+
+	Kaydi SURMEKTE olan bir mikrofon etkilenmiyor: indeks start() aninda
+	cozuluyor ve kayit boyunca sabit kaliyor, yoksa durdurma baska bir
+	surucuye gidebilirdi. */
 	g_tga_in_device = v;
 }
 

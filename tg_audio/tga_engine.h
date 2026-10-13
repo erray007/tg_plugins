@@ -19,6 +19,16 @@
 
 FMOD_SYSTEM* g_tga_system = nullptr;
 static int g_tga_rate = 0;
+
+/* SECILI CIHAZ INDEKSLERI, motor genelinde.
+ *
+ * Burada duruyorlar (govdeleri tga_ses_sohbeti.h'de) cunku MIKROFON da giris
+ * indeksini okuyor ve o baslik daha onceden geliyor. Ayri tutmak bir sure
+ * sessiz bir kusur uretti: kuresel secim saklaniyordu ama hicbir mikrofon
+ * ona bakmiyordu, yani sound_input_device = 2 yazan bir script yine cihaz
+ * 0'dan kaydediyordu. */
+static unsigned int g_tga_out_device = 0;
+static unsigned int g_tga_in_device = 0;
 static int g_tga_block = 0;
 /* Whether the output is the offline renderer. The shutdown fade needs
 different stopping conditions in the two modes and cannot guess. */

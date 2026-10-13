@@ -40,7 +40,21 @@ static const double TGA_MIK_TAMPON_SN = 1.0;
 
 struct tga_microphone {
 	int ref = 1;
-	int device = 0;
+	/* -1 = SISTEM VARSAYILANI, ve varsayilan deger bu.
+	 *
+	 * Eskiden 0 idi, yani "ilk surucu" ile "varsayilan" ayrilamiyordu ve
+	 * kuresel secim (sound_input_device) hicbir ise yaramiyordu. Simdi:
+	 * device < 0 ise kuresel secim kullaniliyor, o da gecersizse 0'a
+	 * dusuluyor. Acikca cihaz verilmis bir mikrofon kuresel secimi IZLEMEZ --
+	 * cagiran acik bir sey soyledi.
+	 *
+	 * Deger KIRPILMIYOR, yalnizca cozuluyor: eskiden start() sinir disi bir
+	 * indeksi 0'a YAZIYORDU, yani okunan deger cagiranin niyetini degil o
+	 * anki makinenin cihaz sayisini anlatiyordu. */
+	int device = -1;
+	/* start() aninda cozulen gercek surucu. Kayit boyunca SABIT: kuresel
+	secim degisse bile durdurma ve konum sorgulari ayni surucuye gitmeli. */
+	int aktif_cihaz = -1;
 	float volume = 1.0f;
 	int sample_rate = 48000;
 	int channels = 1;
@@ -63,7 +77,7 @@ struct tga_microphone {
 	void kapat() {
 		if (olu()) { kayit = nullptr; dinleme = nullptr; kaydediyor = false; return; }
 		if (g_tga_system) {
-			if (kaydediyor) FMOD_System_RecordStop(g_tga_system, device);
+			if (kaydediyor) FMOD_System_RecordStop(g_tga_system, aktif_cihaz);
 			if (dinleme) { FMOD_Channel_Stop(dinleme); dinleme = nullptr; }
 			if (kayit) { FMOD_Sound_Release(kayit); kayit = nullptr; }
 		}
@@ -85,7 +99,8 @@ struct tga_microphone {
 		int cihaz_sayisi = 0;
 		if (FMOD_System_GetRecordNumDrivers(g_tga_system, &cihaz_sayisi, nullptr) != FMOD_OK
 			|| cihaz_sayisi <= 0) return false;
-		if (device < 0 || device >= cihaz_sayisi) device = 0;
+		aktif_cihaz = cihaz_coz(cihaz_sayisi);
+		if (aktif_cihaz < 0) return false;
 		/* TAMPON BOYU: en az bir saniye, ama buffer_length daha buyukse O.
 		Oyun 0.1 yaziyor ve o deger KUCUK oldugu icin bir saniyeye
 		yukseltiliyor: bir kare gecikirse (ag, disk) 0.1 saniyelik tampon
@@ -107,7 +122,7 @@ struct tga_microphone {
 			FMOD_OPENUSER | FMOD_LOOP_NORMAL | FMOD_2D, &ex, &s) != FMOD_OK || !s) {
 			return false;
 		}
-		if (FMOD_System_RecordStart(g_tga_system, device, s, 1) != FMOD_OK) {
+		if (FMOD_System_RecordStart(g_tga_system, aktif_cihaz, s, 1) != FMOD_OK) {
 			FMOD_Sound_Release(s);
 			return false;
 		}
@@ -127,7 +142,7 @@ struct tga_microphone {
 	bool active() const {
 		if (!kaydediyor || olu() || !g_tga_system) return false;
 		FMOD_BOOL k = 0;
-		if (FMOD_System_IsRecording(g_tga_system, device, &k) != FMOD_OK) return false;
+		if (FMOD_System_IsRecording(g_tga_system, aktif_cihaz, &k) != FMOD_OK) return false;
 		return k != 0;
 	}
 	bool is_recording() const { return active(); }
@@ -138,7 +153,7 @@ struct tga_microphone {
 	std::string data() {
 		if (!active() || !kayit || !tampon_ornek) return std::string();
 		unsigned int poz = 0;
-		if (FMOD_System_GetRecordPosition(g_tga_system, device, &poz) != FMOD_OK) return std::string();
+		if (FMOD_System_GetRecordPosition(g_tga_system, aktif_cihaz, &poz) != FMOD_OK) return std::string();
 		if (poz >= tampon_ornek) poz %= tampon_ornek;
 		unsigned int yeni = (poz >= son_poz) ? (poz - son_poz) : (tampon_ornek - son_poz + poz);
 		if (!yeni) return std::string();
@@ -221,7 +236,7 @@ struct tga_microphone {
 	bool save(const std::string& yol) {
 		if (!active() || !kayit || !tampon_ornek || yol.empty()) return false;
 		unsigned int poz = 0;
-		if (FMOD_System_GetRecordPosition(g_tga_system, device, &poz) != FMOD_OK) return false;
+		if (FMOD_System_GetRecordPosition(g_tga_system, aktif_cihaz, &poz) != FMOD_OK) return false;
 		if (poz >= tampon_ornek) poz %= tampon_ornek;
 		const unsigned int bayt_ornek = 2u * (unsigned int)channels;
 		void* p1 = nullptr;
@@ -276,7 +291,31 @@ struct tga_microphone {
 		return true;
 	}
 
+	/* Istenen cihazi GERCEK surucu indeksine cevirir: -1 ise kuresel secim,
+	o da gecersizse 0. Negatif donus "hic surucu yok" demek. */
+	int cihaz_coz(int cihaz_sayisi) const {
+		if (cihaz_sayisi <= 0) return -1;
+		int i = device;
+		if (i < 0) i = (int)g_tga_in_device;
+		if (i < 0 || i >= cihaz_sayisi) i = 0;
+		return i;
+	}
+
 	int get_device() const { return device; }
+
+	/* GERCEKTEN KULLANILAN SURUCU. Bizim eklememiz, king'de yok, ve sebebi
+	olculebilirlik: "cihazi verilmemis mikrofon kuresel secimi izliyor"
+	iddiasini script tarafindan GOZLEMENIN baska yolu yoktu -- iki surucu de
+	basariyla baslar, yani start()'in donusu ayirt etmiyor.
+	Kayit SURERKEN start() aninda cozuleni donduruyor (kayit boyunca sabit);
+	kayit yokken "start() simdi hangisini secerdi" sorusunu cevapliyor. */
+	int get_active_device() const {
+		if (kaydediyor) return aktif_cihaz;
+		int n = 0;
+		if (!g_tga_system) return -1;
+		if (FMOD_System_GetRecordNumDrivers(g_tga_system, &n, nullptr) != FMOD_OK) return -1;
+		return cihaz_coz(n);
+	}
 	void set_device(int v) {
 		if (v == device) return;
 		const bool yeniden = kaydediyor;
