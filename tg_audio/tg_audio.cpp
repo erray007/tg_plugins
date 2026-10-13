@@ -516,6 +516,13 @@ plugin_main(nvgt_plugin_shared* shared) {
 	/* PER UNIT OF LENGTH, every one of them: the model charges the ray's
 	distance inside a box, not a flat amount per wall. */
 	e->RegisterGlobalFunction("bool sound_environment_add_material(const string &in name, float freq_per_unit, float vol_per_unit = 0, float vol_start = 0, float rolloff_freq = 0, float rolloff_vol = 0)", asFUNCTION(tga_env_add_material), asCALL_CDECL);
+	/* KING'IN BICIMI (Steam Audio duzeni) ayni isimde ikinci bir imza olarak.
+	Belirsizlik YOK cunku king'in ilk YEDI float'i varsayilansiz: bir ile bes
+	float yalnizca bizim bicimimize, yedi ya da sekiz yalniz king'inkine
+	uyuyor (alti float ikisine de uymaz ve derleme hatasi verir, ki o da
+	sessiz bir yanlis eslemeden iyidir). Esleme ve neyin KULLANILMADIGI
+	tga_env.h'de yazili. */
+	e->RegisterGlobalFunction("bool sound_environment_add_material(const string &in name, float abs_low, float abs_mid, float abs_high, float scattering, float trans_low, float trans_mid, float trans_high, float strength = 0)", asFUNCTION(tga_env_add_material_sa), asCALL_CDECL);
 	e->RegisterGlobalFunction("double sound_environment_occlusion_freq(double lx, double ly, double lz, double sx, double sy, double sz)", asFUNCTION(tga_env_occlusion_freq), asCALL_CDECL);
 	e->RegisterGlobalFunction("double sound_environment_occlusion_db(double lx, double ly, double lz, double sx, double sy, double sz)", asFUNCTION(tga_env_occlusion_db), asCALL_CDECL);
 	e->RegisterGlobalFunction("double sound_environment_occlusion_oct(double lx, double ly, double lz, double sx, double sy, double sz)", asFUNCTION(tga_env_occlusion_oct), asCALL_CDECL);

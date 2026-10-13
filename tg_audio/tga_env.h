@@ -76,6 +76,19 @@ struct tga_env_wall {
 	tga_env_material mat;
 };
 
+/* ALT SISTEM BIR KEZ ACILDI MI -- "geometri var mi" DEGIL.
+ *
+ * king'in sozlesmesi bu ve referans testi 16 onu acikca olcuyor: ilk duvarla
+ * aciliyor ve reset() onu KAPATMIYOR ("reset() clears the geometry but leaves
+ * the subsystem running"). Once bizde sound_environment_active "duvar sayisi
+ * > 0" demekti; o soru kayboluyor degil, ZATEN daha dogru bir yerde var:
+ * sound_environment_walls_total(). Yani mandali almak bilgi kaybettirmiyor,
+ * sadece king'e karsi yazilmis bir script'in bekledigi anlami veriyor.
+ *
+ * Oyun bu simgeyi hic kullanmiyor (arandi), yani anlam degisikliginin oyun
+ * tarafinda bir karsiligi yok. */
+static bool g_tga_env_acildi = false;
+
 static std::mutex g_tga_env_mutex;
 static std::vector<tga_env_wall> g_tga_env_walls;
 static std::unordered_map<std::string, tga_env_material> g_tga_env_materials;
@@ -299,6 +312,7 @@ static void tga_env_reset() {
 static bool tga_env_add_material(const std::string& ad, float freq_per_unit,
 	float vol_per_unit, float vol_start, float rolloff_freq, float rolloff_vol) {
 	if (ad.empty()) return false;
+	g_tga_env_acildi = true;
 	tga_env_material m;
 	m.freq_per_unit = freq_per_unit;
 	m.vol_per_unit = vol_per_unit;
@@ -310,8 +324,63 @@ static bool tga_env_add_material(const std::string& ad, float freq_per_unit,
 	return true;
 }
 
+/* KING'IN MATERYAL BICIMI (Steam Audio duzeni): sogurma[3], dagilim,
+ * gecirgenlik[3], arti istege bagli guc. Oyunun kendi sarmalayicisi bizim
+ * per-unit bicimini kullaniyor; bu bicim king'e karsi yazilmis script'ler ve
+ * referans testi 16 icin var.
+ *
+ * ESLEME GECIRGENLIKTEN, VE king'in KENDI FORMULUNDEN:
+ *     lowpass = 200 + ortalama(gecirgenlik) * 21800   (Hz)
+ * Bu formul king_environment.h'de yazili ve referans testinin kendi olcumu
+ * onu DOGRULUYOR: testin thick_stone'u icin ortalama gecirgenlik 0.0133,
+ * formul 490 Hz veriyor, ve testin yorumu "behind the wall the cutoff settles
+ * at 491 Hz" diyor. Yani sayiyi uydurmuyoruz, eslemeyi olculebilir bir yere
+ * oturtuyoruz.
+ *
+ * Bizim modelimiz Hz DEGIL BIRIM YOL BASINA OKTAV (bu dosyanin basligindaki
+ * olculmus gerekce), o yuzden king'in mutlak Hz'i oktava cevriliyor:
+ *     freq_per_unit = log2(base / lowpass)
+ * Sonuc: king'de bir duvar kalinligindan BAGIMSIZ olarak 490 Hz verirken
+ * bizde 1 birim 490 Hz, 2 birim tavana (150 Hz) kadar iniyor. Bu fark
+ * kasitli ve gerekcesi basligin "THE CHANGE IS HOW THICKNESS ACCUMULATES"
+ * bolumunde.
+ *
+ * SOGURMA, DAGILIM VE GUC KABUL EDILIP KULLANILMIYOR, VE BU SESSIZ DEGIL:
+ *   - sogurma/dagilim yalnizca YANSIMA icin anlamli ve bu motorda geometriden
+ *     beslenen bir yansima yolu YOK. Onlari seviye dusumune cevirmek de
+ *     yanlis olurdu: okluzyon bir SUZGEC, seviye degisikligi degil (referans
+ *     testinin kendi cercevesi de boyle soyluyor). king de okluzyonda
+ *     sogurmayi kullanmiyor.
+ *   - guc, king'in DOGRUSAL model'i icin: sabit bir butceden cikarma. Bu
+ *     dosyanin basligi tam o modeli OLCUMLE eliyor ("bir karo onemli" ile
+ *     "karolar saymaya devam ediyor" birbiriyle yarisiyor ve hicbir olcek
+ *     ikisini birden saglamiyor).
+ * Yani ayni sogurmayla ama farkli gecirgenlikle iki materyal AYRI, ayni
+ * gecirgenlikle ama farkli sogurmayla iki materyal AYNI davranir. t_ortam
+ * ikisini de olcuyor. */
+static bool tga_env_add_material_sa(const std::string& ad,
+	float abs_low, float abs_mid, float abs_high, float dagilim,
+	float trans_low, float trans_mid, float trans_high, float guc) {
+	(void)abs_low; (void)abs_mid; (void)abs_high; (void)dagilim; (void)guc;
+	if (ad.empty()) return false;
+	g_tga_env_acildi = true;
+	float trans = (trans_low + trans_mid + trans_high) / 3.0f;
+	if (trans < 0.0f) trans = 0.0f;
+	if (trans > 1.0f) trans = 1.0f;
+	const float lowpass = 200.0f + trans * 21800.0f;
+	tga_env_material m;
+	/* Gecirgenlik tam ise lowpass base'in ustune cikar ve okluzyon YOK
+	demektir -- negatif oktav uretmek yerine sifir. */
+	if (lowpass < g_tga_env_base) m.freq_per_unit = log2f(g_tga_env_base / lowpass);
+	/* Seviyeye dokunulmuyor: bkz. yukaridaki not. */
+	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+	g_tga_env_materials[ad] = m;
+	return true;
+}
+
 static bool tga_env_add_wall(float minx, float maxx, float miny, float maxy,
 	float minz, float maxz, const std::string& tip, int id) {
+	g_tga_env_acildi = true;
 	tga_env_wall w;
 	w.minx = std::min(minx, maxx); w.maxx = std::max(minx, maxx);
 	w.miny = std::min(miny, maxy); w.maxy = std::max(miny, maxy);

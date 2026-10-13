@@ -228,14 +228,24 @@ static std::string tga_sound_loaded_filename(tga_sound* s) {
  * ray's LENGTH inside each box, so a material is a set of PER-UNIT rates. The
  * game's env_mat wrapper is updated to match - there is no value in keeping a
  * signature whose arguments the engine would have to invent meanings for. */
-static bool tga_env_add_platform(float, float, float, float, float, float,
-	const std::string&, int) {
-	/* A platform is a floor, and the query charges material along the DIRECT
-	path. Hearing a floor properly needs the vertical case and reflection,
-	which is separate work - so this still reports itself rather than
-	pretending a floor is a wall. */
-	tga_stub_hit("sound_environment_add_platform");
-	return false;
+/* ARTIK SAPLAMA DEGIL: bir platform, DUVARIN KENDISI.
+ *
+ * Onceki surum reddediyordu ve gerekcesi "zemini duymak dikey durumu ve
+ * yansimayi ister, bu ayri bir is" idi. Gerekcenin yarisi dogru ama SONUCU
+ * yanlisti: okluzyon sorgusu dogrudan yolun HER kutuyla kesisimini
+ * yukluyor, yani
+ *   - araya giren bir zemin (bir kat asagidaki kaynak) yuklenmeli ve
+ *     reddetmek onu HIC engellenmemis birakiyordu, ki bu daha buyuk hata;
+ *   - uzerinde DURDUGUN zemin zaten bedava, cunku yol onu kesmiyor.
+ * Yani ismi ayri tutmanin modelde bir karsiligi yok. king de birebir
+ * add_wall'a yonlendiriyor (king_environment.h script_env_add_platform).
+ *
+ * Yansima HALA YOK: zeminin asil duyulur katkisi (ayak sesi, ambiyansin
+ * sekmesi) bu motorda modellenmiyor. Eski yorumun gercekten isaret ettigi
+ * sey oydu ve o is hala duruyor -- ama okluzyonu reddetmek onu getirmiyordu. */
+static bool tga_env_add_platform(float minx, float maxx, float miny, float maxy,
+	float minz, float maxz, const std::string& tip, int id) {
+	return tga_env_add_wall(minx, maxx, miny, maxy, minz, maxz, tip, id);
 }
 static void tga_env_commit() {
 	/* Nothing is deferred: a wall is live the moment it is added. Kept so the
@@ -243,7 +253,9 @@ static void tga_env_commit() {
 	caller that believes commits are needed should learn they are not. */
 	tga_stub_hit("sound_environment_commit");
 }
-static bool tga_env_active() { return tga_env_walls_total() > 0; }
+/* Mandal, duvar sayisi DEGIL: gerekcesi tga_env.h'de (king sozlesmesi,
+referans testi 16 olcuyor, ve "geometri var mi" sorusu walls_total'da). */
+static bool tga_env_active() { return g_tga_env_acildi; }
 static int tga_env_check_wall(float lx, float ly, float lz,
 	float sx, float sy, float sz) {
 	/* Superseded by wall_count, which is the same question asked plainly. */
