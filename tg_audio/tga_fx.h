@@ -317,8 +317,16 @@ static int tga_fx_set(std::vector<tga_fx_kayit>& liste, FMOD_CHANNEL* ch,
 	if (e.tip == FMOD_DSP_TYPE_UNKNOWN) return -1;
 
 	/* With a live channel the DSP is built and attached now; without one the
-	record waits for play_ex. Both paths keep the spec, so a sound configured
-	before play and a sound changed while playing end up identical. */
+	record waits for play_ex, which builds it from the spec.
+
+	!!! SINIR: ARADA load/stream VARSA BELIRTIM GITMIS OLUR !!! Onlar
+	close() uzerinden listeyi temizliyor, ve bu KASITLI: sound_pool
+	efektleri eklerken temizlemiyor (sound_pool.nvgt:575, :865), yani
+	yuklemenin silmesine guveniyor -- korunsaydi yeniden kullanilan slot
+	efektleri ust uste bindirirdi. Yani 'calmadan once ayarla' yalnizca
+	YUKLENMIS bir ses icin gecerli. push_memory tersine koruyor, cunku
+	ses sohbetinde oyun efekti akis kurulmadan once veriyor (gerekcesi
+	tga_sound.h push_memory icinde). */
 	if (ch) {
 		FMOD_DSP_TYPE tip = FMOD_DSP_TYPE_UNKNOWN;
 		FMOD_DSP* dsp = tga_fx_dsp_kur(a, b, tip);

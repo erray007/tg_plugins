@@ -167,7 +167,19 @@ struct tga_sound {
 	the system is gone, or because it was torn down and re-created since this
 	sound was loaded. Checking only for a null system missed the second case
 	and released handles from the previous system. */
-	bool olu() const { return !g_tga_system || nesil != g_tga_generation; }
+	/* !!! TUTAMACI OLMAYAN SES OLU DEGIL, BOS !!! Eskiden yalniz nesil
+	karsilastiriliyordu, ve taze bir ses nesnesinin nesli 0: motor bir kez
+	kurulduktan sonra (g_tga_generation >= 1) HENUZ BIR SEY YUKLENMEMIS her
+	ses kendini olu sayiyordu. Sonucu sessizdi: set_fx ve seek -1 donuyor,
+	yani bir sesi yuklemeden ONCE ayarlamak isteyen script'in istegi
+	yutuluyordu (olculdu: zz_ses_fx_probe, 'ters sira' durumu). Tutamac
+	yoksa bayatlayacak bir sey de yok, o yuzden nesil sorusu ancak elde
+	tutamac varken anlamli. */
+	bool olu() const {
+		if (!g_tga_system) return true;
+		if (!snd && !channel && !dsp) return false;
+		return nesil != g_tga_generation;
+	}
 
 	/* Resolves through a PACK when there is one, and that is what makes the
 	game audible at all: its sounds are encrypted, so a load that only ever
@@ -329,6 +341,29 @@ struct tga_sound {
 		if (kanal > 2) kanal = 2;
 		const bool bicim_degisti = akis && (akis->oran != oran || akis->kanal != kanal);
 		if (!akis || !snd || sifirla || bicim_degisti || olu()) {
+			/* !!! EFEKT BELIRTIMLERI KORUNUYOR, VE BU BIR HATA DUZELTMESI !!!
+			close() fx listesini temizliyor -- dogru, cunku ses bitiyor. Ama
+			ses sohbetinde sira sudur: oyun akis AYAGA KALKMADAN once
+			apply_effects cagiriyor (voice_chat.nvgt:213, bolgenin reverb'i),
+			motor belirtimi kaydediyor, ve ARDINDAN gelen ilk push buraya
+			gelip close() ile o belirtimleri siliyordu. Oyun da onbellegine
+			'bu listeyi uyguladim' yazdigi icin bir daha hic uygulamiyor:
+			konusan reverb bolgesinde olsa bile sesi SONSUZA KADAR kuru
+			geliyordu. Oyun ici teshisle bulundu (aktif=0 iken UYGULANDI,
+			sonra sadece ATLANDI satirlari).
+			Belirtimler DSP isaretcisi olmadan kopyalaniyor: play_ex'teki
+			tga_fx_kanala_kur dsp'si olmayan girdileri belirtimden kuruyor,
+			yani eski DSP tutamaclarini tasimak hem gereksiz hem tehlikeli. */
+			std::vector<tga_fx_kayit> saklanan;
+			saklanan.reserve(fx.size());
+			for (size_t i = 0; i < fx.size(); i++) {
+				tga_fx_kayit k;
+				k.dsp = nullptr;
+				k.tip = fx[i].tip;
+				k.spec = fx[i].spec;
+				memcpy(k.id, fx[i].id, sizeof(k.id));
+				saklanan.push_back(k);
+			}
 			close();
 			tga_push_akis* a = new tga_push_akis();
 			a->kur(oran, kanal);
@@ -353,6 +388,7 @@ struct tga_sound {
 			akis = a;
 			nesil = g_tga_generation;
 			path = "push_memory";
+			fx = saklanan;
 		}
 		const size_t n = veri.size() / 2;
 		if (n) akis->yaz_pcm((const short*)veri.data(), n);
