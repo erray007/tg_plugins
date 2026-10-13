@@ -514,7 +514,7 @@ struct tga_sound {
 		/* Efektler de gidiyor: close() sesi bitiriyor, yeniden kurulacak bir
 		kanal yok. Kanal zaten yukarida birakildi, o yuzden cikarma adimi
 		gereksiz -- yalniz DSP'ler birakiliyor. */
-		tga_fx_birak(fx, nullptr);
+		tga_fx_birak(fx, tga_fx_kanal_hedef(nullptr));
 		return true;
 	}
 
@@ -995,7 +995,7 @@ struct tga_sound {
 	why the channel is read at the call rather than stored. */
 	int set_fx(const std::string& spec, int idx) {
 		if (olu()) return -1;
-		return tga_fx_set(fx, channel, spec, idx);
+		return tga_fx_set(fx, tga_fx_kanal_hedef(channel), spec, idx);
 	}
 
 	/* CAL VE BITENE KADAR BEKLE (king: play_wait).

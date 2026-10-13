@@ -239,6 +239,25 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("mixer", "void set_bus(const string &in) property", asFUNCTION(tga_mixer_set_bus), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("mixer", "string get_bus() const property", asFUNCTION(tga_mixer_get_bus), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("mixer", "bool set_mixer(mixer@+ = null)", asMETHOD(tga_mixer, set_mixer), asCALL_THISCALL);
+	/* IC ICE MIKSER VE UYELIK. Imzalar king'le birebir. Cikarma islemleri
+	cocugu/sesi KENDI BUS'INA donduruyor (king FMOD master'a donduruyor,
+	bizde orasi bus agacinin disi); gerekcesi tga_mikser.h'de. */
+	e->RegisterObjectMethod("mixer", "bool add_mixer(mixer@+)", asMETHOD(tga_mixer, add_mixer), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "bool remove_mixer(mixer@+)", asMETHOD(tga_mixer, remove_mixer), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "bool add_sound(sound@+)", asMETHOD(tga_mixer, add_sound), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "bool remove_sound(sound@+)", asMETHOD(tga_mixer, remove_sound), asCALL_THISCALL);
+	/* GRUP YANKISI. 13 parametrenin ARGUMAN sirasi king'in; FMOD'un parametre
+	sirasi baska ve o tga_fx.h'de tek yerde duruyor. */
+	e->RegisterObjectMethod("mixer",
+		"bool set_reverb(float decay_time, float wet = 0.0, float dry = -80.0, float diffusion = 80.0, float density = 60.0, float early_delay = 5.0, float late_delay = 10.0, float hf_reference = 5000.0, float hf_decay_ratio = 50.0, float low_shelf_freq = 250.0, float low_shelf_gain = 0.0, float high_cut = 8000.0, float early_late_mix = 60.0)",
+		asMETHOD(tga_mixer, set_reverb), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "bool set_reverb_preset(const string &in, float wet = 0.0, float dry = -80.0)", asMETHOD(tga_mixer, set_reverb_preset), asCALL_THISCALL);
+	e->RegisterObjectMethod("mixer", "void remove_reverb()", asMETHOD(tga_mixer, remove_reverb), asCALL_THISCALL);
+	/* DURTU YANITIYLA YANKI, dosya yolundan. Paketten olan iki asiri yukleme
+	paket TIPLERI kaydedildikten SONRA, asagida: AngelScript bir imzadaki tipi
+	kayit aninda cozuyor, yani once kaydedilen bir imza "king_pack is not a
+	data type" diye DUSUYOR (olculdu). */
+	e->RegisterObjectMethod("mixer", "bool set_convolution(const string &in, float wet = 0.0, float dry = 0.0, bool linked = false)", asMETHOD(tga_mixer, set_convolution), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "void set_hrtf(bool = true)", asMETHOD(tga_mixer, set_hrtf), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "bool set_position(float, float, float, float, float, float)", asMETHOD(tga_mixer, set_position), asCALL_THISCALL);
 
@@ -275,6 +294,11 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("king_virtual_pack", "bool get_active() const property", asFUNCTION(tga_vp_active), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_virtual_pack", "bool file_exists(const string &in)", asFUNCTION(tga_vp_exists), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_virtual_pack", "string[]@ get_file_list()", asFUNCTION(tga_vp_list), asCALL_CDECL_OBJFIRST);
+	/* Mikserin paketten convolution asiri yuklemeleri: BURADA, cunku imzalari
+	king_pack ve king_virtual_pack tiplerini aniyor ve o tipler yukarida yeni
+	kaydedildi. */
+	e->RegisterObjectMethod("mixer", "bool set_convolution(const string &in, king_pack@+, float wet = 0.0, float dry = 0.0, bool linked = false)", asFUNCTION(tga_mikser_conv_kp), asCALL_CDECL_OBJFIRST);
+	e->RegisterObjectMethod("mixer", "bool set_convolution(const string &in, king_virtual_pack@+, float wet = 0.0, float dry = 0.0, bool linked = false)", asFUNCTION(tga_mikser_conv_vp), asCALL_CDECL_OBJFIRST);
 
 	/* The single pointer that makes the game audible: set once at startup,
 	and every load with no explicit pack resolves through it. */

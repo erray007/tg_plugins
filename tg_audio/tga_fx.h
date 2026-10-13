@@ -77,6 +77,47 @@ struct tga_fx_kayit {
 	std::string spec;
 };
 
+/* SET_FX'IN HEDEFI: bir kanal ya da bir grup.
+ *
+ * FMOD'un C API'sinde Channel ve ChannelGroup ayri tipler ve ortak bir
+ * ChannelControl fonksiyon kumesi YOK, yani "efekti sunun sonuna tak" isi
+ * iki kez yazilmak zorunda. king bunu fonksiyon isaretcileriyle cozuyor
+ * (king_fx.h fx_set_impl); burada iki isaretciden biri dolu olan tek bir
+ * hedef var -- set_fx'in butun mantigi (kimlikler, indeksler, yerinde
+ * guncelleme) o yuzden TEK yerde kaliyor, mikser ve ses icin ayri bir kopya
+ * cikmiyor. */
+struct tga_fx_hedef {
+	FMOD_CHANNEL* ch;
+	FMOD_CHANNELGROUP* grup;
+};
+static tga_fx_hedef tga_fx_kanal_hedef(FMOD_CHANNEL* c) {
+	tga_fx_hedef h; h.ch = c; h.grup = nullptr; return h;
+}
+static tga_fx_hedef tga_fx_grup_hedef(FMOD_CHANNELGROUP* g) {
+	tga_fx_hedef h; h.ch = nullptr; h.grup = g; return h;
+}
+static bool tga_fx_hedef_var(const tga_fx_hedef& h) { return h.ch || h.grup; }
+
+static int tga_fx_hedef_dsp_sayisi(const tga_fx_hedef& h) {
+	int n = 0;
+	if (h.ch) { if (FMOD_Channel_GetNumDSPs(h.ch, &n) != FMOD_OK) n = 1; }
+	else if (h.grup) { if (FMOD_ChannelGroup_GetNumDSPs(h.grup, &n) != FMOD_OK) n = 1; }
+	return n;
+}
+static bool tga_fx_hedef_ekle(const tga_fx_hedef& h, int i, FMOD_DSP* dsp) {
+	if (h.ch) return FMOD_Channel_AddDSP(h.ch, i, dsp) == FMOD_OK;
+	if (h.grup) return FMOD_ChannelGroup_AddDSP(h.grup, i, dsp) == FMOD_OK;
+	return false;
+}
+static void tga_fx_hedef_cikar(const tga_fx_hedef& h, FMOD_DSP* dsp) {
+	if (h.ch) FMOD_Channel_RemoveDSP(h.ch, dsp);
+	else if (h.grup) FMOD_ChannelGroup_RemoveDSP(h.grup, dsp);
+}
+static void tga_fx_hedef_defter_ekle(const tga_fx_hedef& h, FMOD_DSP* dsp) {
+	if (h.ch) tga_live_dsp_add(dsp, h.ch);
+	else if (h.grup) tga_live_dsp_add_grup(dsp, h.grup);
+}
+
 static std::vector<std::string> tga_fx_bol(const std::string& s) {
 	std::vector<std::string> p;
 	std::string t;
@@ -417,16 +458,14 @@ static FMOD_DSP* tga_fx_dsp_kur(const std::vector<std::string>& a, size_t b, FMO
 
 /* Attaches at the END of the chain, after the spatialiser at index 0: a room
 effect belongs on the already-spatialised signal, not before it. */
-static bool tga_fx_takil(FMOD_CHANNEL* ch, FMOD_DSP* dsp) {
-	if (!ch || !dsp) return false;
-	int n = 0;
-	if (FMOD_Channel_GetNumDSPs(ch, &n) != FMOD_OK) n = 1;
-	return FMOD_Channel_AddDSP(ch, n, dsp) == FMOD_OK;
+static bool tga_fx_takil(const tga_fx_hedef& h, FMOD_DSP* dsp) {
+	if (!tga_fx_hedef_var(h) || !dsp) return false;
+	return tga_fx_hedef_ekle(h, tga_fx_hedef_dsp_sayisi(h), dsp);
 }
 
-static void tga_fx_dsp_sok(FMOD_CHANNEL* ch, tga_fx_kayit& e) {
+static void tga_fx_dsp_sok(const tga_fx_hedef& h, tga_fx_kayit& e) {
 	if (!e.dsp) return;
-	if (ch) FMOD_Channel_RemoveDSP(ch, e.dsp);
+	tga_fx_hedef_cikar(h, e.dsp);
 	tga_live_dsp_remove(e.dsp);
 	FMOD_DSP_Release(e.dsp);
 	e.dsp = nullptr;
@@ -443,7 +482,7 @@ static void tga_fx_kanala_kur(std::vector<tga_fx_kayit>& liste, FMOD_CHANNEL* ch
 		size_t b = (!a.empty() && a[0].size() && a[0][0] == '$') ? 1 : 0;
 		FMOD_DSP* dsp = tga_fx_dsp_kur(a, b, tip);
 		if (!dsp) continue;
-		if (!tga_fx_takil(ch, dsp)) { FMOD_DSP_Release(dsp); continue; }
+		if (!tga_fx_takil(tga_fx_kanal_hedef(ch), dsp)) { FMOD_DSP_Release(dsp); continue; }
 		liste[i].dsp = dsp;
 		liste[i].tip = tip;
 		tga_live_dsp_add(dsp, ch);
@@ -466,8 +505,8 @@ static void tga_fx_kanaldan_park_et(std::vector<tga_fx_kayit>& liste, FMOD_CHANN
 
 /* Releases everything now, specs included: for close(), where the sound is
 going away and nothing will be rebuilt. */
-static void tga_fx_birak(std::vector<tga_fx_kayit>& liste, FMOD_CHANNEL* ch) {
-	for (size_t i = 0; i < liste.size(); i++) tga_fx_dsp_sok(ch, liste[i]);
+static void tga_fx_birak(std::vector<tga_fx_kayit>& liste, const tga_fx_hedef& h) {
+	for (size_t i = 0; i < liste.size(); i++) tga_fx_dsp_sok(h, liste[i]);
 	liste.clear();
 }
 
@@ -484,15 +523,15 @@ Returns the effect's index, or -1 on failure. A type change on an existing id
 is refused rather than silently rebuilt, which is king's behaviour too: the
 caller asked to update something that is not there.
 */
-static int tga_fx_set(std::vector<tga_fx_kayit>& liste, FMOD_CHANNEL* ch,
+static int tga_fx_set(std::vector<tga_fx_kayit>& liste, const tga_fx_hedef& hedef,
 	const std::string& spec, int idx) {
 	if (spec.empty()) {
 		if (idx >= 0 && idx < (int)liste.size()) {
-			tga_fx_dsp_sok(ch, liste[idx]);
+			tga_fx_dsp_sok(hedef, liste[idx]);
 			liste.erase(liste.begin() + idx);
 			return 1;
 		}
-		if (idx == -1) { tga_fx_birak(liste, ch); return 1; }
+		if (idx == -1) { tga_fx_birak(liste, hedef); return 1; }
 		return -1;
 	}
 	std::vector<std::string> a = tga_fx_bol(spec);
@@ -503,7 +542,7 @@ static int tga_fx_set(std::vector<tga_fx_kayit>& liste, FMOD_CHANNEL* ch,
 	if (kimlikli && a.size() == 1) {
 		for (int i = (int)liste.size() - 1; i >= 0; i--) {
 			if (strncmp(liste[i].id, a[0].c_str(), 32) == 0) {
-				tga_fx_dsp_sok(ch, liste[i]);
+				tga_fx_dsp_sok(hedef, liste[i]);
 				liste.erase(liste.begin() + i);
 			}
 		}
@@ -545,12 +584,12 @@ static int tga_fx_set(std::vector<tga_fx_kayit>& liste, FMOD_CHANNEL* ch,
 	YUKLENMIS bir ses icin gecerli. push_memory tersine koruyor, cunku
 	ses sohbetinde oyun efekti akis kurulmadan once veriyor (gerekcesi
 	tga_sound.h push_memory icinde). */
-	if (ch) {
+	if (tga_fx_hedef_var(hedef)) {
 		FMOD_DSP_TYPE tip = FMOD_DSP_TYPE_UNKNOWN;
 		FMOD_DSP* dsp = tga_fx_dsp_kur(a, b, tip);
 		if (!dsp) return -1;
-		if (!tga_fx_takil(ch, dsp)) { FMOD_DSP_Release(dsp); return -1; }
-		tga_live_dsp_add(dsp, ch);
+		if (!tga_fx_takil(hedef, dsp)) { FMOD_DSP_Release(dsp); return -1; }
+		tga_fx_hedef_defter_ekle(hedef, dsp);
 		e.dsp = dsp;
 		e.tip = tip;
 	}

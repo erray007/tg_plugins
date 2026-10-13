@@ -40,19 +40,115 @@
  * -100..100 (:363). Scripts written against the old engine keep their
  * numbers; the bus API is the one that speaks percent. */
 
+#include <cstdio>
+#include <cstring>
 #include <vector>
 #include "tga_dsp.h"
 #include "tga_kaydirma.h"
+#include "tga_fx.h"
 
 static float tga_mik_db_lin(float db) {
 	if (db <= -100.0f) return 0.0f;
 	return (float)pow(10.0, db / 20.0);
 }
 
+static unsigned int tga_le32(const unsigned char* p) {
+	return (unsigned int)p[0] | ((unsigned int)p[1] << 8)
+		| ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+}
+static unsigned short tga_le16(const unsigned char* p) {
+	return (unsigned short)((unsigned int)p[0] | ((unsigned int)p[1] << 8));
+}
+
+/* WAV -> FMOD'UN DURTU YANITI (IR) BLOB'U.
+ *
+ * !!! ILK DEGER KANAL SAYISI !!! FMOD'un convolution reverb'u IR'i 16 bit
+ * PCM olarak istiyor ve ONUNDE kanal sayisini bekliyor. Bu oneki olmazsa
+ * FMOD ilk SES ORNEGINI kanal sayisi sanip IR'in boyunu ondan hesapliyor --
+ * gercek bir kayitta o sayi sacma olur ve DSP tamponun disina yuruyur.
+ * (king ayni seyi yapiyor ve notu da orada, king_mixer.h.)
+ *
+ * Okuma BAYT BAYT: dosyadan gelen bir isaretciyi uint32'ye cevirip
+ * dereference etmek hizalanmamis okuma demek (king oyle yapiyor), ve bu
+ * eklenti Linux/ARM icin de derleniyor.
+ *
+ * BICIM: 16/24/32 bit PCM ve 32 bit float. WAVE_FORMAT_EXTENSIBLE (0xFFFE)
+ * de cozuluyor -- gercek olculmus IR dosyalari cogunlukla oyle geliyor ve
+ * onu reddetmek "dosya bozuk" gibi gorunurdu (king yalniz bicim 1'i kabul
+ * ediyor, yani gercek bir IR koleksiyonunun yarisini reddeder). */
+static bool tga_wav_ir(const char* ham, size_t boy, std::vector<short>& cik) {
+	cik.clear();
+	if (!ham || boy < 44) return false;
+	const unsigned char* d = (const unsigned char*)ham;
+	if (std::memcmp(d, "RIFF", 4) != 0 || std::memcmp(d + 8, "WAVE", 4) != 0) return false;
+	int kanal = 0, bit = 0, bicim = 0;
+	const unsigned char* pcm = nullptr;
+	size_t pcm_bayt = 0;
+	size_t pos = 12;
+	while (pos + 8 <= boy) {
+		const unsigned int cboy = tga_le32(d + pos + 4);
+		if (std::memcmp(d + pos, "fmt ", 4) == 0) {
+			if (pos + 8 + 16 > boy) return false;
+			bicim = (int)tga_le16(d + pos + 8);
+			kanal = (int)tga_le16(d + pos + 10);
+			bit = (int)tga_le16(d + pos + 22);
+			/* Uzantinin icindeki alt-bicim etiketi: fmt govdesinin 24.
+			baytinda (GUID'in ilk iki bayti). */
+			if (bicim == 0xFFFE && cboy >= 40 && pos + 8 + 26 <= boy) {
+				bicim = (int)tga_le16(d + pos + 32);
+			}
+		} else if (std::memcmp(d + pos, "data", 4) == 0) {
+			pcm = d + pos + 8;
+			pcm_bayt = cboy;
+			if (pos + 8 + pcm_bayt > boy) pcm_bayt = boy - pos - 8;
+			break;
+		}
+		if (cboy == 0) break;
+		pos += 8 + (size_t)cboy + (cboy & 1u);
+	}
+	if (!pcm || pcm_bayt == 0 || kanal <= 0) return false;
+	if (bit == 16) {
+		const size_t n = pcm_bayt / 2;
+		cik.resize(n);
+		for (size_t i = 0; i < n; i++) cik[i] = (short)tga_le16(pcm + i * 2);
+	} else if (bit == 24) {
+		const size_t n = pcm_bayt / 3;
+		cik.resize(n);
+		for (size_t i = 0; i < n; i++) {
+			const int v = (int)pcm[i * 3] | ((int)pcm[i * 3 + 1] << 8)
+				| ((int)(signed char)pcm[i * 3 + 2] << 16);
+			cik[i] = (short)(v >> 8);
+		}
+	} else if (bit == 32 && bicim == 3) {
+		const size_t n = pcm_bayt / 4;
+		cik.resize(n);
+		for (size_t i = 0; i < n; i++) {
+			const unsigned int u = tga_le32(pcm + i * 4);
+			float f = 0.0f;
+			std::memcpy(&f, &u, 4);
+			if (f > 1.0f) f = 1.0f;
+			if (f < -1.0f) f = -1.0f;
+			cik[i] = (short)(f * 32767.0f);
+		}
+	} else if (bit == 32) {
+		const size_t n = pcm_bayt / 4;
+		cik.resize(n);
+		for (size_t i = 0; i < n; i++) cik[i] = (short)((int)tga_le32(pcm + i * 4) >> 16);
+	} else {
+		return false;
+	}
+	if (cik.empty()) return false;
+	cik.insert(cik.begin(), (short)kanal);
+	return true;
+}
+
 /* KAYDIRAN MIKSERLERIN DEFTERI. Bos oldugu surece tga_update'e bir vektor
 kontrolu kadar: mikser sayisi degil KAYDIRAN mikser sayisi kadar is. Defterden
 dusme uc yoldan oluyor -- kaydirma biter, set_volume onu iptal eder, ya da
 mikser yok olur (yikici) -- cunku defter ham isaretci tutuyor. */
+/* add_sound/remove_sound imzalari icin: govdeleri tga_oyun_api.h-de,
+cunku tga_sound bu baslikdan SONRA tanimli. */
+struct tga_sound;
 struct tga_mixer;
 static void tga_mikser_kay_ekle(tga_mixer* m);
 static void tga_mikser_kay_sil(tga_mixer* m);
@@ -75,6 +171,26 @@ struct tga_mixer {
 	pan kaydirmasi sessizce 3 dB goturur. Ihtiyac dogunca once o duzelecek. */
 	tga_kaydirma vol_kay;
 
+	/* GRUP EFEKTLERI: set_fx'in kendisi tga_fx.h'de, hedef olarak grup
+	veriliyor. Ses tarafiyla AYNI kod -- kimlikler, indeksler, yerinde
+	guncelleme bir kez yazili. */
+	std::vector<tga_fx_kayit> fx;
+
+	/* YANKI TEK SLOT: reverb VEYA convolution, ikisi birden degil.
+	Efekt zincirinden AYRI, cunku set_fx("") butun zinciri temizliyor ve
+	yankinin onunla gitmesi sozlesmeye aykiri olurdu: referans testi 12
+	zinciri temizliyor, 11 yankiyi ayri yonetiyor. */
+	FMOD_DSP* yanki = nullptr;
+	bool yanki_sfx = false;
+	/* FMOD'a verilen IR blob'u YASAMAYA DEVAM ETMELI. */
+	std::vector<short> ir;
+
+	/* IC ICE MIKSER. Doluysa bus'in YERINE geciyor: bu bilerek oyle, cunku
+	cagiran acikca "bunu sunun altina bagla" demis oluyor. Bus yazmak tersine
+	ic ice baglantiyi KALDIRIYOR (set_bus_ad), yoksa bus yazmak sessiz bir
+	no-op olurdu. */
+	tga_mixer* ust_mikser = nullptr;
+
 	void add_ref() { ref++; }
 	void release() { if (--ref <= 0) delete this; }
 
@@ -82,7 +198,23 @@ struct tga_mixer {
 		/* Defter ham isaretci tutuyor: yok olan mikser kendini dusurmezse
 		bir sonraki tga_update sarkan bir isaretciyi okur. */
 		tga_mikser_kay_sil(this);
-		if (grup && g_tga_system && nesil == g_tga_generation) FMOD_ChannelGroup_Release(grup);
+		const bool taze = (g_tga_system && nesil == g_tga_generation);
+		if (taze) {
+			yanki_sil();
+			tga_fx_birak(fx, tga_fx_grup_hedef(grup));
+		} else {
+			/* Motor gitti: tutamaclar sarkiyor, FMOD CAGRILMADAN defterden
+			dusuruluyorlar (tga_sound::close ile ayni kural). */
+			for (size_t i = 0; i < fx.size(); i++) {
+				if (fx[i].dsp) tga_live_dsp_remove(fx[i].dsp);
+			}
+			fx.clear();
+			if (yanki) tga_live_dsp_remove(yanki);
+			yanki = nullptr;
+			yanki_sfx = false;
+			ir.clear();
+		}
+		if (taze && grup) FMOD_ChannelGroup_Release(grup);
 		grup = nullptr;
 	}
 
@@ -113,8 +245,15 @@ struct tga_mixer {
 		/* A group has one parent and AddGroup MOVES it, so this is also how a
 		bus change re-routes an existing mixer. nullptr means the bus group
 		could not be built; the mixer then stays where it is rather than being
-		orphaned onto the master. */
-		FMOD_CHANNELGROUP* ust = tga_bus_group(bus);
+		orphaned onto the master.
+
+		IC ICE MIKSER BUS'IN YERINE GECIYOR. king burada FMOD'un MASTER
+		grubuna baglaniyor (king_mixer.h:110 remove_mixer); bizde master'a
+		baglamak bus agacinin DISINA dusmek demek, yani oyuncunun kaydiricisi,
+		uykunun duck'i ve su suzgeci zincirden cikar -- tga_mikser'in
+		set_bus_ad notu bu tuzagin kendisi. O yuzden ust mikser yoksa KENDI
+		BUS'INA donuyor. */
+		FMOD_CHANNELGROUP* ust = ust_mikser ? ust_mikser->grup_al() : tga_bus_group(bus);
 		if (ust) FMOD_ChannelGroup_AddGroup(ust, grup, false, nullptr);
 	}
 
@@ -122,8 +261,30 @@ struct tga_mixer {
 	mixer before the engine is initialised (the game declares them as globals),
 	and a mixer that never carries a sound should not cost a group. */
 	FMOD_CHANNELGROUP* grup_al() {
+		/* !!! TEMBEL KURULUM BURADA, VE EKSIKLIGI OLCULDU !!! Motor hicbir
+		yerde acikca kurulmuyor: ses tarafinda load/stream/push_memory ucu de
+		ayni satiri tasiyor. Mikser tarafinda YOKTU, yani ilk isi bir mikser
+		islemi olan bir script'te her sey sessizce false donuyordu --
+		set_convolution, set_reverb, set_fx, slide_volume. Olculdu: taze bir
+		mikserde set_convolution iki kez false donuyor, araya bir ses calmak
+		(ki o motoru kuruyor) girince true donuyor. Oyun mikserleri KURESEL
+		olarak tanimladigi icin tam bu durumda. */
+		if (!g_tga_system && !tga_engine_init()) return nullptr;
 		if (!g_tga_system) return nullptr;
-		if (grup && nesil != g_tga_generation) grup = nullptr;
+		if (grup && nesil != g_tga_generation) {
+			/* Motor yeniden kuruldu: grup ve uzerindeki butun DSP'ler
+			sarkiyor. FMOD cagrilmadan defterden dusuruluyorlar, yoksa
+			kapanistaki yoklama olu bir isaretciyi okur. */
+			for (size_t i = 0; i < fx.size(); i++) {
+				if (fx[i].dsp) tga_live_dsp_remove(fx[i].dsp);
+			}
+			fx.clear();
+			if (yanki) tga_live_dsp_remove(yanki);
+			yanki = nullptr;
+			yanki_sfx = false;
+			ir.clear();
+			grup = nullptr;
+		}
 		if (grup) return grup;
 		if (FMOD_System_CreateChannelGroup(g_tga_system, "tg_audio mixer", &grup) != FMOD_OK) {
 			grup = nullptr;
@@ -212,8 +373,12 @@ struct tga_mixer {
 	bool set_bus_ad(const std::string& ad) {
 		const int i = tga_bus_bul(ad);
 		if (i < 0) return false;
-		if (i == bus) return true;
+		if (i == bus && !ust_mikser) return true;
 		bus = i;
+		/* Bus yazmak ic ice baglantiyi KALDIRIYOR: aksi halde bir mikserin
+		bus'ini degistirmek sessiz bir no-op olurdu (ust mikser zinciri
+		bus'in yerine geciyor) ve "yazdim ama olmadi" halini uretirdi. */
+		ust_mikser = nullptr;
 		if (grup) ebeveyne_bagla();
 		return true;
 	}
@@ -222,15 +387,208 @@ struct tga_mixer {
 		return std::string(g_tga_bus[bus].ad);
 	}
 
-	/* Group level effects: not wired yet. Per-sound set_fx is real (tga_fx.h)
-	and covers what the game asks for today; a group variant needs tga_fx to
-	address a ChannelGroup as well as a channel, and nothing calls it yet. */
-	int set_fx(const std::string&, int) { tga_stub_hit("mixer.set_fx"); return -1; }
-	/* Nested mixers: legacy allowed them (AddGroup onto another mixer). Left
-	as a stub because the useful nesting - mixer under BUS - is what set_bus
-	already does, and a tree of script-made groups would need its own cycle
-	check. */
-	bool set_mixer(tga_mixer*) { tga_stub_hit("mixer.set_mixer"); return false; }
+	/* ARTIK SAPLAMA DEGIL: grup efektleri. Butun mantik tga_fx.h'de ve hedef
+	olarak grup veriliyor, yani ses tarafiyla ayni kod kosuyor. */
+	int set_fx(const std::string& spec, int idx) {
+		FMOD_CHANNELGROUP* g = grup_al();
+		if (!g) return -1;
+		return tga_fx_set(fx, tga_fx_grup_hedef(g), spec, idx);
+	}
+
+	/* IC ICE MIKSER: bu mikseri bir baskasinin altina baglar.
+	nullptr verilince kendi bus'ina doner.
+
+	DONGU KONTROLU SART: A'yi B'nin, B'yi A'nin altina baglamak FMOD'un
+	grafiginde bir cevrim yaratir ve mikser ipliginde sonsuz dongu demektir.
+	Aday zincirinin yukarisinda kendimizi goruyorsak istek reddediliyor. */
+	bool dongu_olur(tga_mixer* aday) const {
+		for (tga_mixer* m = aday; m; m = m->ust_mikser) {
+			if (m == this) return true;
+		}
+		return false;
+	}
+	bool set_mixer(tga_mixer* ust) {
+		if (!grup_al()) return false;
+		if (ust == this) return false;
+		if (ust && dongu_olur(ust)) return false;
+		if (ust && !ust->grup_al()) return false;
+		ust_mikser = ust;
+		ebeveyne_bagla();
+		return true;
+	}
+	/* Ebeveyn tarafindan: cocugu bu mikserin altina al / altindan cikar.
+	Cikarmak cocugu KENDI BUS'INA donduruyor, FMOD master'a degil. */
+	bool add_mixer(tga_mixer* cocuk) {
+		if (!cocuk || cocuk == this) return false;
+		return cocuk->set_mixer(this);
+	}
+	bool remove_mixer(tga_mixer* cocuk) {
+		if (!cocuk || cocuk->ust_mikser != this) return false;
+		cocuk->ust_mikser = nullptr;
+		cocuk->ebeveyne_bagla();
+		return true;
+	}
+
+	/* Govdeleri tga_oyun_api.h'de: tga_sound bu baslikdan SONRA tanimli.
+	CANLI KANAL uzerinde cikisiyorlar, yani ses caliyor olmali -- calmayan
+	bir ses icin sound.set_mixer var (king ile ayni ayrim, referans testi
+	11 ikisini de olcuyor). */
+	bool add_sound(tga_sound* s);
+	bool remove_sound(tga_sound* s);
+
+	void yanki_sil() {
+		if (yanki) {
+			if (grup) FMOD_ChannelGroup_RemoveDSP(grup, yanki);
+			tga_live_dsp_remove(yanki);
+			FMOD_DSP_Release(yanki);
+			yanki = nullptr;
+		}
+		yanki_sfx = false;
+		ir.clear();
+	}
+	void remove_reverb() { yanki_sil(); }
+
+	/* ALGORITMIK YANKI, 13 parametre.
+	 *
+	 * PARAMETRE SIRASI IKI AYRI SEY: bu fonksiyonun ARGUMAN sirasi king'in
+	 * (decay, wet, dry, ...) cunku cagiran o imzaya yaziyor; FMOD'un
+	 * PARAMETRE sirasi ise baska ve o tga_fx.h'de yazili. Ikisini burada
+	 * birbirine ceviriyoruz ve cevirme ISI belirtim dizgesi uzerinden
+	 * yapiliyor: boylece SFXREVERB parametre sirasi butun motorda TEK yerde
+	 * kaliyor (reverb fx tipi) -- ikinci bir kopya bir gun sessizce ayrisirdi.
+	 *
+	 * ZATEN TAKILI BIR SFXREVERB VARSA YALNIZ PARAMETRE GUNCELLENIYOR: oyun
+	 * bunu oyuncu bolgede durdugu surece her karede cagiriyor ve DSP'yi her
+	 * karede kurup sokmek canli mikser grafigini saniyede ~50 kez
+	 * degistirmek demek -- citirti, ve yanki kuyrugunun olumu.
+	 *
+	 * GRAFIGE PARAMETRELERDEN SONRA KATILIYOR: taze bir SFXREVERB kendi
+	 * (yuksek) varsayilanlariyla birkac blok kosar ve bolgeye girerken bir
+	 * patlama olarak duyulur. */
+	bool set_reverb(float decay, float wet, float dry, float diffusion, float density,
+		float early_delay, float late_delay, float hf_ref, float hf_ratio,
+		float lsf, float lsg, float hcut, float elm) {
+		FMOD_CHANNELGROUP* g = grup_al();
+		if (!g) return false;
+		char tmp[512];
+		std::snprintf(tmp, sizeof(tmp),
+			"reverb:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g",
+			decay, early_delay, late_delay, hf_ref, hf_ratio, diffusion, density,
+			lsf, lsg, hcut, elm, wet, dry);
+		std::vector<std::string> a = tga_fx_bol(std::string(tmp));
+		const bool taze = (!yanki || !yanki_sfx);
+		if (taze) {
+			yanki_sil();
+			if (FMOD_System_CreateDSPByType(g_tga_system, FMOD_DSP_TYPE_SFXREVERB, &yanki) != FMOD_OK) {
+				yanki = nullptr;
+				return false;
+			}
+			yanki_sfx = true;
+		}
+		tga_fx_param_uygula(yanki, "reverb", a, 0);
+		if (taze) {
+			if (FMOD_ChannelGroup_AddDSP(g, FMOD_CHANNELCONTROL_DSP_TAIL, yanki) != FMOD_OK) {
+				FMOD_DSP_Release(yanki);
+				yanki = nullptr;
+				yanki_sfx = false;
+				return false;
+			}
+			tga_live_dsp_add_grup(yanki, g);
+		}
+		return true;
+	}
+
+	/* ONAYARLAR. Sayilar king'den ALINDI bilerek: bunlar dogruluk degil
+	ZEVK, ve king'e karsi yazilmis bir oyun ayni odayi duymali. */
+	bool set_reverb_preset(const std::string& ad, float wet, float dry) {
+		if (ad == "room")       return set_reverb(400,  wet, dry, 80,  60,  5,  10, 5000, 50, 250,   0, 8000, 60);
+		if (ad == "hall")       return set_reverb(2500, wet, dry, 100, 100, 10, 30, 5000, 60, 250,   0, 6000, 50);
+		if (ad == "cave")       return set_reverb(4000, wet, dry, 60,  80,  15, 50, 3000, 40, 200,   0, 4000, 40);
+		if (ad == "bathroom")   return set_reverb(1200, wet, dry, 90,  90,  3,  8,  6000, 70, 300,   0, 9000, 70);
+		if (ad == "arena")      return set_reverb(5000, wet, dry, 100, 100, 20, 60, 4000, 50, 200,   0, 5000, 30);
+		if (ad == "hangar")     return set_reverb(8000, wet, dry, 80,  100, 25, 80, 3000, 30, 150,   0, 3500, 25);
+		if (ad == "forest")     return set_reverb(1500, wet, dry, 40,  30,  50, 80, 2000, 20, 150, -10, 3000, 80);
+		if (ad == "tunnel")     return set_reverb(3000, wet, dry, 50,  70,  10, 40, 4000, 45, 250,   0, 5000, 45);
+		if (ad == "underwater") return set_reverb(2000, wet, dry, 70,  90,  5,  15, 1500, 80, 100,   0, 2000, 50);
+		/* Bilinmeyen ad REDDEDILIYOR ve yanki OLDUGU GIBI KALIYOR: sessizce
+		bir sey secmek ya da yankiyi kaldirmak, yazim hatasini "oda yanlis
+		duyuluyor" diye kulakla aranan bir kusura cevirirdi. */
+		return false;
+	}
+
+	/* DURTU YANITIYLA YANKI (convolution). Algoritmik yankiyla AYNI SLOT:
+	ikisi birden takili olamaz (king de oyle). CPU'su algoritmik yankidan
+	belirgin pahali ve maliyet IR'in boyuyla buyuyor -- sinir koymadim,
+	cunku IR'i secen cagiran ve FMOD onu kendi parcaliyor; ama bu bir
+	OLCULMEMIS sinir. */
+	bool yanki_ir_kur(float wet, float dry, bool linked) {
+		FMOD_CHANNELGROUP* g = grup_al();
+		if (!g || ir.empty()) return false;
+		yanki_sil_ir_koru();
+		if (FMOD_System_CreateDSPByType(g_tga_system, FMOD_DSP_TYPE_CONVOLUTIONREVERB, &yanki) != FMOD_OK) {
+			yanki = nullptr;
+			return false;
+		}
+		if (FMOD_DSP_SetParameterData(yanki, FMOD_DSP_CONVOLUTION_REVERB_PARAM_IR,
+			ir.data(), (unsigned int)(ir.size() * sizeof(short))) != FMOD_OK) {
+			FMOD_DSP_Release(yanki);
+			yanki = nullptr;
+			return false;
+		}
+		FMOD_DSP_SetParameterFloat(yanki, FMOD_DSP_CONVOLUTION_REVERB_PARAM_WET, wet);
+		FMOD_DSP_SetParameterFloat(yanki, FMOD_DSP_CONVOLUTION_REVERB_PARAM_DRY, dry);
+		FMOD_DSP_SetParameterBool(yanki, FMOD_DSP_CONVOLUTION_REVERB_PARAM_LINKED, linked);
+		if (FMOD_ChannelGroup_AddDSP(g, FMOD_CHANNELCONTROL_DSP_TAIL, yanki) != FMOD_OK) {
+			FMOD_DSP_Release(yanki);
+			yanki = nullptr;
+			return false;
+		}
+		tga_live_dsp_add_grup(yanki, g);
+		return true;
+	}
+	/* yanki_sil IR'i de temizliyor; burada IR az once dolduruldu, o yuzden
+	yalniz DSP sokuluyor. */
+	void yanki_sil_ir_koru() {
+		if (yanki) {
+			if (grup) FMOD_ChannelGroup_RemoveDSP(grup, yanki);
+			tga_live_dsp_remove(yanki);
+			FMOD_DSP_Release(yanki);
+			yanki = nullptr;
+		}
+		yanki_sfx = false;
+	}
+
+	bool set_convolution(const std::string& dosya, float wet, float dry, bool linked) {
+		if (!grup_al()) return false;
+		std::FILE* f = std::fopen(dosya.c_str(), "rb");
+		if (!f) return false;
+		std::fseek(f, 0, SEEK_END);
+		const long boy = std::ftell(f);
+		std::fseek(f, 0, SEEK_SET);
+		if (boy <= 0) { std::fclose(f); return false; }
+		std::string ham((size_t)boy, '\0');
+		const size_t okunan = std::fread(&ham[0], 1, (size_t)boy, f);
+		std::fclose(f);
+		if (okunan != (size_t)boy) return false;
+		std::vector<short> yeni_ir;
+		if (!tga_wav_ir(ham.data(), ham.size(), yeni_ir)) return false;
+		ir.swap(yeni_ir);
+		return yanki_ir_kur(wet, dry, linked);
+	}
+
+	/* PAKETTEN: oyunun sesleri sifreli bir pakette duruyor, yani oyun ici
+	bir convolution ancak bu yoldan mumkun. tga_pack_base::oku cozmeyi de
+	yapiyor, bu yuzden iki paket tipinin ikisi de buraya gelebiliyor. */
+	bool set_convolution_pack(const std::string& ad, tga_pack_base* paket,
+		float wet, float dry, bool linked) {
+		if (!paket || !grup_al()) return false;
+		std::vector<char> ham;
+		if (!paket->oku(ad, ham) || ham.empty()) return false;
+		std::vector<short> yeni_ir;
+		if (!tga_wav_ir(ham.data(), ham.size(), yeni_ir)) return false;
+		ir.swap(yeni_ir);
+		return yanki_ir_kur(wet, dry, linked);
+	}
 	/* See the header note: these two stay stubs on purpose. */
 	void set_hrtf(bool) { tga_stub_hit("mixer.set_hrtf"); }
 	bool set_position(float, float, float, float, float, float) {

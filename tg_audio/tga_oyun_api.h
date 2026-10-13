@@ -306,6 +306,47 @@ static int tga_oyun_set_fx(tga_sound* s, const std::string& spec, int idx) {
 	return s ? s->set_fx(spec, idx) : -1;
 }
 
+/* MIKSERE SES EKLE / CIKAR -- govdeleri burada cunku tga_mixer tga_sound'dan
+ONCE tanimli.
+ *
+ * CANLI KANAL SARTI king'in ayrimi ve referans testi 11 onu olcuyor:
+ * add_sound calmayan bir sesde false donuyor, calmayan ses icin
+ * sound.set_mixer var. Sebebi FMOD: bir kanalin grubunu degistirmek kanal
+ * gerektiriyor, grup ise sesin KAYITLI yonlendirmesi.
+ *
+ * KING'DEN FARK: king yalnizca canli kanalin grubunu degistiriyor, sesin
+ * kayitli mikserine dokunmuyor -- yani o ses bir daha caldiginda sessizce
+ * ESKI yerine donuyor ve "bazen reverb'e girmiyor" gibi gorunur. Burada
+ * ikisi birlikte yaziliyor: kayitli yonlendirme de, canli kanal da.
+ *
+ * CIKARMAK sesi KENDI BUS'INA donduruyor, FMOD master'a degil: master bus
+ * agacinin disi demek, yani oyuncunun kaydiricisi ve duck zincirden cikar. */
+bool tga_mixer::add_sound(tga_sound* s) {
+	if (!s || !grup_al()) return false;
+	/* Calmayan ses REDDEDILIYOR (king ile ayni): kanal yoksa tasinacak bir
+	sey de yok. */
+	if (!s->playing() && !s->paused()) return false;
+	return s->set_mixer(this);
+}
+
+bool tga_mixer::remove_sound(tga_sound* s) {
+	if (!s) return false;
+	if (!s->playing() && !s->paused()) return false;
+	if (s->mikser != this) return false;
+	return s->set_mixer(nullptr);
+}
+
+/* Paket tipleri script'te ayri tipler, govde ise ikisinde de ayni
+(tga_pack_base::oku cozmeyi yapiyor). */
+static bool tga_mikser_conv_kp(tga_mixer* m, const std::string& ad, tga_mapk_pack* p,
+	float wet, float dry, bool linked) {
+	return m ? m->set_convolution_pack(ad, p, wet, dry, linked) : false;
+}
+static bool tga_mikser_conv_vp(tga_mixer* m, const std::string& ad, tga_virtual_pack* p,
+	float wet, float dry, bool linked) {
+	return m ? m->set_convolution_pack(ad, p, wet, dry, linked) : false;
+}
+
 /* MOTOR KULLANILABILIR MI (king: SOUND_AVAILABLE).
 
 Tembel kurulum yapiyor ve SONUCU bildiriyor, cunku bu sorunun tek

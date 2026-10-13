@@ -244,7 +244,11 @@ static void tga_pause_iptal(FMOD_CHANNEL* ch) {
  * thread as well (same thread id across every route, zero on another), so
  * this list needs no synchronisation - and that measurement is also what
  * makes an effect pool possible without a lock. */
-struct tga_live_dsp { FMOD_DSP* dsp; FMOD_CHANNEL* ch; };
+/* Bir DSP ya bir KANALA ya bir GRUBA takili. Ikisi de tutuluyor cunku
+kapanista AYIRMA SIRASI onemli (asagidaki olcum notu): grup efektleri
+ayrilmadan birakilirsa FMOD onlari grafikte tutuyor ve yikimi
+System_Close icine kaciriyor. */
+struct tga_live_dsp { FMOD_DSP* dsp; FMOD_CHANNEL* ch; FMOD_CHANNELGROUP* grup; };
 static std::vector<tga_live_dsp> g_tga_live_dsps;
 
 static unsigned int g_tga_live_at_shutdown = 0;
@@ -252,7 +256,10 @@ static unsigned int tga_live_at_shutdown() { return g_tga_live_at_shutdown; }
 static unsigned int tga_live_now() { return (unsigned int)g_tga_live_dsps.size(); }
 
 static void tga_live_dsp_add(FMOD_DSP* d, FMOD_CHANNEL* c) {
-	if (d) g_tga_live_dsps.push_back(tga_live_dsp{ d, c });
+	if (d) g_tga_live_dsps.push_back(tga_live_dsp{ d, c, nullptr });
+}
+static void tga_live_dsp_add_grup(FMOD_DSP* d, FMOD_CHANNELGROUP* g) {
+	if (d) g_tga_live_dsps.push_back(tga_live_dsp{ d, nullptr, g });
 }
 static void tga_live_dsp_remove(FMOD_DSP* d) {
 	if (!d) return;
@@ -914,6 +921,9 @@ static void tga_engine_shutdown() {
 		if (g_tga_live_dsps[i].ch) FMOD_Channel_Stop(g_tga_live_dsps[i].ch);
 		if (g_tga_live_dsps[i].ch && g_tga_live_dsps[i].dsp)
 			FMOD_Channel_RemoveDSP(g_tga_live_dsps[i].ch, g_tga_live_dsps[i].dsp);
+		/* Grup efektleri icin de ayni sira: once grafikten cikar, sonra birak. */
+		if (g_tga_live_dsps[i].grup && g_tga_live_dsps[i].dsp)
+			FMOD_ChannelGroup_RemoveDSP(g_tga_live_dsps[i].grup, g_tga_live_dsps[i].dsp);
 		if (g_tga_live_dsps[i].dsp) FMOD_DSP_Release(g_tga_live_dsps[i].dsp);
 	}
 	g_tga_live_dsps.clear();
