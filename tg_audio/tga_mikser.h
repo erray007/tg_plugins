@@ -150,6 +150,10 @@ mikser yok olur (yikici) -- cunku defter ham isaretci tutuyor. */
 cunku tga_sound bu baslikdan SONRA tanimli. */
 struct tga_sound;
 struct tga_mixer;
+/* Govdeleri tga_oyun_api.h'de (tga_sound oradan sonra tam tanimli). Uye
+defterini tga_sound::set_mixer ve yikicisi tutuyor. */
+static void tga_mikser_uye_ekle(tga_mixer* m, tga_sound* s);
+static void tga_mikser_uye_sil(tga_mixer* m, tga_sound* s);
 static void tga_mikser_kay_ekle(tga_mixer* m);
 static void tga_mikser_kay_sil(tga_mixer* m);
 
@@ -191,6 +195,23 @@ struct tga_mixer {
 	no-op olurdu. */
 	tga_mixer* ust_mikser = nullptr;
 
+	/* UYELER: bu mikserin icine yonlendirilmis sesler.
+	 *
+	 * Ses -> mikser yonu zaten vardi (tga_sound::mikser); bu ters yon
+	 * set_position ve set_hrtf icin gerekli, cunku ikisi uyelerin KENDI kanal
+	 * spatializer'ina yaziyor. Defteri tga_sound tutuyor (set_mixer ve
+	 * yikici), ham isaretci oldugu icin ses yok olurken kendini dusurmek
+	 * ZORUNDA -- kaydirma defterindeki ayni kural. */
+	std::vector<tga_sound*> uyeler;
+
+	/* MIKSERIN KONUM VE HRTF NIYETI. Sonradan katilan bir ses bunu DEVRALIYOR
+	(set_mixer uyguluyor), cunku bir mikser handle'inin isi tam bu: radyo
+	istasyonuna yeni parca girdiginde o da dogru yerden duyulmali. */
+	bool konum_var = false;
+	float k_lx = 0, k_ly = 0, k_lz = 0, k_sx = 0, k_sy = 0, k_sz = 0, k_rot = 0;
+	bool hrtf_var = false;
+	bool hrtf_deger = true;
+
 	void add_ref() { ref++; }
 	void release() { if (--ref <= 0) delete this; }
 
@@ -198,6 +219,11 @@ struct tga_mixer {
 		/* Defter ham isaretci tutuyor: yok olan mikser kendini dusurmezse
 		bir sonraki tga_update sarkan bir isaretciyi okur. */
 		tga_mikser_kay_sil(this);
+		/* Uye defteri de ham isaretci. Mikser yok olurken uyeler kalmis
+		olamaz: ses mikseri add_ref ile tutuyor, yani son uye gidene kadar
+		mikser yok olmaz. Defter yine de bosaltiliyor -- bir gun o sahiplik
+		degisirse burasi sessizce sarkan isaretci tasimasin. */
+		uyeler.clear();
 		const bool taze = (g_tga_system && nesil == g_tga_generation);
 		if (taze) {
 			yanki_sil();
@@ -589,12 +615,32 @@ struct tga_mixer {
 		ir.swap(yeni_ir);
 		return yanki_ir_kur(wet, dry, linked);
 	}
-	/* See the header note: these two stay stubs on purpose. */
-	void set_hrtf(bool) { tga_stub_hit("mixer.set_hrtf"); }
-	bool set_position(float, float, float, float, float, float) {
-		tga_stub_hit("mixer.set_position");
-		return false;
-	}
+	/* ARTIK SAPLAMA DEGIL, AMA KING'IN YOLUYLA DEGIL.
+	 *
+	 * Bu dosyanin basligindaki gerekce duruyor: grup uzerinde IKINCI bir
+	 * spatializer, ayni is icin ikinci mekanizma demek ve bu projenin en
+	 * pahali hata sinifi (per-ses HRTF'in pan yasasiyla kavgasi, motor-yerel
+	 * ile dunya duvar koordinatlari). O yuzden mikser kendi HRTF DSP'sini
+	 * TASIMIYOR; konumu ve HRTF anahtarini UYELERININ kendi kanal
+	 * spatializer'ina yayiyor. Mekanizma bir tane kaliyor.
+	 *
+	 * AKUSTIK OLARAK BIREBIR AYNI: binaural suzgec DOGRUSAL, yani once
+	 * toplayip suzmek ile once suzup toplamak ayni sonucu verir. Degisen tek
+	 * sey maliyet -- king'in grup gecisi N ses icin BIR HRTF pasosu, bizde N
+	 * paso. Mikserler elle tutulur sayida ses tasiyor (bir radyo istasyonu,
+	 * bir konusmacinin sesi), o yuzden bu takas kabul edildi; bir gun bir
+	 * mikser onlarca ses tasirsa grup pasosunu OLCMEK gerekir.
+	 *
+	 * USTUNE KING'IN YAPAMADIGI BIR SEY: king'de bir uye ayrica kendi basina
+	 * set_position cagirirsa grup pasosu ve kanal pasosu UST USTE biniyor,
+	 * yani ses iki kez spatialize oluyor. Burada oyle bir durum yok; kural
+	 * basit: SON YAZAN KAZANIR.
+	 *
+	 * Govdeler tga_oyun_api.h'de, cunku ikisi de tga_sound'un icine yaziyor
+	 * ve o tip bu baslikdan sonra tanimli. */
+	void set_hrtf(bool acik = true);
+	bool set_position(float lx, float ly, float lz,
+		float sx, float sy, float sz, float rotation = 0.0f);
 };
 
 static std::vector<tga_mixer*> g_tga_kay_mikserler;

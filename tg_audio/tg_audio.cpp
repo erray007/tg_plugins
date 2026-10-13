@@ -259,7 +259,10 @@ plugin_main(nvgt_plugin_shared* shared) {
 	data type" diye DUSUYOR (olculdu). */
 	e->RegisterObjectMethod("mixer", "bool set_convolution(const string &in, float wet = 0.0, float dry = 0.0, bool linked = false)", asMETHOD(tga_mixer, set_convolution), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "void set_hrtf(bool = true)", asMETHOD(tga_mixer, set_hrtf), asCALL_THISCALL);
-	e->RegisterObjectMethod("mixer", "bool set_position(float, float, float, float, float, float)", asMETHOD(tga_mixer, set_position), asCALL_THISCALL);
+	/* king'in imzasi yedi float (alti koordinat + rotasyon); bizdeki alti
+	kalmisti ve kimse cagirmadigi icin genisletildi. Varsayilanli yedinci,
+	eski alti parametreli cagrilari da kabul ediyor. */
+	e->RegisterObjectMethod("mixer", "bool set_position(float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, float rotation = 0.0)", asMETHOD(tga_mixer, set_position), asCALL_THISCALL);
 
 	/* ---- packs, real ----
 

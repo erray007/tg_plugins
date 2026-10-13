@@ -166,7 +166,11 @@ struct tga_sound {
 
 	~tga_sound() {
 		tga_kaydirma_kayit_sil(this);
-		if (mikser) { mikser->release(); mikser = nullptr; }
+		if (mikser) {
+			tga_mikser_uye_sil(mikser, this);
+			mikser->release();
+			mikser = nullptr;
+		}
 		/* close() normally takes this; here for the path where a sound is
 		destroyed without one. */
 		if (akis) { delete akis; akis = nullptr; }
@@ -431,6 +435,12 @@ struct tga_sound {
 	bool set_mixer(tga_mixer* m) {
 		if (m == mikser) return true;
 		if (m) m->add_ref();
+		/* UYE DEFTERI: mikser uyelerini bilmek ZORUNDA, cunku set_position ve
+		set_hrtf onlarin kendi spatializer'ina yaziyor. Eski mikserden cikip
+		yenisine giriliyor; add_ref'ten SONRA ve release'den ONCE, yani arada
+		mikser bir an sahipsiz kalmiyor. */
+		if (mikser) tga_mikser_uye_sil(mikser, this);
+		if (m) tga_mikser_uye_ekle(m, this);
 		if (mikser) mikser->release();
 		mikser = m;
 		/* A sound that is already playing moves, so set_mixer works before

@@ -446,6 +446,79 @@ static void tga_oyun_sound_set_hrtf(tga_sound* s, bool v) {
 	if (s && s->space) s->space->hrtf.store(v, std::memory_order_relaxed);
 }
 
+/* Govdesi tga_uyum.h-de ve o baslik bundan SONRA geliyor; mikserin yayini
+onu cagiriyor cunku konum yazmanin BUTUN isi (kuresel dinleyici, kaynak
+konumu, pan/volume adimlari, okluzyon sorgusu) orada TEK yerde duruyor --
+ikinci bir kopya cikarmak ayni hesabi iki yere yazmak olurdu. */
+static bool tga_sound_set_position9(tga_sound* s,
+	float lx, float ly, float lz, float sx, float sy, float sz,
+	float rotation, float pan_step, float volume_step);
+
+/* ---- MIKSERIN UYE DEFTERI VE YAYINI ----
+ *
+ * Gerekce tga_mikser.h'de: mikser kendi spatializer'ini TASIMIYOR, konumu ve
+ * HRTF anahtarini uyelerinin KENDI kanal spatializer'ina yayiyor. Govdeler
+ * burada cunku ikisi de tga_sound'un icine yaziyor. */
+static void tga_mikser_uye_ekle(tga_mixer* m, tga_sound* s) {
+	if (!m || !s) return;
+	for (size_t i = 0; i < m->uyeler.size(); i++) {
+		if (m->uyeler[i] == s) return;
+	}
+	m->uyeler.push_back(s);
+	/* SONRADAN KATILAN DEVRALIYOR: mikserin niyeti varsa yeni uye hemen
+	oraya oturuyor. Bir radyo istasyonuna yeni parca girdiginde onun da
+	dogru yerden duyulmasi, bir mikser handle'inin isinin ta kendisi. */
+	if (m->hrtf_var && s->space) {
+		s->space->hrtf.store(m->hrtf_deger, std::memory_order_relaxed);
+	}
+	if (m->konum_var) {
+		tga_sound_set_position9(s, m->k_lx, m->k_ly, m->k_lz,
+			m->k_sx, m->k_sy, m->k_sz, m->k_rot, 1.0f, 1.0f);
+	}
+}
+
+static void tga_mikser_uye_sil(tga_mixer* m, tga_sound* s) {
+	if (!m) return;
+	for (size_t i = 0; i < m->uyeler.size(); i++) {
+		if (m->uyeler[i] == s) {
+			m->uyeler.erase(m->uyeler.begin() + i);
+			return;
+		}
+	}
+	/* Cikan ses KONUMSUZLASTIRILMIYOR: son yazan kazanir kurali, ve bir sesi
+	mikserden almak onu bulundugu yerden koparmak demek degil. */
+}
+
+void tga_mixer::set_hrtf(bool acik) {
+	hrtf_var = true;
+	hrtf_deger = acik;
+	for (size_t i = 0; i < uyeler.size(); i++) {
+		if (uyeler[i] && uyeler[i]->space) {
+			uyeler[i]->space->hrtf.store(acik, std::memory_order_relaxed);
+		}
+	}
+}
+
+bool tga_mixer::set_position(float lx, float ly, float lz,
+	float sx, float sy, float sz, float rotation) {
+	konum_var = true;
+	k_lx = lx; k_ly = ly; k_lz = lz;
+	k_sx = sx; k_sy = sy; k_sz = sz; k_rot = rotation;
+	/* Dinleyici KURESEL (tga_set_listener), yani bir kez yazilmasi yeterdi --
+	ama set_position9 onu her uye icin yeniden yaziyor ve ayni degeri yazmak
+	bedava. Kaynak konumu ve okluzyon uye basina, cunku zaten uyenin kendi
+	anlik goruntusunde duruyor.
+	Donus her zaman true: niyet saklaniyor ve SONRADAN katilan uyeler de
+	devraliyor, yani "hic uye yok" bir basarisizlik degil. */
+	for (size_t i = 0; i < uyeler.size(); i++) {
+		if (uyeler[i]) {
+			tga_sound_set_position9(uyeler[i], lx, ly, lz, sx, sy, sz,
+				rotation, 1.0f, 1.0f);
+		}
+	}
+	return true;
+}
+
 /* ARTIK SAPLAMA DEGIL: ses sohbetinin son halkasi. Govde tga_sound
 icinde, gerekce tga_push.h'de. */
 static bool tga_oyun_push_memory(tga_sound* s, const std::string& veri, bool sifirla,
