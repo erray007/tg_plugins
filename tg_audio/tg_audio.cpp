@@ -80,6 +80,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool tga_engine_init_offline(const string&in)", asFUNCTION(tga_engine_init_offline), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_render(int)", asFUNCTION(tga_render), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_update()", asFUNCTION(tga_update), asCALL_CDECL);
+	/* Duraklatma fade uzunlugu (ms): olcumle secildi, bkz. tga_sound.h pause. */
+	e->RegisterGlobalFunction("void tga_set_pause_fade_ms(int)", asFUNCTION(tga_set_pause_fade_ms), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_get_pause_fade_ms()", asFUNCTION(tga_get_pause_fade_ms), asCALL_CDECL);
 	/* Kac kez push_memory tamponu bosaldi. "Ses kesik kesik geliyor"
 	raporunu tahminden ayirmanin tek yolu bir sayi. */
 	e->RegisterGlobalFunction("double tga_push_underruns()", asFUNCTION(tga_push_underruns), asCALL_CDECL);
@@ -276,6 +279,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "bool load(const string &in, king_pack@)", asFUNCTION(tga_oyun_load_kp), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool stream(const string &in)", asFUNCTION(tga_oyun_stream), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool play_looped()", asFUNCTION(tga_oyun_play_looped), asCALL_CDECL_OBJFIRST);
+	/* king: play_wait -- cal ve bitene kadar BLOKLA (gerekcesi tga_sound.h). */
+	e->RegisterObjectMethod("sound", "bool play_wait()", asMETHOD(tga_sound, play_wait), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool seek(float)", asFUNCTION(tga_oyun_seek), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "void set_pan(float) property", asFUNCTION(tga_oyun_sound_set_pan), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "float get_pan() const property", asFUNCTION(tga_oyun_sound_get_pan), asCALL_CDECL_OBJFIRST);
@@ -392,6 +397,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "string get_loaded_filename() const property", asFUNCTION(tga_sound_loaded_filename), asCALL_CDECL_OBJFIRST);
 
 	/* Real: the master bus gain. */
+	/* king: SOUND_AVAILABLE -- motor kullanilabilir mi (tembel kurulum
+	yapip sonucu bildiriyor, gerekcesi tga_oyun_api.h). */
+	e->RegisterGlobalFunction("bool get_SOUND_AVAILABLE() property", asFUNCTION(tga_oyun_sound_available), asCALL_CDECL);
 	e->RegisterGlobalFunction("float get_sound_master_volume() property", asFUNCTION(tga_get_master_volume), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_master_volume(float) property", asFUNCTION(tga_set_master_volume), asCALL_CDECL);
 

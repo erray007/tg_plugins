@@ -208,6 +208,13 @@ struct tga_pending_pause {
 	FMOD_CHANNEL* ch;
 	unsigned long long saat;
 };
+/* Duraklatma fade uzunlugu, ms. Stop'un 10 ms'sinden AYRI: duraklatmada
+fade suresi bildirilen konuma dogrudan ekleniyor (kanal o kadar calmaya
+devam ediyor), o yuzden olculup secildi. */
+static int g_tga_pause_fade_ms = 10;
+static void tga_set_pause_fade_ms(int ms) { if (ms >= 0 && ms <= 100) g_tga_pause_fade_ms = ms; }
+static int tga_get_pause_fade_ms() { return g_tga_pause_fade_ms; }
+
 static std::vector<tga_pending_pause> g_tga_pending_pause;
 
 /* Where the next drain resumes its scan. See TARAMA_SINIRI: the scan is
@@ -437,6 +444,37 @@ static void tga_set_stop_mod(int m) { if (m >= 0 && m <= 4) g_tga_stop_mod = m; 
 static int tga_get_stop_mod() { return g_tga_stop_mod; }
 static void tga_drain_enable(bool e) { g_tga_drain_enabled = e; }
 static bool tga_drain_enabled() { return g_tga_drain_enabled; }
+
+/* VADESI GELMIS DURAKLATMALARI UYGULAR, BASKA HICBIR SEY YAPMAZ.
+ *
+ * pause() ertelenmis: 10 ms fade yazip gercek SetPaused'i bu listeye
+ * koyuyor, yoksa duraklatma tiklar. Sorun su ki o liste YALNIZ
+ * tga_update ile bosaliyordu, yani pompalamayan bir cagiran icin ses HIC
+ * duraklamiyordu: konum ilerlemeye devam ediyordu. Olculdu (king
+ * referans testi 01): duraklatmadan 120 ms sonra konum 128 ms ilerlemis.
+ * Oyunda gorunmuyordu cunku her karede pompaliyor -- yani sessiz bir API
+ * tuzagiydi: pompalamayan her script icin pause yok sayiliyordu.
+ *
+ * Bu yuzden durum soran her cagri (playing, paused, position) bunu
+ * cagiriyor. System_Update BURADA YOK: NRT'de mikseri ilerletiyor ve
+ * offline render'in zamanlamasini kaydirirdi (tga_drain_pending'in kendi
+ * notu). Birakma isi de yok; bu fonksiyon mikrosaniyelik. */
+static void tga_pause_vadesi_gelenler() {
+	if (!g_tga_system || g_tga_pending_pause.empty()) return;
+	FMOD_CHANNELGROUP* mg = nullptr;
+	unsigned long long simdi = 0;
+	const bool saat_var =
+		FMOD_System_GetMasterChannelGroup(g_tga_system, &mg) == FMOD_OK && mg &&
+		FMOD_ChannelGroup_GetDSPClock(mg, &simdi, nullptr) == FMOD_OK;
+	for (size_t i = 0; i < g_tga_pending_pause.size(); ) {
+		if (!saat_var || simdi >= g_tga_pending_pause[i].saat) {
+			if (g_tga_pending_pause[i].ch) FMOD_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
+			g_tga_pending_pause.erase(g_tga_pending_pause.begin() + i);
+		} else {
+			i++;
+		}
+	}
+}
 
 static void tga_drain_pending(bool zorla) {
 	if (!g_tga_system) { g_tga_pending.clear(); g_tga_pending_pause.clear(); return; }

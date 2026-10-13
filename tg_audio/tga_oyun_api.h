@@ -290,6 +290,18 @@ static int tga_oyun_set_fx(tga_sound* s, const std::string& spec, int idx) {
 	return s ? s->set_fx(spec, idx) : -1;
 }
 
+/* MOTOR KULLANILABILIR MI (king: SOUND_AVAILABLE).
+
+Tembel kurulum yapiyor ve SONUCU bildiriyor, cunku bu sorunun tek
+anlamli cevabi bu: oyun hicbir yerde init cagirmiyor (load/stream/
+push_memory hepsi ayni satiri tasiyor), yani "henuz kurulmadi" ile
+"kurulamaz" ancak denenerek ayrilir. Ses cihazi olmayan bir makinede
+false doner ve cagiran sesten vazgecebilir. */
+static bool tga_oyun_sound_available() {
+	if (!g_tga_system) tga_engine_init();
+	return g_tga_system != nullptr;
+}
+
 /* ARTIK SAPLAMA DEGIL: sesi mikserin grubuna tasiyor, mikser de bus'in
 cocugu oldugu icin oyuncunun kaydiricisi ve uykunun duck'i zincirde
 kaliyor. Gerekce ve olculen sinirlar tga_mikser.h'de. */

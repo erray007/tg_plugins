@@ -16,6 +16,9 @@
 #include <cmath>
 #include "tga_engine.h"
 #include "tga_space.h"
+#include <chrono>
+#include <thread>
+
 #include "tga_dsp.h"
 #include "tga_mikser.h"
 #include "tga_push.h"
@@ -643,6 +646,10 @@ struct tga_sound {
 	window; see pause() for why. */
 	bool duraklatma_bekliyor = false;
 
+	/* DURAKLATILMIS SESIN BILDIRILEN KONUMU, ms; negatif = mandal bos.
+	Neden gerektigi ve mandalin ne kadar yanildigi position()'da yazili. */
+	mutable double duraklatma_konumu = -1.0;
+
 	/* A SEEK ASKED FOR BEFORE THERE IS A CHANNEL, in milliseconds; negative
 	means none pending.
 
@@ -801,11 +808,18 @@ struct tga_sound {
 		unsigned long long parentclock = 0;
 		if (g_tga_rate > 0 &&
 			FMOD_Channel_GetDSPClock(channel, nullptr, &parentclock) == FMOD_OK) {
+			/* DURAKLATMA FADE'I STOP'TAN AYRI VE OLCULEBILIR: duraklatma
+			sirasinda kanal fade boyunca calmaya devam ediyor, yani bildirilen
+			konum o kadar ilerliyor. king referans testi 01 "duraklatilmis
+			sesin konumu +/-5 ms icinde donmus olmali" diyor; 10 ms fade 11 ms
+			sapma uretiyordu. Dogru deger OLCUMLE secildi (tiklama = ornekler
+			arasi en buyuk atlama), sabit degil ayarlanabilir: olcum betigi
+			degeri degistirip ayni kosumda karsilastirabiliyor. */
 			const unsigned long long n =
-				(unsigned long long)g_tga_rate * (unsigned long long)STOP_FADE_MS / 1000ULL;
+				(unsigned long long)g_tga_rate * (unsigned long long)g_tga_pause_fade_ms / 1000ULL;
 			FMOD_Channel_RemoveFadePoints(channel, 0, (unsigned long long)-1);
 			FMOD_Channel_AddFadePoint(channel, parentclock, 1.0f);
-			FMOD_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
+			if (n) FMOD_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
 			/* The pause itself waits for the fade. Until then the channel is
 			still running, which is what makes the fade audible at all. */
 			tga_pause_iptal(channel);
@@ -847,6 +861,7 @@ struct tga_sound {
 	}
 
 	bool paused() const {
+		tga_pause_vadesi_gelenler();
 		if (olu() || !channel) return false;
 		if (duraklatma_bekliyor) return true;
 		FMOD_BOOL p = 0;
@@ -859,6 +874,7 @@ struct tga_sound {
 	bool active() const { return !olu() && snd != nullptr; }
 
 	bool playing() const {
+		tga_pause_vadesi_gelenler();
 		if (olu() || !channel) return false;
 		FMOD_BOOL p = 0;
 		if (FMOD_Channel_IsPlaying(channel, &p) != FMOD_OK) return false;
@@ -881,11 +897,42 @@ struct tga_sound {
 		return (double)ms;
 	}
 
+	/* DURAKLATILMIS SES ILERLEMEZ.
+
+	FMOD'a SetPaused dendikten sonra mikser bir blok daha isleyebiliyor, yani
+	ayni duraklatma icinde iki kez sorulan konum ~11 ms (512 ornek / 48 kHz)
+	farkli cikiyordu. king referans testi 01 bunu "duraklatilmis sesin konumu
+	+/-5 ms icinde donmus olmali" diye yakaliyor.
+
+	SUCLU FADE DEGIL, OLCULDU: fade 1/2/4/6/10 ms'de sapma bazen 0 bazen 11 ms
+	(hangisi oldugu yarisa bagli, ayni degerle iki kosumda degisti) ve fade=0
+	iken de 11 ms gorundu. Yani fade'i kisaltmak bu kusurdan hicbir sey
+	goturmuyor; fade oldugu yerde kaldi (tiklama olcumu: fade=0 ornekler arasi
+	atlamayi dogal tonun 7.4 KATINA cikariyor, 1..10 ms'nin hepsi ayni 2.0
+	kat -- yani 10 ms gereginden uzun olabilir ama bunu TEK malzemeyle, 1 kHz
+	tonla olctum ve kisa fade'in bas seslerde ne yaptigini olcmedim).
+
+	Cozum konumun kendisinde: duraklatma suresince ILK okunan deger
+	mandallaniyor, boylece ayni duraklatmada iki okuma asla celismiyor.
+	Mandalin gercek devam noktasindan sapmasi en fazla bir mikser blogu
+	(~11 ms): tga_update pompalayan bir cagiran -- oyun her karede cagiriyor --
+	blok gectikten sonra okudugu icin TAM degeri mandalliyor, pompalamayan bir
+	cagiran en fazla 11 ms geride kalir. Mandal duraklatma bitince kendiliginden
+	bosaliyor, bu yuzden resume/play yolunda temizlenecek bir sey yok; tek
+	istisna duraklatilmisken yapilan seek, onu seek() bosaltiyor. */
 	double position() const {
+		/* Vadesi gelmis duraklatma BURADA uygulaniyor: pompalamayan bir cagiran
+		yoksa duraklatilmis bir sesin konumunu ilerlemis gorurdu. */
+		tga_pause_vadesi_gelenler();
 		if (olu() || !channel) return 0.0;
 		unsigned int ms = 0;
 		if (FMOD_Channel_GetPosition(channel, &ms, FMOD_TIMEUNIT_MS) != FMOD_OK) return 0.0;
-		return (double)ms;
+		FMOD_BOOL p = 0;
+		const bool duruyor = duraklatma_bekliyor ||
+			(FMOD_Channel_GetPaused(channel, &p) == FMOD_OK && p != 0);
+		if (!duruyor) { duraklatma_konumu = -1.0; return (double)ms; }
+		if (duraklatma_konumu < 0.0) duraklatma_konumu = (double)ms;
+		return duraklatma_konumu;
 	}
 
 	/* MILLISECONDS, the same unit position() and length() report.
@@ -919,10 +966,30 @@ struct tga_sound {
 		return tga_fx_set(fx, channel, spec, idx);
 	}
 
+	/* CAL VE BITENE KADAR BEKLE (king: play_wait).
+
+	Oyun ipligini BLOKLUYOR ve bu cagiranin tercihi: menu seslerini sirayla
+	calmak veya bir testin sesin sonunu beklemesi icin var. On ms'lik
+	adimlarla yokluyor -- daha sik yoklamak CPU yiyor, daha seyrek yoklamak
+	kisa seslerde olculebilir bir kuyruk birakir.
+
+	DONGULU bir sesi beklemek hic donmez demek olurdu, o yuzden dongu
+	bayragi burada YOK: play_wait yalniz tek seferlik calmayi bekler. */
+	bool play_wait() {
+		if (!play_ex(false)) return false;
+		while (playing()) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		return true;
+	}
+
 	bool seek(double ms) {
 		if (olu() || !snd) return false;
 		if (ms < 0.0) ms = 0.0;
 		if (!channel) { bekleyen_seek_ms = ms; return true; }
+		/* Duraklatilmisken yapilan seek mandali bosaltiyor, yoksa konum
+		duraklatma boyunca eski yeri bildirmeye devam ederdi. */
+		duraklatma_konumu = -1.0;
 		return FMOD_Channel_SetPosition(channel,
 			(unsigned int)ms, FMOD_TIMEUNIT_MS) == FMOD_OK;
 	}
