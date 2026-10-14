@@ -66,7 +66,6 @@ static void tga_oyun_system_update() { tga_update(); }
  * them back to decide what to pass to set_hrtf, so a setter that forgot its
  * value would make the game disagree with itself. Whether they DO anything is
  * a separate question, and the counter is what says they were set at all. */
-static float g_tga_oyun_direction_ease = 0.0f;
 
 /* ARTIK SAPLAMA DEGIL: false, butun sesleri duz stereo yoluna gonderiyor
 (tga_dsp.h'deki genlik pan yasasi). Golge degisken yok, tek kaynak
@@ -91,11 +90,36 @@ static void tga_oyun_set_blend_distance(float v) {
 }
 static float tga_oyun_get_blend_distance() { return (float)tga_get_blend_distance(); }
 
-static void tga_oyun_set_direction_ease(float v) {
-	tga_stub_hit("king_hrtf_direction_ease(set)");
-	g_tga_oyun_direction_ease = v;
+/* YON YUMUSATMASI BU MOTORDA YOK, VE BU OLCULMUS BIR KARAR.
+ *
+ * tga_dsp.h'nin notu: "INSTANT function of position: no smoothing, no
+ * threshold. That is the whole difference from the engine this replaced. king
+ * smoothed this value and then thresholded it, so a lagging number sat on an
+ * edge and oscillated between dry and binaural; legacy computes it from the
+ * position every block and bypasses only at exactly (0,0,0), and legacy is
+ * clean." Yani dugmeyi BAGLAMAK, olcumle elenen yumusatmayi geri getirmek
+ * olurdu.
+ *
+ * !!! ONCE GOLGE DEGISKEN VARDI VE API YALAN SOYLUYORDU !!! Setter kendi
+ * degiskenine yaziyor, getter onu geri veriyordu: cagiran dogru sayiyi
+ * okuyor, ses hic degismiyordu -- bu motorun en zor bulunan kusur sinifi
+ * (blend_distance'ta ayni sey vardi, yukarida yazili). Izi oyunda duruyor:
+ * ses_ab.nvgt:32 "yon yumusatma -- king_hrtf_direction_ease=0 (anlik).
+ * Olcumde etkisizdi" diyor. Etkisiz cikmasinin sebebi dugmenin hicbir yere
+ * bagli OLMAMASIYDI, yumusatmanin onemsiz olmasi degil.
+ *
+ * ARTIK: yazma yok sayiliyor, okuma HER ZAMAN 0 donuyor -- ve 0 bu API'de
+ * "yumusatma yok" demek, yani dondurulen sey GERCEK. Bir deger yazip geri
+ * okuyan cagiran farki hemen goruyor. Kayitli kaliyor cunku king'in API'si
+ * ve oyun onu okuyor/yaziyor (ses_ab, mainloop).
+ *
+ * SAPLAMA SAYACINDA DEGIL: defterin isi UYGULANMAMIS olani bulmak
+ * (tga_stub.h), bu ise YAPILMAYACAK olan -- karar, todo degil. Defterde
+ * kalmasi defterin hic bosalmamasi demekti, yani sinyal olmaktan cikmasi.
+ * Iddia t_duz_stereo'da pin: deger yazilip 0 okunuyor. */
+static void tga_oyun_set_direction_ease(float) {
 }
-static float tga_oyun_get_direction_ease() { return g_tga_oyun_direction_ease; }
+static float tga_oyun_get_direction_ease() { return 0.0f; }
 
 /* ---- mixer: stub type ----
  *

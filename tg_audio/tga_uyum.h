@@ -247,11 +247,31 @@ static bool tga_env_add_platform(float minx, float maxx, float miny, float maxy,
 	float minz, float maxz, const std::string& tip, int id) {
 	return tga_env_add_wall(minx, maxx, miny, maxy, minz, maxz, tip, id);
 }
+/* HICBIR SEY ERTELENMIYOR: duvar eklendigi anda canli, materyal yazildigi anda
+ * tabloda. Yani bu no-op EKSIK bir uygulama degil, SOZLESMENIN KENDISI -- king
+ * de boyle ve referans testi 16 bunu acikca belgeliyor: "sound_environment_
+ * commit() is currently a no-op -- walls take effect as soon as they are
+ * added -- but call it anyway after a batch of geometry changes, so your code
+ * keeps working if staging is ever reintroduced."
+ *
+ * SAPLAMA SAYACINDAN CIKARILDI (2026-10-14). Defterin isi tga_stub.h'de yazili:
+ * oyunun ULASTIGI ve UYGULANMAMIS olani bulmak ("filling in a stub nothing
+ * ever calls would be work for nobody"). Bu cagri ikisinin de disinda --
+ * uygulanmamis degil, ve oyun onu HIC cagirmiyor (arandi: oyun kaynagindaki
+ * butun "commit" gecisleri git commit'lerine atif). Sayacta durmasi defteri
+ * YANILTICI yapiyordu: eksik olmayan bir sey eksik gorunuyordu, ve kalan tek
+ * satir oydu.
+ *
+ * ESKI YORUMUN IKI IDDIASI DA BAYATTI: "oyunun cagri yeri degismesin diye
+ * tutuldu" -- oyle bir cagri yeri yok; "commit gerektigini sanan bir cagiran
+ * bunu ogrensin" -- bir log satiri bunu ogretmiyor, OLCUM ogretiyor. O iddia
+ * artik t_ortam'da pin: geometri commit OLMADAN etki ediyor, ve commit
+ * cagirmak hicbir seyi degistirmiyor.
+ *
+ * Kayitli kaliyor (king'in API'si; ona karsi yazilmis bir script cagirabilir)
+ * ve ilerisi icin dogru yer: bir gun gercekten evreleme ya da sorgu indeksi
+ * gerekirse "geometri degisiklikleri bitti" demenin yeri burasi. */
 static void tga_env_commit() {
-	/* Nothing is deferred: a wall is live the moment it is added. Kept so the
-	game's call site does not have to change, and counted as a stub because a
-	caller that believes commits are needed should learn they are not. */
-	tga_stub_hit("sound_environment_commit");
 }
 /* Mandal, duvar sayisi DEGIL: gerekcesi tga_env.h'de (king sozlesmesi,
 referans testi 16 olcuyor, ve "geometri var mi" sorusu walls_total'da). */
