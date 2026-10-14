@@ -1,0 +1,139 @@
+# map_system eklentisini LINUX icin derler ve indirilebilir artifact yapar.
+#
+# NEDEN BU DEPODA: nvgt fork'u (erray007/nvgt) PUBLIC ve GitHub fork'lari
+# private'a cevirmiyor, yani map_system.cpp oraya konulsa kaynak herkese acik
+# olurdu. Bu depo private ve kaynak zaten burada duruyor.
+#
+# NEDEN SADECE map_system: Linux'ta hicbir dis kutuphaneye baglanmiyor
+# (_SConscript'teki user32 yalniz win32'de), yani FMOD/Steam Audio gerekmiyor.
+# tg_audio ayri bir is olur: onun Linux FMOD + Steam Audio kutuphaneleri lazim
+# ve deps/ icindekiler Windows (.lib).
+#
+# !!! API SURUMU UYUSMAK ZORUNDA !!! nvgt_plugin.h'deki
+# NVGT_PLUGIN_API_VERSION eklentiye gomuluyor ve NVGT yuklerken
+# karsilastiriyor; uymazsa oyun "Failed API version check for plugin" diyor.
+# O yuzden NVGT surumu PINLI (asagidaki nvgt_ref varsayilani) ve yerel
+# D:\nvgt agaciyla ayni commit. NVGT'yi yerelde guncellerken burayi da
+# guncelle, yoksa sunucudaki .so sessizce reddedilir.
+name: map_system (linux)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nvgt_ref:
+        description: "NVGT commit/dal -- eklenti API surumu BUNA bagli, yerel agacla ayni olmali"
+        required: false
+        default: "87b728db0f76dea220a1732ff97e53bcb8908f4b"
+
+jobs:
+  build:
+    # ubuntu-22.04: NVGT'nin kendi linux_build isinin kullandigi surum
+    # (.github/workflows/release.yml). Daha yeni bir imaj daha yeni glibc
+    # demek ve .so sunucuda "version `GLIBC_2.38' not found" verebilir --
+    # dagitilan stub da bu surumde derlendigi icin burada kaliyoruz.
+    runs-on: ubuntu-22.04
+    steps:
+      - name: eklenti kaynagi (bu depo)
+        uses: actions/checkout@v5
+        with:
+          path: tg_plugins
+
+      - name: NVGT kaynagi
+        uses: actions/checkout@v5
+        with:
+          repository: samtupy/nvgt
+          ref: ${{ inputs.nvgt_ref }}
+          path: nvgt
+          # Alt moduller GEREKMIYOR: extra/ ve vcpkg/bin yalnizca tam derleme
+          # ve bagimlilik uretimi icin. Hazir lindev kullandigimiz icin ikisi
+          # de bos kalabilir (klonlama suresi 2 GB'tan saniyelere dusuyor).
+          submodules: false
+
+      # Liste NVGT'nin KENDI CI isinden (release.yml linux_build), kisa
+      # build_linux.sh listesinden DEGIL: kisa liste eksik ve scons cok gec,
+      # anlasilmasi zor bir hata veriyor. binutils sart -- SConstruct
+      # -fuse-ld=gold kullaniyor.
+      - name: derleme paketleri
+        run: |
+          sudo apt update
+          sudo apt install -y build-essential binutils libtool autoconf automake autoconf-archive pkg-config \
+            libasound2-dev libsystemd-dev libudev-dev libspeechd-dev \
+            libx11-dev libxext-dev libxcursor-dev libxcomposite-dev libxxf86vm-dev libxinerama-dev \
+            libxrandr-dev libxrender-dev libxft-dev xorg-dev \
+            libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libgtk-4-dev libglib2.0-dev libwayland-dev libltdl-dev libgsasl-dev ladspa-sdk \
+            linux-libc-dev unzip
+
+      - name: lindev onbellegi
+        id: lindev
+        uses: actions/cache@v4
+        with:
+          path: nvgt/lindev
+          # Tarih anahtarin parcasi: nvgt.dev'deki arsiv guncellenince burayi
+          # degistirerek yeniden indirtiyoruz (icerigin hash'i yok).
+          key: lindev-2026-07-28
+
+      # !!! ARSIVDE lindev/ SARMALAYICI DIZIN YOK (olculdu) !!! Dogrudan
+      # include/, lib/, debug/ iceriyor. Readme'nin "extract in the root so you
+      # have nvgt/lindev/include" ifadesi "arsivde lindev var" demek DEGIL --
+      # klasoru kendin olusturup icine acacaksin. Ilk denemede bu hata verdi.
+      - name: lindev indir (bagimlilik basliklari ve kutuphaneleri)
+        if: steps.lindev.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o lindev.zip https://nvgt.dev/lindev.zip
+          mkdir -p nvgt/lindev
+          unzip -oq lindev.zip -d nvgt/lindev
+          rm lindev.zip
+
+      # Arsivin BEKLENEN SEKILDE acildigini dogrula, derlemeye girmeden.
+      # Yoksa hata scons'un icinde "angelscript.h not found" olarak cikar ve
+      # sebebi (yanlis dizin yapisi) gorunmez olur.
+      - name: lindev yapisi dogru mu
+        run: |
+          test -f nvgt/lindev/include/angelscript.h || { echo "lindev/include/angelscript.h YOK -- arsiv yapisi degismis"; ls -la nvgt/lindev | head -20; exit 1; }
+          test -d nvgt/lindev/lib || { echo "lindev/lib YOK"; exit 1; }
+          echo "lindev tamam: $(ls nvgt/lindev/lib | wc -l) kutuphane"
+
+      - name: eklentiyi NVGT agacina koy
+        run: |
+          cp -r tg_plugins/map_system nvgt/plugin/map_system
+          ls -la nvgt/plugin/map_system
+
+      # SADECE eklenti hedefi derleniyor, butun NVGT degil: eklenti NVGT'ye
+      # BAGLANMIYOR (yalniz basliklarini kullaniyor), yani tam derleme bes
+      # dakikayi bosa harcar. SCons POSIX'te "lib" oneki ekliyor
+      # (SHLIBPREFIX), o yuzden hedef libmap_system.so; onek davranisi
+      # degisirse onekisiz ad deneniyor. Ikisi de olmazsa is DUSUYOR -- hata
+      # gizlenmiyor.
+      - name: derle
+        run: |
+          pip3 install scons
+          cd nvgt
+          scons -Q release/lib/libmap_system.so || scons -Q release/lib/map_system.so
+          ls -la release/lib/
+
+      # NVGT yukleyici ONCE "map_system.so", sonra "libmap_system.so" deniyor
+      # (src/nvgt_plugin.cpp:56-59), yani iki ad da calisiyor. Onekisiz kopya
+      # da konuyor ki sunucuya hangi adla atildigi onemli olmasin.
+      - name: adlandirma
+        run: |
+          cd nvgt/release/lib
+          if [ -f libmap_system.so ] && [ ! -f map_system.so ]; then cp libmap_system.so map_system.so; fi
+          test -f map_system.so
+          file map_system.so
+          echo "--- gereken paylasimli kutuphaneler ---"
+          ldd map_system.so || true
+
+      # Eklentinin API surumunu CIKTIYA yaziyoruz: sunucuda "Unable to load
+      # map_system" ile karsilasinca ilk sorulacak sey bu ve .so'ya bakarak
+      # ogrenmek zor.
+      - name: API surumu
+        run: grep -n "define NVGT_PLUGIN_API_VERSION" nvgt/src/nvgt_plugin.h
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: map_system_linux_x86_64
+          path: |
+            nvgt/release/lib/map_system.so
+            nvgt/release/lib/libmap_system.so
+          if-no-files-found: error
