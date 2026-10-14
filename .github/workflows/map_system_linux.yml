@@ -9,12 +9,31 @@
 # tg_audio ayri bir is olur: onun Linux FMOD + Steam Audio kutuphaneleri lazim
 # ve deps/ icindekiler Windows (.lib).
 #
+# !!! lindev.zip KULLANILMIYOR, VE BU BIR DUZELTME !!! Ilk surum
+# https://nvgt.dev/lindev.zip indiriyordu ve is DUSTU: "SSL certificate
+# problem: certificate has expired". Dogrulamayi kapatmak (curl -k) 135 MB'lik
+# bir bagimlilik arsivini dogrulamadan cekip ondan sunucuya gidecek bir eklenti
+# derlemek olurdu. Olculdu ki gerek de yok:
+#   - map_system.cpp yalniz <angelscript.h> (nvgt_plugin.h uzerinden) ve
+#     <scriptarray.h> (NVGT'nin kendi agacinda) istiyor,
+#   - eklenti HICBIR kutuphaneye baglanmiyor (_SConscript LIBS'i bos veriyor ve
+#     plugin_env buyuk LIBS listesi eklenmeden ONCE klonlaniyor),
+#   - SConstruct hic pkg-config/Configure sondasi kosturmuyor,
+# yani 135 MB yerine tek bir baslik dizini yetiyor.
+#
+# ANGELSCRIPT SURUMU NVGT'NIN KENDI PORTUNDAN OKUNUYOR (sabit yazilmiyor):
+# vcpkg/ports/angelscript/portfile.cmake icindeki REF, SHA512 ile pinli bir
+# GitHub commit'i. Oradan okuyunca NVGT'nin kullandigi surumle DAIMA ayni
+# oluyoruz ve guncellenmesi gereken ikinci bir pin olmuyor. Commit SHA'sina
+# checkout yapmak kendi basina dogrulamadir (git nesneleri icerik adresli).
+# Portun iki yamasi yalniz CMake dosyalarina dokunuyor, basliklara DEGIL.
+#
 # !!! API SURUMU UYUSMAK ZORUNDA !!! nvgt_plugin.h'deki
 # NVGT_PLUGIN_API_VERSION eklentiye gomuluyor ve NVGT yuklerken
 # karsilastiriyor; uymazsa oyun "Failed API version check for plugin" diyor.
-# O yuzden NVGT surumu PINLI (asagidaki nvgt_ref varsayilani) ve yerel
-# D:\nvgt agaciyla ayni commit. NVGT'yi yerelde guncellerken burayi da
-# guncelle, yoksa sunucudaki .so sessizce reddedilir.
+# O yuzden NVGT surumu PINLI ve yerel D:\nvgt agaciyla ayni commit. NVGT'yi
+# yerelde guncellerken burayi da guncelle, yoksa sunucudaki .so sessizce
+# reddedilir.
 name: map_system (linux)
 
 on:
@@ -27,10 +46,11 @@ on:
 
 jobs:
   build:
-    # ubuntu-22.04: NVGT'nin kendi linux_build isinin kullandigi surum
-    # (.github/workflows/release.yml). Daha yeni bir imaj daha yeni glibc
-    # demek ve .so sunucuda "version `GLIBC_2.38' not found" verebilir --
-    # dagitilan stub da bu surumde derlendigi icin burada kaliyoruz.
+    # ubuntu-22.04 BILEREK, iki ayri sebep:
+    #   1. glibc: daha yeni imaj daha yeni glibc demek ve .so sunucuda
+    #      "version `GLIBC_2.3x' not found" verebilir.
+    #   2. gold: SConstruct -fuse-ld=gold kullaniyor ve gold, binutils 2.44
+    #      ile birlikte kaldirildi. 22.04'un binutils'i (2.38) tasiyor.
     runs-on: ubuntu-22.04
     steps:
       - name: eklenti kaynagi (bu depo)
@@ -45,66 +65,53 @@ jobs:
           ref: ${{ inputs.nvgt_ref }}
           path: nvgt
           # Alt moduller GEREKMIYOR: extra/ ve vcpkg/bin yalnizca tam derleme
-          # ve bagimlilik uretimi icin. Hazir lindev kullandigimiz icin ikisi
-          # de bos kalabilir (klonlama suresi 2 GB'tan saniyelere dusuyor).
+          # ve bagimlilik uretimi icin. vcpkg/ports/ alt modul DEGIL, normal
+          # checkout'la geliyor -- angelscript surumunu oradan okuyoruz.
           submodules: false
 
-      # Liste NVGT'nin KENDI CI isinden (release.yml linux_build), kisa
-      # build_linux.sh listesinden DEGIL: kisa liste eksik ve scons cok gec,
-      # anlasilmasi zor bir hata veriyor. binutils sart -- SConstruct
-      # -fuse-ld=gold kullaniyor.
-      - name: derleme paketleri
+      # Yalniz derleyici ve baglayici. Uzun X/GTK/speechd listesi TAM NVGT
+      # derlemesi icin; biz NVGT'yi derlemiyoruz, tek bir eklenti hedefi
+      # derliyoruz ve o hicbir seye baglanmiyor.
+      - name: derleyici
         run: |
           sudo apt update
-          sudo apt install -y build-essential binutils libtool autoconf automake autoconf-archive pkg-config \
-            libasound2-dev libsystemd-dev libudev-dev libspeechd-dev \
-            libx11-dev libxext-dev libxcursor-dev libxcomposite-dev libxxf86vm-dev libxinerama-dev \
-            libxrandr-dev libxrender-dev libxft-dev xorg-dev \
-            libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
-            libgtk-4-dev libglib2.0-dev libwayland-dev libltdl-dev libgsasl-dev ladspa-sdk \
-            linux-libc-dev unzip
+          sudo apt install -y build-essential binutils
+          ld.gold --version | head -1
 
-      - name: lindev onbellegi
-        id: lindev
-        uses: actions/cache@v4
+      - name: angelscript surumunu NVGT'nin portundan oku
+        id: as
+        run: |
+          sha=$(grep -oP '(?<=REF )[0-9a-f]{40}' nvgt/vcpkg/ports/angelscript/portfile.cmake | head -1)
+          test -n "$sha" || { echo "portfile.cmake icinde REF bulunamadi -- port bicimi degismis"; cat nvgt/vcpkg/ports/angelscript/portfile.cmake; exit 1; }
+          echo "NVGT'nin pinledigi angelscript commit'i: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: angelscript kaynagi (NVGT ile ayni commit)
+        uses: actions/checkout@v5
         with:
-          path: nvgt/lindev
-          # Tarih anahtarin parcasi: nvgt.dev'deki arsiv guncellenince burayi
-          # degistirerek yeniden indirtiyoruz (icerigin hash'i yok).
-          key: lindev-2026-07-28
+          repository: anjo76/angelscript
+          ref: ${{ steps.as.outputs.sha }}
+          path: angelscript
 
-      # !!! ARSIVDE lindev/ SARMALAYICI DIZIN YOK (olculdu) !!! Dogrudan
-      # include/, lib/, debug/ iceriyor. Readme'nin "extract in the root so you
-      # have nvgt/lindev/include" ifadesi "arsivde lindev var" demek DEGIL --
-      # klasoru kendin olusturup icine acacaksin. Ilk denemede bu hata verdi.
-      - name: lindev indir (bagimlilik basliklari ve kutuphaneleri)
-        if: steps.lindev.outputs.cache-hit != 'true'
+      # SConstruct linux'ta CPPPATH'e "lindev/include" ekliyor (satir ~65), o
+      # yuzden basliklari oraya koyuyoruz: SConstruct'a hic dokunmuyoruz.
+      # lindev/lib bos kaliyor -- baglanacak bir sey yok.
+      - name: basliklari yerine koy
         run: |
-          curl -fsSL -o lindev.zip https://nvgt.dev/lindev.zip
-          mkdir -p nvgt/lindev
-          unzip -oq lindev.zip -d nvgt/lindev
-          rm lindev.zip
-
-      # Arsivin BEKLENEN SEKILDE acildigini dogrula, derlemeye girmeden.
-      # Yoksa hata scons'un icinde "angelscript.h not found" olarak cikar ve
-      # sebebi (yanlis dizin yapisi) gorunmez olur.
-      - name: lindev yapisi dogru mu
-        run: |
-          test -f nvgt/lindev/include/angelscript.h || { echo "lindev/include/angelscript.h YOK -- arsiv yapisi degismis"; ls -la nvgt/lindev | head -20; exit 1; }
-          test -d nvgt/lindev/lib || { echo "lindev/lib YOK"; exit 1; }
-          echo "lindev tamam: $(ls nvgt/lindev/lib | wc -l) kutuphane"
+          mkdir -p nvgt/lindev/include nvgt/lindev/lib
+          cp angelscript/sdk/angelscript/include/*.h nvgt/lindev/include/
+          test -f nvgt/lindev/include/angelscript.h || { echo "angelscript.h kopyalanamadi"; ls -la angelscript/sdk/angelscript/include; exit 1; }
+          grep -n "ANGELSCRIPT_VERSION_STRING" nvgt/lindev/include/angelscript.h | head -1
 
       - name: eklentiyi NVGT agacina koy
         run: |
           cp -r tg_plugins/map_system nvgt/plugin/map_system
           ls -la nvgt/plugin/map_system
 
-      # SADECE eklenti hedefi derleniyor, butun NVGT degil: eklenti NVGT'ye
-      # BAGLANMIYOR (yalniz basliklarini kullaniyor), yani tam derleme bes
-      # dakikayi bosa harcar. SCons POSIX'te "lib" oneki ekliyor
+      # SADECE eklenti hedefi: eklenti NVGT'ye BAGLANMIYOR, yalniz
+      # basliklarini kullaniyor. SCons POSIX'te "lib" oneki ekliyor
       # (SHLIBPREFIX), o yuzden hedef libmap_system.so; onek davranisi
-      # degisirse onekisiz ad deneniyor. Ikisi de olmazsa is DUSUYOR -- hata
-      # gizlenmiyor.
+      # degisirse onekisiz ad deneniyor. Ikisi de olmazsa is DUSUYOR.
       - name: derle
         run: |
           pip3 install scons
@@ -115,14 +122,16 @@ jobs:
       # NVGT yukleyici ONCE "map_system.so", sonra "libmap_system.so" deniyor
       # (src/nvgt_plugin.cpp:56-59), yani iki ad da calisiyor. Onekisiz kopya
       # da konuyor ki sunucuya hangi adla atildigi onemli olmasin.
-      - name: adlandirma
+      - name: adlandirma ve bagimliliklar
         run: |
           cd nvgt/release/lib
           if [ -f libmap_system.so ] && [ ! -f map_system.so ]; then cp libmap_system.so map_system.so; fi
           test -f map_system.so
           file map_system.so
-          echo "--- gereken paylasimli kutuphaneler ---"
+          echo "--- gereken paylasimli kutuphaneler (sunucuda bunlar olmali) ---"
           ldd map_system.so || true
+          echo "--- en yuksek gereken GLIBC surumu ---"
+          objdump -T map_system.so | grep -oP 'GLIBC_[0-9.]+' | sort -V -u | tail -3 || true
 
       # Eklentinin API surumunu CIKTIYA yaziyoruz: sunucuda "Unable to load
       # map_system" ile karsilasinca ilk sorulacak sey bu ve .so'ya bakarak
