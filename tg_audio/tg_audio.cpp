@@ -186,6 +186,10 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "bool get_paused() const property", asMETHOD(tga_sound, paused), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool get_active() const property", asMETHOD(tga_sound, active), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool get_playing() const property", asMETHOD(tga_sound, playing), asCALL_THISCALL);
+	/* Dongu durumu: FMOD'un kanal modundan okunuyor (tga_sound::looping'in
+	kendi notu). Oyun tarafindaki gerekce dusuk saglik sesi -- dongusel bir
+	sesin gercekten dongude oldugunu betikten olcmenin baska yolu yoktu. */
+	e->RegisterObjectMethod("sound", "bool get_looping() const property", asMETHOD(tga_sound, looping), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_length() const property", asMETHOD(tga_sound, length), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_position() const property", asMETHOD(tga_sound, position), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "void set_volume(double) property", asMETHOD(tga_sound, set_volume), asCALL_THISCALL);

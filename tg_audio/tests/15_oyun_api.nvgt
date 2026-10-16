@@ -111,6 +111,23 @@ olarak sayilmiyor. Kullanici oyunda hemen duydu -- "surekli calmasi gereken
 sesler 1 kez calip kapaniyor" -- ve en gorunur eksik oldugu icin ilk o
 dolduruldu. */
 check(tga_stub_count("sound.play_looped") == 0, "play_looped ARTIK saplama degil");
+/* !!! DONGU DURUMU ARTIK DISA VERILIYOR (kullanici karari 2026-10-16) !!!
+Oyun tarafinda dusuk saglik sesi dongude caliyor ve betigin bunu OLCMESININ
+baska yolu yoktu: sesi sonuna seek'leyip basa sarmasini beklemek gerekiyordu
+(bir saniye test suresi, ustune "dongu mu, yoksa baska bir sey mi yeniden
+baslatti" ayrimini yapamiyor).
+Motor cevabi FMOD'un kanal MODUNDAN okuyor, kendi bayragindan DEGIL
+(tga_sound::looping'in notu): bir alana yazilan `dongu` parametresini
+dondurmek, motorun kendi inandigini okuyan bir kontrol olurdu. */
+check(s.looping, "dongusel ses looping=true bildiriyor");
+s.stop();
+check(s.play(), "dongusuz calma basliyor");
+check(!s.looping, "AYIRT EDICI: dongusuz ses looping=false bildiriyor");
+s.stop();
+/* Kanal yokken soru anlamsiz ve CEVAP FALSE olmak zorunda: olu bir
+tanitici uzerinden mod okumak diger erisimcilerin hepsinde korumali
+(active/playing/paused ayni kalibi kullaniyor). */
+check(!s.looping, "kanal yokken looping=false (cokme yok)");
 
 section("saplama raporu");
 println("   " + tga_stub_report());

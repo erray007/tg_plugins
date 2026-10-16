@@ -915,6 +915,29 @@ struct tga_sound {
 	report itself active while holding a dangling handle. */
 	bool active() const { return !olu() && snd != nullptr; }
 
+	/* IS THIS SOUND LOOPING? Read from FMOD's channel mode, NOT from a flag
+	of our own.
+
+	play_ex() already takes a `dongu` parameter, and storing it in a field
+	would have been the easy answer - but that is a control that reads what
+	the engine BELIEVES rather than what it does: after the channel dies, or
+	if the mode is changed by another route, the field keeps reporting the
+	old answer. The channel mode is the single source of truth, exactly as
+	playing() reads FMOD_Channel_IsPlaying rather than a "started" flag.
+
+	WHY THE GAME ASKED FOR IT (user request 2026-10-16, while wiring the
+	low-health sound): a script had no way to measure that a looping sound is
+	actually looping. The alternative was behavioural - seek near the end,
+	pump tga_update and wait for the position to wrap - which works but costs
+	a second of test time and cannot distinguish "looping" from "restarted by
+	something else". */
+	bool looping() const {
+		if (olu() || !channel) return false;
+		FMOD_MODE mod = 0;
+		if (FMOD_Channel_GetMode(channel, &mod) != FMOD_OK) return false;
+		return (mod & FMOD_LOOP_NORMAL) != 0;
+	}
+
 	bool playing() const {
 		tga_pause_vadesi_gelenler();
 		if (olu() || !channel) return false;
