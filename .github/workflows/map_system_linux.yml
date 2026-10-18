@@ -42,7 +42,7 @@ on:
       nvgt_ref:
         description: "NVGT commit/dal -- eklenti API surumu BUNA bagli, yerel agacla ayni olmali"
         required: false
-        default: "87b728db0f76dea220a1732ff97e53bcb8908f4b"
+        default: "0f8047f98604988df3c18ec573c7c2c786f4e5b0"
 
 jobs:
   build:
