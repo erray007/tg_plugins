@@ -1,0 +1,138 @@
+# tg_audio ve map_system -- macOS (universal: arm64 + x86_64)
+#
+# map_system_linux.yml'den AYRILDIGI YER: orada eklenti hicbir kutuphaneye
+# BAGLANMIYOR, yalnizca basliklari kullaniyor, o yuzden AngelScript
+# basliklarini koymak yetiyordu. tg_audio ise UC kutuphaneye link ediyor:
+#   fmod    -> bu depoda (fmod/lib/macos/libfmod.dylib)
+#   phonon  -> NVGT'nin vcpkg portu (steam-audio-official, lib/osx)
+#   opus    -> NVGT'nin bagimlilik seti
+# Yani burada NVGT'nin bagimlilik zinciri GEREKIYOR ve o vcpkg ile uretiliyor
+# (NVGT'nin kendi release.yml'inin macos isi birebir bunu yapiyor).
+#
+# !!! BAGIMLILIK URETIMI PAHALI !!! vcpkg butun seti kaynaktan derliyor; o
+# yuzden NVGT'nin kendi CI'sindaki gibi cache'leniyor ve anahtar vcpkg
+# portlarinin hash'i. Ilk kosum uzun surer, sonrakiler cache'den gelir.
+#
+# NVGT PINI: eklenti API surumu NVGT'ye bagli (nvgt_plugin.h
+# NVGT_PLUGIN_API_VERSION) ve AngelScript ABI uyumsuzlugu canliyi SIGABRT ile
+# cokertmisti -- varsayilan yerel agacla ayni commit.
+name: eklentiler (macos)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nvgt_ref:
+        description: "NVGT commit/dal -- eklenti API surumu BUNA bagli, yerel agacla ayni olmali"
+        required: false
+        default: "0f8047f98604988df3c18ec573c7c2c786f4e5b0"
+
+jobs:
+  build:
+    # macos-14 = Apple Silicon. SConstruct macOS'ta iki mimariyi birden
+    # derliyor (-arch arm64 -arch x86_64), yani cikti universal oluyor ve
+    # Intel Mac'li oyuncu da ayni dosyayi kullanabiliyor.
+    runs-on: macos-14
+    steps:
+      - name: eklenti kaynagi (bu depo)
+        uses: actions/checkout@v5
+        with:
+          path: tg_plugins
+
+      # Alt moduller GEREKLI: vcpkg/bin bir alt modul ve bagimlilik uretimi
+      # onu kullaniyor (linux isinde gerekmiyordu, orada derleme yoktu).
+      - name: NVGT kaynagi
+        uses: actions/checkout@v5
+        with:
+          repository: samtupy/nvgt
+          ref: ${{ inputs.nvgt_ref }}
+          path: nvgt
+          submodules: true
+
+      - name: arac zinciri
+        run: |
+          brew install autoconf automake libtool || true
+          python3 -m pip install --break-system-packages scons || python3 -m pip install scons
+          clang --version | head -1
+
+      # Anahtar NVGT'nin kendi CI'sindaki ile ayni mantikta: portlar ya da
+      # vcpkg'nin kendisi degisirse set yeniden uretilir, yoksa cache.
+      - name: bagimlilik cache
+        id: cache_macos
+        uses: actions/cache@v4
+        with:
+          path: nvgt/macosdev
+          key: macosdev-${{ hashFiles('nvgt/vcpkg/ports/**', 'nvgt/vcpkg/triplets/**', 'nvgt/vcpkg/*.json') }}
+
+      - name: bagimliliklari uret (cache yoksa)
+        if: ${{ steps.cache_macos.outputs.cache-hit != 'true' }}
+        run: |
+          cd nvgt
+          python3 vcpkg/build_dependencies.py
+
+      # TANI ADIMI, bilerek: SConstruct macOS'ta Linux'un lindev deseni gibi
+      # bir CPPPATH/LIBPATH eklemiyor, yani bagimliliklarin NEREDE durdugunu
+      # bu kosumdan ogrenmemiz gerekiyor. Ilk kosumda bu doküm olmadan
+      # "phonon bulunamadi" hatasinin sebebini kestirmek mumkun degil.
+      - name: bagimlilik dokumu
+        run: |
+          echo "--- nvgt/macosdev ---"
+          ls -la nvgt/macosdev 2>/dev/null || echo "macosdev YOK"
+          for d in nvgt/macosdev/lib nvgt/macosdev/include; do
+            echo "--- $d ---"; ls "$d" 2>/dev/null | head -30 || echo "yok"
+          done
+          echo "--- phonon nerede ---"
+          find nvgt -iname "*phonon*" -maxdepth 4 2>/dev/null | head
+          echo "--- opus nerede ---"
+          find nvgt -iname "libopus*" -maxdepth 4 2>/dev/null | head
+          echo "--- angelscript.h nerede ---"
+          find nvgt -name "angelscript.h" -maxdepth 4 2>/dev/null | head
+
+      - name: eklentileri NVGT agacina koy
+        run: |
+          cp -r tg_plugins/map_system nvgt/plugin/map_system
+          cp -r tg_plugins/tg_audio nvgt/plugin/tg_audio
+          ls -la nvgt/plugin/
+
+      # map_system ONCE: hicbir kutuphaneye baglanmadigi icin zincirin
+      # (checkout -> scons -> dylib) calistigini FMOD/phonon'a hic dokunmadan
+      # kanitliyor. Bu hedef duserse sorun bagimliliklarda DEGIL kurulumda.
+      # SCons POSIX'te "lib" oneki ekliyor, iki ad da deneniyor.
+      - name: map_system derle
+        run: |
+          cd nvgt
+          scons -Q target=macos release/lib/libmap_system.dylib || scons -Q target=macos release/lib/map_system.dylib
+          ls -la release/lib/
+
+      - name: tg_audio derle
+        run: |
+          cd nvgt
+          scons -Q target=macos release/lib/libtg_audio.dylib || scons -Q target=macos release/lib/tg_audio.dylib
+          ls -la release/lib/
+
+      # Onekisiz kopya da konuyor: NVGT yukleyici once onekisiz adi deniyor
+      # (src/nvgt_plugin.cpp), yani hangi adla atildigi onemli olmasin.
+      - name: adlandirma ve bagimliliklar
+        run: |
+          cd nvgt/release/lib
+          for ad in map_system tg_audio; do
+            if [ -f "lib$ad.dylib" ] && [ ! -f "$ad.dylib" ]; then cp "lib$ad.dylib" "$ad.dylib"; fi
+            test -f "$ad.dylib" || { echo "$ad.dylib uretilmedi"; exit 1; }
+            echo "--- $ad.dylib ---"
+            file "$ad.dylib"
+            echo "mimariler:"; lipo -archs "$ad.dylib" || true
+            echo "baglandigi kutuphaneler (Mac'te bunlar yaninda olmali):"
+            otool -L "$ad.dylib"
+          done
+
+      - name: API surumu
+        run: grep -n "define NVGT_PLUGIN_API_VERSION" nvgt/src/nvgt_plugin.h
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eklentiler_macos_universal
+          path: |
+            nvgt/release/lib/map_system.dylib
+            nvgt/release/lib/libmap_system.dylib
+            nvgt/release/lib/tg_audio.dylib
+            nvgt/release/lib/libtg_audio.dylib
+          if-no-files-found: error
