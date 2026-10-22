@@ -9,9 +9,16 @@
 # Yani burada NVGT'nin bagimlilik zinciri GEREKIYOR ve o vcpkg ile uretiliyor
 # (NVGT'nin kendi release.yml'inin macos isi birebir bunu yapiyor).
 #
-# !!! BAGIMLILIK URETIMI PAHALI !!! vcpkg butun seti kaynaktan derliyor; o
-# yuzden NVGT'nin kendi CI'sindaki gibi cache'leniyor ve anahtar vcpkg
-# portlarinin hash'i. Ilk kosum uzun surer, sonrakiler cache'den gelir.
+# !!! BAGIMLILIKLARI KENDIMIZ URETMIYORUZ, SCONS INDIRIYOR !!!
+# Ilk surumde burada `vcpkg/build_dependencies.py` cagiriliyordu ve butun set
+# kaynaktan derleniyordu -- yirmi dakikadan fazla, bosa. NVGT'nin SConstruct'i
+# `deps` argumanini VARSAYILAN OLARAK "download" aliyor (SConstruct satir 12)
+# ve build/osdev_sconscript.py hazir paketi nvgt.dev'den cekip CPPPATH/LIBPATH'e
+# ekliyor. Paket adi platformdan uretiliyor: win/lin/droi/macos + "dev", yani
+# windev / lindev / droidev / macosdev -- dordu de NVGT'nin readme'sinde
+# listeli (https://nvgt.dev/macosdev.zip). Kullanici sordu: "lindev droidev ve
+# macosdev'i indirip neden atmadik" -- dogru soru, ve NVGT bunu zaten kendisi
+# yapiyor.
 #
 # NVGT PINI: eklenti API surumu NVGT'ye bagli (nvgt_plugin.h
 # NVGT_PLUGIN_API_VERSION) ve AngelScript ABI uyumsuzlugu canliyi SIGABRT ile
@@ -54,38 +61,17 @@ jobs:
           python3 -m pip install --break-system-packages scons || python3 -m pip install scons
           clang --version | head -1
 
-      # Anahtar NVGT'nin kendi CI'sindaki ile ayni mantikta: portlar ya da
-      # vcpkg'nin kendisi degisirse set yeniden uretilir, yoksa cache.
-      - name: bagimlilik cache
-        id: cache_macos
+      # macosdev indirmesini cache'liyoruz: paket nvgt.dev'den geliyor ve
+      # scons "varsa ve yeniyse indirmez" davraniyor, yani cache yalniz ag
+      # trafigini kesiyor. Anahtarda hash YOK cunku paketin surumu bu depodaki
+      # hicbir dosyaya bagli degil; haftalik anahtar, paket guncellenirse en
+      # fazla bir hafta bayat kalir.
+      - name: macosdev cache
         uses: actions/cache@v4
         with:
           path: nvgt/macosdev
-          key: macosdev-${{ hashFiles('nvgt/vcpkg/ports/**', 'nvgt/vcpkg/triplets/**', 'nvgt/vcpkg/*.json') }}
-
-      - name: bagimliliklari uret (cache yoksa)
-        if: ${{ steps.cache_macos.outputs.cache-hit != 'true' }}
-        run: |
-          cd nvgt
-          python3 vcpkg/build_dependencies.py
-
-      # TANI ADIMI, bilerek: SConstruct macOS'ta Linux'un lindev deseni gibi
-      # bir CPPPATH/LIBPATH eklemiyor, yani bagimliliklarin NEREDE durdugunu
-      # bu kosumdan ogrenmemiz gerekiyor. Ilk kosumda bu doküm olmadan
-      # "phonon bulunamadi" hatasinin sebebini kestirmek mumkun degil.
-      - name: bagimlilik dokumu
-        run: |
-          echo "--- nvgt/macosdev ---"
-          ls -la nvgt/macosdev 2>/dev/null || echo "macosdev YOK"
-          for d in nvgt/macosdev/lib nvgt/macosdev/include; do
-            echo "--- $d ---"; ls "$d" 2>/dev/null | head -30 || echo "yok"
-          done
-          echo "--- phonon nerede ---"
-          find nvgt -iname "*phonon*" -maxdepth 4 2>/dev/null | head
-          echo "--- opus nerede ---"
-          find nvgt -iname "libopus*" -maxdepth 4 2>/dev/null | head
-          echo "--- angelscript.h nerede ---"
-          find nvgt -name "angelscript.h" -maxdepth 4 2>/dev/null | head
+          key: macosdev-${{ github.run_id }}
+          restore-keys: macosdev-
 
       - name: eklentileri NVGT agacina koy
         run: |

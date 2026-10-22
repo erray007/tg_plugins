@@ -467,8 +467,12 @@ static bool tga_biquad_dump(const std::string& yol, double fc, double q, double 
 		const float x = (float)(0.5 * sin(6.283185307179586 * ton_hz * i / sr));
 		cik[(size_t)i] = bq.isle(x);
 	}
-	FILE* f = nullptr;
-	if (fopen_s(&f, yol.c_str(), "wb") != 0 || !f) return false;
+	/* std::fopen, NOT fopen_s: the latter is a Microsoft extension and the
+	macOS/Android builds fail on it with "use of undeclared identifier"
+	(measured on a macos-14 runner). tga_capture.h already opens its wav this
+	way, so this is the portable pattern the file next door uses. */
+	FILE* f = std::fopen(yol.c_str(), "wb");
+	if (!f) return false;
 	const unsigned int veri = (unsigned int)(n * 4);
 	const unsigned int oran = (unsigned int)sr;
 	const unsigned short kanal = 1, bit = 32, bicim = 3; /* IEEE float */
