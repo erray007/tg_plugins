@@ -11,8 +11,13 @@ if env["PLATFORM"] == "win32":
 scriptarray = plugin_env.SharedObject("scriptarray", "#ASAddon/plugin/scriptarray.cpp")
 
 if ARGUMENTS.get("no_shared_plugins", "0") == "0":
-    # Shared Library (DLL/SO) olarak derle
-    env.SharedLibrary("#release/lib/map_system", ["map_system.cpp", scriptarray], LIBS = gerekli_kutuphaneler)
+    # Shared Library (DLL/SO) olarak derle.
+    # !!! HEDEF DIZIN SABIT OLAMAZ !!! NVGT Android'de env["PLUGIN_DEST_DIR"]'i
+    # release/lib_android yapiyor (SConstruct satir 75). Sabit "#release/lib"
+    # yazildiginda android kosumu "Do not know how to make File target
+    # release/lib_android/libmap_system.so" ile dusuyor -- hedef hic
+    # tanimlanmamis oluyor (olculdu, run 39765838468). tg_audio ayni degisken.
+    env.SharedLibrary(env["PLUGIN_DEST_DIR"] + "/map_system", ["map_system.cpp", scriptarray], LIBS = gerekli_kutuphaneler)
 
 # Statik kutuphane olarak derle (Gomulu sistemler icin)
 static = env.Object("map_system_static", "map_system.cpp", CPPDEFINES = [("NVGT_PLUGIN_STATIC", "map_system")])
