@@ -1,0 +1,32 @@
+FMOD Engine 2.04.00  (FMOD_VERSION 0x00020400)
+
+Bu agac tg_audio'nun derlenmesi icin GEREKEN ASGARI seti tasiyor. Neden
+depoda: FMOD'un indirmesi hesap girisi istiyor, yani CI runner'i kendisi
+indiremiyor. Dagitilan sey SDK'nin tamami degil, oyunla birlikte gonderilmek
+uzere lisanslanan CALISMA ZAMANI kutuphanesi ve onun baslik dosyalari --
+Windows tarafinda ayni dosyalar tg deposunda zaten boyle duruyordu
+(client/lib/fmod.dll).
+
+inc/
+  Platform BAGIMSIZ. Uc platformun basliklari karsilastirildi (Windows,
+  macOS, Android): icerik BIREBIR ayni, tek fark satir sonu (Windows CRLF,
+  oburleri LF). Buradaki set Windows SDK'sindan, yani CRLF.
+
+lib/windows-x64/   fmod_vc.lib (link), fmod.dll (calisma zamani)
+lib/macos/         libfmod.dylib  -- universal: x86_64 + arm64 (fat, cafebabe)
+lib/android-arm64/ libfmod.so     -- arm64-v8a
+
+Kaynaklar:
+  Windows  fmodstudioapi20400win-installer.exe
+  macOS    fmodstudioapi20400mac-installer.dmg      (APFS, 7-Zip ile acildi)
+  Android  fmodstudioapi20400android.tar.gz         (arm64-v8a aliniyor,
+           armeabi-v7a / x86 / x86_64 ve fmod.jar alinmadi -- NVGT'nin
+           Android hedefi arm64, steam-audio portu da android-armv8)
+
+!!! SURUM UYUMU SART !!! Baslik ve calisma zamani AYNI surum olmak zorunda,
+yoksa FMOD_System_Init FMOD_ERR_HEADER_MISMATCH donuyor. Bu agaci
+guncelleyen uc platformun kutuphanesini de ayni surumle degistirir.
+
+2.03.12 -> 2.04.00 gecisi DSP API'sini kirdi (read ve shouldiprocess
+callback'leri kaldirildi, FMOD_DSP_SetChannelFormat yok). Tasima
+4f924a3'te, olcumu commit mesajinda.
