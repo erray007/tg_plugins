@@ -1,0 +1,120 @@
+# tg_audio ve map_system -- Android (arm64-v8a)
+#
+# macOS isinin kardesi; farklari:
+#   1. ANDROID_NDK_HOME SART. build/android_sconscript.py onu bulamazsa
+#      "ANDROID_NDK_HOME not set, cannot build for android" diyip Exit(1)
+#      yapiyor. GitHub'in ubuntu imajinda NDK kurulu ve yolu
+#      ANDROID_NDK_LATEST_HOME'da duruyor.
+#   2. TEK MIMARI: arm64. Toolchain aarch64-linux-android28-clang++, yani API
+#      28. jni/Application.mk armeabi-v7a'yi da listeliyor ama SCons yolu
+#      yalniz arm64 derliyor; FMOD tarafinda da bu depoya yalniz
+#      android-arm64 kondu ve NVGT'nin steam-audio portu android-armv8
+#      aliyor -- uc karar da ayni mimaride bulusuyor.
+#   3. CIKTI DIZINI FARKLI: NVGT Android'de env["PLUGIN_DEST_DIR"]'i
+#      release/lib_android yapiyor (SConstruct satir 75). SConscript artik
+#      sabit yol degil o degiskeni kullaniyor, yoksa dosya release/lib'e
+#      dusup bu is onu hic bulamazdi.
+#
+# Bagimliliklar indiriliyor, uretilmiyor: scons `deps=download` varsayilaniyla
+# droidev paketini nvgt.dev'den cekiyor (build/osdev_sconscript.py, paket adi
+# "droi" + "dev"). FMOD bu depodan geliyor, phonon NVGT'nin steam-audio
+# portundan.
+name: eklentiler (android)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nvgt_ref:
+        description: "NVGT commit/dal -- eklenti API surumu BUNA bagli, yerel agacla ayni olmali"
+        required: false
+        default: "0f8047f98604988df3c18ec573c7c2c786f4e5b0"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: eklenti kaynagi (bu depo)
+        uses: actions/checkout@v5
+        with:
+          path: tg_plugins
+
+      - name: NVGT kaynagi
+        uses: actions/checkout@v5
+        with:
+          repository: samtupy/nvgt
+          ref: ${{ inputs.nvgt_ref }}
+          path: nvgt
+          submodules: false
+
+      - name: arac zinciri
+        run: |
+          python3 -m pip install scons
+          scons --version | head -2
+
+      # NDK yolunu DOGRULAYARAK veriyoruz: ANDROID_NDK_LATEST_HOME bos gelirse
+      # android_sconscript.py'nin hatasi ("ANDROID_NDK_HOME not set") imajin
+      # degistigini soyler ama hangi degiskenin bos oldugunu soylemez.
+      - name: NDK
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          test -n "$ndk" || { echo "NDK yolu bulunamadi -- imajda ANDROID_NDK_LATEST_HOME ve ANDROID_NDK_HOME ikisi de bos"; env | grep -i android || true; exit 1; }
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "NDK: $ndk"
+          cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++"
+          test -x "$cc" || { echo "beklenen derleyici yok: $cc"; ls "$ndk/toolchains/llvm/prebuilt/" || true; exit 1; }
+          "$cc" --version | head -1
+
+      - name: droidev cache
+        uses: actions/cache@v4
+        with:
+          path: nvgt/droidev
+          key: droidev-${{ github.run_id }}
+          restore-keys: droidev-
+
+      - name: eklentileri NVGT agacina koy
+        run: |
+          cp -r tg_plugins/map_system nvgt/plugin/map_system
+          cp -r tg_plugins/tg_audio nvgt/plugin/tg_audio
+          ls -la nvgt/plugin/
+
+      # map_system ONCE: hicbir kutuphaneye baglanmadigi icin zincirin
+      # (NDK + droidev + scons) calistigini FMOD/phonon'a dokunmadan
+      # kanitliyor. macOS isinde bu ayrim ilk kosumda ise yaradi -- o gecti,
+      # tg_audio dustu, ve sorunun bagimliliklarda degil kaynakta oldugu
+      # aninda belli oldu.
+      - name: map_system derle
+        run: |
+          cd nvgt
+          scons -Q target=android release/lib_android/libmap_system.so || scons -Q target=android release/lib_android/map_system.so
+          ls -la release/lib_android/
+
+      - name: tg_audio derle
+        run: |
+          cd nvgt
+          scons -Q target=android release/lib_android/libtg_audio.so || scons -Q target=android release/lib_android/tg_audio.so
+          ls -la release/lib_android/
+
+      - name: adlandirma ve bagimliliklar
+        run: |
+          cd nvgt/release/lib_android
+          for ad in map_system tg_audio; do
+            if [ -f "lib$ad.so" ] && [ ! -f "$ad.so" ]; then cp "lib$ad.so" "$ad.so"; fi
+            test -f "$ad.so" || { echo "$ad.so uretilmedi"; exit 1; }
+            echo "--- $ad.so ---"
+            file "$ad.so"
+            echo "baglandigi kutuphaneler (apk icinde bunlar olmali):"
+            readelf -d "$ad.so" | grep -E "NEEDED|SONAME" || true
+          done
+
+      - name: API surumu
+        run: grep -n "define NVGT_PLUGIN_API_VERSION" nvgt/src/nvgt_plugin.h
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eklentiler_android_arm64
+          path: |
+            nvgt/release/lib_android/map_system.so
+            nvgt/release/lib_android/libmap_system.so
+            nvgt/release/lib_android/tg_audio.so
+            nvgt/release/lib_android/libtg_audio.so
+          if-no-files-found: error
