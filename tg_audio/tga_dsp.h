@@ -1190,6 +1190,24 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	return FMOD_OK;
 }
 
+/* FMOD 2.04 entry point for the spatialiser. Body above kept verbatim -- it is
+the measured HRTF/occlusion path and the DF-I filter that closed the crackle,
+so the migration deliberately changes nothing inside it. The `outch` the old
+signature received as an out-parameter is now an input only: under 2.04 the
+count comes from the descriptor (inchannels 2, outchannels 0), which is where
+FMOD_DSP_SetChannelFormat's job moved. */
+static FMOD_RESULT F_CALL tga_dsp_process_cb(FMOD_DSP_STATE* dsp_state,
+	unsigned int length, const FMOD_DSP_BUFFER* inbuffer,
+	const FMOD_DSP_BUFFER* outbuffer) {
+	int outch = outbuffer ? outbuffer->numchannels : 0;
+	return tga_dsp_read_cb(dsp_state,
+		inbuffer ? inbuffer->buffer : nullptr,
+		outbuffer ? outbuffer->buffer : nullptr,
+		length,
+		inbuffer ? inbuffer->numchannels : 0,
+		&outch);
+}
+
 static unsigned int tga_passthrough_count() {
 	return g_tga_passthrough.load(std::memory_order_relaxed);
 }
@@ -1309,6 +1327,21 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 		for (int c = 2; c < kanal; c++) out[b + c] = in[b + c];
 	}
 	return FMOD_OK;
+}
+
+/* FMOD 2.04 entry point for the medium DSP. Body above kept verbatim; the
+channel count it used to report through *outchannels is now fixed by the
+descriptor (outchannels 0 = same as in). */
+static FMOD_RESULT F_CALL tga_ortam_process_cb(FMOD_DSP_STATE* dsp_state,
+	unsigned int length, const FMOD_DSP_BUFFER* inbuffer,
+	const FMOD_DSP_BUFFER* outbuffer) {
+	int outch = outbuffer ? outbuffer->numchannels : 0;
+	return tga_ortam_read_cb(dsp_state,
+		inbuffer ? inbuffer->buffer : nullptr,
+		outbuffer ? outbuffer->buffer : nullptr,
+		length,
+		inbuffer ? inbuffer->numchannels : 0,
+		&outch);
 }
 
 /* ---- THE BUS TREE ----
@@ -1590,9 +1623,14 @@ static FMOD_CHANNELGROUP* tga_bus_group(int i) {
 		g_tga_ortam_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
 		strncpy(g_tga_ortam_desc.name, "tg_audio medium", sizeof(g_tga_ortam_desc.name) - 1);
 		g_tga_ortam_desc.version = 1;
-		g_tga_ortam_desc.numinputbuffers = 1;
-		g_tga_ortam_desc.numoutputbuffers = 1;
-		g_tga_ortam_desc.read = tga_ortam_read_cb;
+		/* FMOD 2.04: channel contract in the descriptor instead of buffer
+		counts. The old body wrote `*outchannels = inchannels`, i.e. "same
+		count out as in" -- that is exactly outchannels 0, so the behaviour
+		carries over unchanged. */
+		g_tga_ortam_desc.mode = FMOD_DSP_MODE_FILTER;
+		g_tga_ortam_desc.inchannels = 0;
+		g_tga_ortam_desc.outchannels = 0;
+		g_tga_ortam_desc.process = tga_ortam_process_cb;
 		if (FMOD_System_CreateDSP(g_tga_system, &g_tga_ortam_desc, &g_tga_world_dsp) == FMOD_OK
 			&& g_tga_world_dsp) {
 			FMOD_ChannelGroup_AddDSP(b.grup, FMOD_CHANNELCONTROL_DSP_TAIL, g_tga_world_dsp);
@@ -1684,12 +1722,25 @@ static void tga_dsp_init_desc() {
 	g_tga_dsp_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
 	strncpy(g_tga_dsp_desc.name, "tg_audio spatialiser", sizeof(g_tga_dsp_desc.name) - 1);
 	g_tga_dsp_desc.version = 1;
-	g_tga_dsp_desc.numinputbuffers = 1;
-	g_tga_dsp_desc.numoutputbuffers = 1;
+	/* FMOD 2.04 channel contract, and it replaces the FMOD_DSP_SetChannelFormat
+	call that used to sit in tga_dsp_create (that function is gone in 2.04).
+	!!! inchannels, NOT outchannels !!! The old call pinned the DSP's INPUT to
+	two channels -- FMOD up/downmixes before the callback -- and the output
+	followed the input because no output-format callback was supplied. The
+	faithful translation is therefore inchannels 2, outchannels 0 ("same as
+	in"). Writing inchannels 0 / outchannels 2 would look equivalent but is
+	not: a mono file would then arrive as one channel, the callback's
+	`outch != 2` guard would trip and the whole frame would fall through the
+	passthrough path. The downmix loop in the callback stays for the same
+	reason the old comment gave -- a mono file arrives here already upmixed
+	1 -> 2 and is averaged back for the binaural effect. */
+	g_tga_dsp_desc.mode = FMOD_DSP_MODE_FILTER;
+	g_tga_dsp_desc.inchannels = 2;
+	g_tga_dsp_desc.outchannels = 0;
 	/* No create callback; see the state ownership note at the top. */
 	g_tga_dsp_desc.create = nullptr;
 	g_tga_dsp_desc.release = tga_dsp_release_cb;
-	g_tga_dsp_desc.read = tga_dsp_read_cb;
+	g_tga_dsp_desc.process = tga_dsp_process_cb;
 }
 
 static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> space) {
@@ -1789,7 +1840,13 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 	binaural effect, which is wasteful but correct. Removing the downmix on
 	the assumption that the output count is pinned independently would feed
 	the binaural effect two channels and change what it does. */
-	FMOD_DSP_SetChannelFormat(dsp, 0, 2, FMOD_SPEAKERMODE_STEREO);
+	/* !!! THE CALL THAT USED TO BE HERE IS GONE IN FMOD 2.04 !!!
+	FMOD_DSP_SetChannelFormat was removed along with the read/shouldiprocess
+	callbacks; the channel contract is now declared once in the descriptor
+	(tga_dsp_init_desc: inchannels 2, outchannels 0). Everything the comment
+	above describes still holds -- the two-channel INPUT is still forced, just
+	declaratively, so a mono source is still upmixed 1 -> 2 before the callback
+	and still spatialised instead of falling through. */
 	*out = dsp;
 	const auto us = (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - t0).count();

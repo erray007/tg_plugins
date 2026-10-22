@@ -100,6 +100,24 @@ static FMOD_RESULT F_CALL tgc_read_cb(FMOD_DSP_STATE* /*dsp_state*/,
 	return FMOD_OK;
 }
 
+/* FMOD 2.04 entry point. The body above is kept verbatim and reached through
+this wrapper so the capture logic stays one implementation: FMOD_DSP_BUFFER
+carries exactly what the old signature passed loose (buffer + numchannels).
+outchannels is read, never written -- under 2.04 the count is fixed by the
+descriptor (outchannels 0 = same as in), so there is nothing left to report
+back. */
+static FMOD_RESULT F_CALL tgc_process_cb(FMOD_DSP_STATE* dsp_state,
+	unsigned int length, const FMOD_DSP_BUFFER* inbuffer,
+	const FMOD_DSP_BUFFER* outbuffer) {
+	int outch = outbuffer ? outbuffer->numchannels : 0;
+	return tgc_read_cb(dsp_state,
+		inbuffer ? inbuffer->buffer : nullptr,
+		outbuffer ? outbuffer->buffer : nullptr,
+		length,
+		inbuffer ? inbuffer->numchannels : 0,
+		&outch);
+}
+
 /* A 16 bit header with zeroed sizes, patched when the capture stops. 16 bit
  * and not float so the recording is directly comparable with the user's own
  * recording of the artefact and readable by the existing checkers; the true
@@ -193,9 +211,16 @@ static bool tga_capture_start(const std::string& yol, double saniye) {
 	g_tgc_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
 	strncpy(g_tgc_desc.name, "tg_audio capture", sizeof(g_tgc_desc.name) - 1);
 	g_tgc_desc.version = 1;
-	g_tgc_desc.numinputbuffers = 1;
-	g_tgc_desc.numoutputbuffers = 1;
-	g_tgc_desc.read = tgc_read_cb;
+	/* FMOD 2.04 DSP API. The old read/shouldiprocess callbacks are gone and
+	FMOD_DSP_PROCESS_CALLBACK is the only entry point; numinputbuffers and
+	numoutputbuffers were replaced by a channel contract declared up front:
+	inchannels 0 = accept any, outchannels 0 = emit the same count as came in.
+	That pair reproduces what this DSP did before (1 buffer in, 1 out, channel
+	count passed through), so the capture body below is unchanged. */
+	g_tgc_desc.mode = FMOD_DSP_MODE_FILTER;
+	g_tgc_desc.inchannels = 0;
+	g_tgc_desc.outchannels = 0;
+	g_tgc_desc.process = tgc_process_cb;
 
 	if (FMOD_System_CreateDSP(g_tga_system, &g_tgc_desc, &g_tgc_dsp) != FMOD_OK
 		|| !g_tgc_dsp) {
