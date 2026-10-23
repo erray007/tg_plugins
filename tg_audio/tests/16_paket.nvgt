@@ -39,11 +39,24 @@ tga_set_listener(0,0,0,0);
 section("klasor paketi -- oyunun gercek ses kaynagi");
 king_virtual_pack@ vp = king_virtual_pack();
 check(@vp != null, "virtual pack olusturuldu");
-/* A MISSING directory must FAIL. The old engine created it and returned
-true, so a wrong path reported success and the game went quiet with nothing
-to point at; that behaviour is deliberately not reproduced. */
-check(vp.open("audio/boyle_bir_klasor_yok", ANAHTAR) == false,
-  "olmayan klasor icin open FALSE");
+/* THE STRICTNESS IS IN THE THIRD PARAMETER, not in the two-argument form,
+and this test used to claim the opposite - it called the two-argument open on
+a missing directory and expected false. That is backwards twice over: the
+two-argument form IS king's contract (create if missing), the project's own
+t_paket_yazma.nvgt:149 pins it as "paket YARATILDI (yoksa yarat varsayilani)",
+and new_pack_creator.nvgt relies on it. What protects a READER is passing
+false explicitly, which is what set_sound_pack does (extra_functions.nvgt:148,
+plus a second net there: a pack with zero files is not installed).
+The old wrong check also left the directory it caused behind, and that litter
+then satisfied `exists` on the next run - so the check could never pass again
+and two reds sat in the suite as "pre-existing". */
+check(vp.open("audio/yarat_sinavi", ANAHTAR, false) == false,
+  "olmayan klasor + olustur=false -> FALSE");
+check(vp.open("audio/yarat_sinavi", ANAHTAR), "iki parametreli open YARATIYOR (king sozlesmesi)");
+vp.close();
+/* The fixture this check creates is removed again: a test that leaves state
+behind changes what the NEXT run measures. */
+check(directory_delete("audio/yarat_sinavi"), "yaratilan klasor geri silindi");
 check(vp.open(KLASOR, ANAHTAR), "klasor acildi");
 check(vp.active, "paket aktif");
 check(vp.file_exists(SES), "paketteki dosya goruluyor");
@@ -105,8 +118,16 @@ y.close();
 
 section("MAPK kapsayici");
 king_pack@ kp = king_pack();
-check(kp.open("audio/boyle_bir_paket_yok.mapk", ANAHTAR) == false,
-  "olmayan kapsayici icin open FALSE");
+/* Same contract as the directory pack above, and the same correction: strict
+is the third parameter, creating is the two-argument default. The old check
+expected false from the two-argument form and left a 48-byte stub container
+behind, which then made `exists` true and froze the check as a permanent red. */
+check(kp.open("audio/yarat_sinavi.mapk", ANAHTAR, false) == false,
+  "olmayan kapsayici + olustur=false -> FALSE");
+check(kp.open("audio/yarat_sinavi.mapk", ANAHTAR),
+  "iki parametreli open KAPSAYICI YARATIYOR (king sozlesmesi)");
+kp.close();
+check(file_delete("audio/yarat_sinavi.mapk"), "yaratilan kapsayici geri silindi");
 check(kp.open(KAPSAYICI, ANAHTAR), "kapsayici acildi");
 check(kp.active, "kapsayici aktif");
 check(kp.file_exists(SES), "kapsayicidaki dosya goruluyor");

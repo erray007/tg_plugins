@@ -196,6 +196,7 @@ struct tga_microphone {
 			dinleme = nullptr;
 			return false;
 		}
+		tga_kanal_matris_sifirla(dinleme, kayit_kanal_sayisi());
 		FMOD_Channel_SetVolume(dinleme, volume);
 		return true;
 	}
@@ -206,8 +207,22 @@ struct tga_microphone {
 			dinleme = nullptr;
 			return false;
 		}
+		tga_kanal_matris_sifirla(dinleme, kayit_kanal_sayisi());
 		FMOD_Channel_SetVolume(dinleme, volume);
 		return true;
+	}
+
+	/* The recording's channel count, for the shape of the matrix reset above.
+	A microphone channel is pooled like any other, so it can inherit a pan
+	matrix from a sound that ended - and nothing on this path would ever
+	remove it, because this path never writes a matrix of its own. */
+	int kayit_kanal_sayisi() const {
+		if (!kayit) return 1;
+		int ks = 0;
+		if (FMOD_Sound_GetFormat(kayit, nullptr, nullptr, &ks, nullptr) == FMOD_OK
+			&& ks > 0)
+			return ks;
+		return 1;
 	}
 	void stop_playback() {
 		if (dinleme) {

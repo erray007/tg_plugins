@@ -291,10 +291,18 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("king_pack", "bool extract_file(const string &in, const string &in)", asFUNCTION(tga_kp_extract), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_pack", "string[]@ get_file_list()", asFUNCTION(tga_kp_list), asCALL_CDECL_OBJFIRST);
 	/* PAKETE YAZMA. Imzalar king'le birebir (uint64 donusler dahil), tek fark
-	open'in UCUNCU parametresi: "yoksa yarat". king'in iki parametreli open'i
-	olmayan hedefi sessizce YARATIP true donuyor; bizde okuyan bir cagiran
-	yanlis yolda basarisiz oluyor, yaratmak isteyen acikca soyluyor. Gerekce
-	tga_pack.h'de (olculmus tuzak: oyun sessizce susuyordu). */
+	open'in UCUNCU parametresi: "yoksa yarat".
+	BU YORUM EVVELCE TERSINI SOYLUYORDU ("bizde okuyan bir cagiran yanlis yolda
+	basarisiz oluyor") ve bu YANLISTI: iki parametreli open king'in sozlesmesini
+	birebir tutuyor, yani olmayan hedefi YARATIP true donuyor -- oyunun kendi
+	t_paket_yazma.nvgt:149'u bunu "yoksa yarat varsayilani" diye pinliyor ve
+	new_pack_creator.nvgt buna dayaniyor. Varsayilani degistirmek o araclari
+	kirardi.
+	Katilik EKLENEN bir seydir, degistirilen degil: ucuncu parametre false ile
+	gelir ve OKUYAN taraf onu gecer (extra_functions.nvgt:148 set_sound_pack,
+	ustune "sifir dosyali paket kurulmaz" agi). Yanlis yorum tests/16_paket'te
+	iki kirmizi olarak yasiyordu ve o testin biraktigi artik kendi kontrolunu
+	kalici olarak bozuyordu. Gerekce tga_pack.h'de. */
 	e->RegisterObjectMethod("king_pack", "bool open(const string &in, const string &in, bool)", asFUNCTION(tga_kp_open3), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_pack", "bool add_from_memory(const string &in, const string &in)", asFUNCTION(tga_kp_add_mem), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("king_pack", "bool remove_file(const string &in)", asFUNCTION(tga_kp_remove), asCALL_CDECL_OBJFIRST);

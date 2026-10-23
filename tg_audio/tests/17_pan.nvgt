@@ -102,9 +102,16 @@ s.play();
 check_near(s.pan, -40.0, 0.001, "caldiktan sonra pan geri okunuyor");
 s.pan = 0.0;
 check_near(s.pan, 0.0, 0.001, "sifira donuyor");
-/* Clamped like king's, which clamps to -100..100 (king_sound.h:1304). */
+/* Clamped like king's, which clamps to -100..100 (king_sound.h:1304).
+THE CHECK USED TO EXPECT 250 BACK, contradicting the comment directly above
+it: it asserted "the raw value is stored, the clamping happens in the DSP".
+It does not, and set_pan says why - the value read back IS the value written,
+so an unclamped 250 would come back as 250 and the next pan slide would start
+from there. Both ends are pinned now; the old check only touched one. */
 s.pan = 250.0;
-check_near(s.pan, 250.0, 0.001, "ham deger saklaniyor, kirpma DSP de");
+check_near(s.pan, 100.0, 0.001, "ust uc +100'e kirpiliyor");
+s.pan = -250.0;
+check_near(s.pan, -100.0, 0.001, "alt uc -100'e kirpiliyor");
 s.close();
 tga_engine_shutdown();
 

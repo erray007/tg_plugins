@@ -37,6 +37,22 @@ def main():
     if not beklenen or any(not os.path.exists(f) for f in beklenen):
         kos([sys.executable, "ton_uret.py"])
 
+    """The pack fixture is regenerated on the same terms, and it was MISSING
+    from this check for long enough to cost a diagnosis: audio/paket was an
+    empty directory and audio/paket.mapk a 48-byte stub, so 16_paket came back
+    12/12 red and 31_akis 11 red - on a build whose only change was to a
+    comment. Four reds of unknown origin is exactly the state in which a real
+    regression hides, and these two were read as "pre-existing" twice before
+    anyone looked. The names are read from paket_uret.py so the two cannot
+    drift; a directory counts as present only if it holds something, since
+    king's own open() CREATES a missing directory and would otherwise satisfy
+    this check with the emptiness it just made."""
+    paket_yollari = re.findall(r'^(?:KLASOR|KAPSAYICI) = "([^"]+)"', io.open(
+        "paket_uret.py", encoding="utf-8").read(), re.M)
+    if not paket_yollari or any(not os.path.exists(f) or (
+            os.path.isdir(f) and not os.listdir(f)) for f in paket_yollari):
+        kos([sys.executable, "paket_uret.py"])
+
     betikler = sorted(glob.glob("[0-9]*.nvgt"))
     gecen = basarisiz = 0
     for b in betikler:
@@ -75,6 +91,8 @@ def main():
               "27_okluzyon_uctan_uca": ["okluzyon_kontrol.py"],
               "30_dinleyici_ortami": ["ortam_kontrol.py"],
               "33_bus": ["bus_kontrol.py"],
+              "35_matris_mirasi": ["matris_kontrol.py"],
+              "36_api_etkileri": ["etki_kontrol.py"],
               "28_harita_okluzyon": [],
               "18_legacy_mesafe": [],
               "19_yakin_alan": []}
@@ -109,6 +127,24 @@ def main():
             print("FAIL  %-22s %s" % (ad, satir))
             for l in kotu[:4]:
                 print("        " + l.strip())
+            """THE WHOLE OUTPUT OF A FAILING TEST IS KEPT, and the reason is
+            this run's own history: four reds sat in this suite for days,
+            twice dismissed as "pre-existing", and every one of them turned
+            out to be explainable in seconds once its full output was read -
+            a missing pack fixture, test litter that froze two checks, and a
+            stale expectation. The four printed lines above are a summary;
+            a red whose cause is unknown is exactly where a real regression
+            hides. One file per failing test, overwritten each run."""
+            try:
+                dok = os.path.join("out", ad + "_cikti.txt")
+                with io.open(dok, "w", encoding="utf-8", errors="replace") as fh:
+                    fh.write(cikti)
+                    if ad in ek and ek[ad]:
+                        fh.write("\n--- python kontrolu ---\n")
+                        fh.write(cikti2)
+                print("        (tam cikti: %s)" % dok)
+            except Exception as e:
+                print("        (tam cikti yazilamadi: %s)" % e)
     print("")
     print("TAKIM gecen=%d basarisiz=%d" % (gecen, basarisiz))
     return 1 if basarisiz else 0

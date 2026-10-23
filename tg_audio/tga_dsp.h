@@ -1653,6 +1653,53 @@ static FMOD_CHANNELGROUP* tga_bus_group(int i) {
 and neither should have to know the enum. */
 static FMOD_CHANNELGROUP* tga_world_group() { return tga_bus_group(TGA_BUS_WORLD); }
 
+/* Clears whatever mix matrix a recycled channel still carries, and this is a
+measured requirement rather than a precaution.
+FMOD hands out channels from a pool. A sound that installed a pan mix matrix
+(tga_sound pan_uygula, the only writer) ends, its channel returns to the pool,
+and the matrix returns with it: the next sound to be given that channel plays
+through the previous sound's imbalance. It cannot undo it either, because the
+"is this matrix mine" flag lives on the sound object and a fresh one is born
+false - so the owner of the matrix is gone and nothing claims it.
+Measured, tests/35_matris_mirasi: a stationary pan -20 sound left exactly
+20.00 dB of imbalance on the next UNPOSITIONED sound to take its channel, the
+sign followed the polluter's pan, and the control arm (polluter pan 0, no
+matrix installed) came back at 0.00. That is the game's own case - its own
+footstep sounds are unpositioned, so one press of the buffer-navigation key
+left every later step leaning left until the process was restarted, which is
+what the user reported.
+A POSITIONED sound keeps its BALANCE but loses GAIN, and the mechanism was
+measured by splitting the moment the spatialiser is attached (the DSP only
+goes on once the sound is both positioned and playing, so the same sound can
+be rendered before and after): with no DSP the inherited matrix is audible at
++20.00 dB of imbalance, and the instant the DSP is attached that drops to the
+HRTF's own -0.17 dB. The matrix lands on the DSP's INPUT, and the binaural
+convolution combines both input channels, so the imbalance never reaches the
+output - but the gain does: gl=1.0 and gr=0.1 average to 0.55, which is
+-5.19 dB, and 5.19 dB is what the positioned arm measured. So phonon's HRTF is
+what protects the positioned path, and the unprotected path is precisely the
+one where pan is applied WITHOUT it.
+That also means a check that only watches balance PASSES a positioned sound
+that is 5 dB down, which is how this went unnoticed at first; the test pins
+level as well as balance.
+NULL asks FMOD for its own default for this channel count, which hand-writing
+an identity cannot do safely: the correct identity differs between a mono
+source (2x1) and a stereo one (2x2), and guessing wrong installs a NEW defect
+in place of the old one. The explicit identity is only a fallback for a build
+whose SetMixMatrix rejects a null matrix, and it needs the source's channel
+count for exactly that reason. */
+static void tga_kanal_matris_sifirla(FMOD_CHANNEL* ch, int giris_kanali) {
+	if (!ch) return;
+	if (FMOD_Channel_SetMixMatrix(ch, nullptr, 0, 0, 0) == FMOD_OK) return;
+	if (giris_kanali >= 2) {
+		float m[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+		FMOD_Channel_SetMixMatrix(ch, m, 2, 2, 0);
+	} else {
+		float m[2] = { 1.0f, 1.0f };
+		FMOD_Channel_SetMixMatrix(ch, m, 2, 1, 0);
+	}
+}
+
 static void tga_bus_set_volume(const std::string& ad, float pct) {
 	const int i = tga_bus_bul(ad);
 	if (i < 0) return;

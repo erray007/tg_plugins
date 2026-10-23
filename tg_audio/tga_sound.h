@@ -597,8 +597,14 @@ struct tga_sound {
 		/* Ramp enabled: FMOD interpolates the gain over the first block rather
 		than applying it as a step. */
 		FMOD_Channel_SetVolumeRamp(channel, 1);
-		/* A fresh channel carries no matrix of ours, and a pan set before
-		play() has to reach it. */
+		/* THE CHANNEL IS NOT FRESH, IT IS RECYCLED. It comes from FMOD's pool
+		and can still carry the mix matrix the PREVIOUS sound installed on it;
+		pan_uygula() would not undo that, because pan_matris is per object and
+		this one is born false. Measured at 20.00 dB of inherited imbalance on
+		an unpositioned sound, see tga_kanal_matris_sifirla. Cleared unconditionally
+		here, before pan_uygula() gets to decide anything - and pan_matris is
+		false afterwards because the statement above is now true. */
+		tga_kanal_matris_sifirla(channel, kaynak_kanal_sayisi());
 		pan_matris = false;
 		pan_uygula();
 		/* The channel is new, so it starts at FMOD's default whatever the game
@@ -671,6 +677,21 @@ struct tga_sound {
 	/* True while a pan mix matrix of ours is installed on the channel, so the
 	identity is only written back over a matrix we put there. */
 	bool pan_matris = false;
+
+	/* The SOURCE's channel count, which decides the shape of every mix matrix
+	written for this sound: a stereo source maps 2x2, a mono one 2x1, and a
+	matrix of the wrong shape is a defect rather than a no-op. Read from FMOD
+	rather than cached because the sound can be reloaded under us; 2 is the
+	safe answer when the format cannot be read, since that is what the engine
+	outputs. */
+	int kaynak_kanal_sayisi() const {
+		if (!snd) return 2;
+		int ks = 0;
+		if (FMOD_Sound_GetFormat(snd, nullptr, nullptr, &ks, nullptr) == FMOD_OK
+			&& ks > 0)
+			return ks;
+		return 2;
+	}
 
 	/* True between a pause request and the moment the fade finishes and
 	FMOD is actually told. The accessors answer from intent during that
@@ -1149,12 +1170,13 @@ struct tga_sound {
 		if (pan > 1.0f) pan = 1.0f;
 
 		if (konumlu || pan == 0.0f) {
-			/* Only undo a matrix we installed ourselves. Writing an identity to
-			a channel that never had one risks disagreeing with FMOD's own
-			default for that channel count. */
+			/* Only touched when a matrix of ours is installed: play() already
+			cleared whatever the channel arrived with, so there is nothing else
+			here to undo. Reset through FMOD's own default rather than a
+			hand-written identity, which the earlier code got wrong for a mono
+			source - it wrote a 2x2 identity over a 2x1 matrix. */
 			if (pan_matris) {
-				float m[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
-				FMOD_Channel_SetMixMatrix(channel, m, 2, 2, 0);
+				tga_kanal_matris_sifirla(channel, kaynak_kanal_sayisi());
 				pan_matris = false;
 			}
 			return;
@@ -1172,14 +1194,7 @@ struct tga_sound {
 		const float kisik = powf(10.0f, -5.0f * fabsf(pan));
 		const float gl = (pan > 0.0f) ? kisik : 1.0f;
 		const float gr = (pan < 0.0f) ? kisik : 1.0f;
-		int kanal_sayisi = 2;
-		if (snd) {
-			int ks = 0;
-			if (FMOD_Sound_GetFormat(snd, nullptr, nullptr, &ks, nullptr) == FMOD_OK
-				&& ks > 0) {
-				kanal_sayisi = ks;
-			}
-		}
+		const int kanal_sayisi = kaynak_kanal_sayisi();
 		if (kanal_sayisi >= 2) {
 			float m[4] = { gl, 0.0f, 0.0f, gr };
 			FMOD_Channel_SetMixMatrix(channel, m, 2, 2, 0);
