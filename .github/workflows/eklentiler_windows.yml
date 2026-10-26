@@ -1,0 +1,124 @@
+# tg_audio ve map_system -- Windows (x64)
+#
+# NEDEN BU IS VAR: Windows eklentileri bugune kadar YEREL derleniyordu
+# (D:\nvgt + MSVC), yani bu platform CI'da hic yoktu. 2026-10-25'te gelistirme
+# makinesi formatlandi ve Visual Studio ile birlikte `cl` gitti -- kaynak ve
+# bagimliliklar D: surucusunde sapasaglam duruyordu ama derleyici olmadigi icin
+# tek satir eklenti uretilemiyordu. macOS ve Android'in CI'da olmasi o gun o
+# iki platformu is gorur halde tuttu; Windows'u tutan bir sey yoktu.
+#
+# macOS/Android kardeslerinden farklari:
+#   1. ARAC ZINCIRI HAZIR: GitHub'in windows imajinda Visual Studio kurulu ve
+#      SCons MSVC'yi kendisi buluyor, yani NDK gibi elle verilecek bir yol yok.
+#      NVGT'nin kendi release.yml'i de bu isi boyle yapiyor (`pip3 install
+#      scons` + `scons`), tek fark orada `no_upx=0` var -- o NVGT'nin exe'sini
+#      sikistirmak icin, eklentiyle ilgisi yok.
+#   2. ONEK YOK: POSIX'te SCons "lib" onekini ekliyor ve iki ad birden
+#      deneniyordu; Windows'ta cikti dogrudan tg_audio.dll.
+#   3. CIKTI release/lib (PLUGIN_DEST_DIR varsayilani), Android'deki
+#      release/lib_android ayrimi burada yok.
+#
+# Bagimliliklar indiriliyor, uretilmiyor: scons `deps=download` varsayilaniyla
+# windev paketini nvgt.dev'den cekiyor (build/osdev_sconscript.py, paket adi
+# "win" + "dev"). FMOD bu depodan geliyor (indirmesi hesap gerektirdigi icin
+# CI onu getiremez), phonon ve opus NVGT'nin vcpkg setinden.
+#
+# NVGT PINI: eklenti API surumu NVGT'ye bagli (nvgt_plugin.h
+# NVGT_PLUGIN_API_VERSION) ve AngelScript ABI uyumsuzlugu canliyi SIGABRT ile
+# cokertmisti -- varsayilan, yerel agacin bulundugu commit olmali.
+name: eklentiler (windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nvgt_ref:
+        description: "NVGT commit/dal -- eklenti API surumu BUNA bagli, yerel agacla ayni olmali"
+        required: false
+        default: "e52d407b1cb8844b4d15668b99cf76558f7b879a"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    # Butun adimlar bash: Windows imajinda git bash var ve kardes
+    # workflow'larla ayni komutlar (cp -r, test -f) calisiyor. pwsh'de `cp -r`
+    # ve `test` baska sey demek.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: eklenti kaynagi (bu depo)
+        uses: actions/checkout@v5
+        with:
+          path: tg_plugins
+
+      # Alt moduller GEREKMIYOR: vcpkg yalnizca bagimlilik URETIMI icin lazim
+      # ve biz hazir paketi indiriyoruz.
+      - name: NVGT kaynagi
+        uses: actions/checkout@v5
+        with:
+          repository: samtupy/nvgt
+          ref: ${{ inputs.nvgt_ref }}
+          path: nvgt
+          submodules: false
+
+      - name: arac zinciri
+        run: |
+          python -m pip install scons
+          scons --version | head -2
+
+      # windev indirmesini cache'liyoruz: paket nvgt.dev'den geliyor ve scons
+      # "varsa ve yeniyse indirmez" davraniyor, yani cache yalniz ag trafigini
+      # kesiyor. Anahtarda hash YOK cunku paketin surumu bu depodaki hicbir
+      # dosyaya bagli degil.
+      - name: windev cache
+        uses: actions/cache@v4
+        with:
+          path: nvgt/windev
+          key: windev-${{ github.run_id }}
+          restore-keys: windev-
+
+      - name: eklentileri NVGT agacina koy
+        run: |
+          cp -r tg_plugins/map_system nvgt/plugin/map_system
+          cp -r tg_plugins/tg_audio nvgt/plugin/tg_audio
+          ls nvgt/plugin/
+
+      # map_system ONCE: hicbir kutuphaneye baglanmadigi icin zincirin
+      # (MSVC + windev + scons) calistigini FMOD/phonon'a hic dokunmadan
+      # kanitliyor. Bu hedef duserse sorun bagimliliklarda DEGIL kurulumda.
+      # macOS isinde bu ayrim ilk kosumda ise yaradi.
+      - name: map_system derle
+        run: |
+          cd nvgt
+          scons -Q release/lib/map_system.dll
+          ls -la release/lib/
+
+      - name: tg_audio derle
+        run: |
+          cd nvgt
+          scons -Q release/lib/tg_audio.dll
+          ls -la release/lib/
+
+      # Uretildigini VARSAYMIYORUZ: scons basarili donup hedefi atlayabilir
+      # (ornegin yanlis yola yazarsa), ve o durumda artifact sessizce bos
+      # cikardi.
+      - name: dogrulama
+        run: |
+          cd nvgt/release/lib
+          for ad in map_system tg_audio; do
+            test -f "$ad.dll" || { echo "$ad.dll uretilmedi"; exit 1; }
+            echo "--- $ad.dll  $(stat -c %s "$ad.dll") bayt ---"
+            # dumpbin PATH'te olmayabilir; mimari bilgisi bonus, sart degil.
+            dumpbin //headers "$ad.dll" 2>/dev/null | grep -E "machine|DLL" | head -3 || true
+          done
+
+      - name: API surumu
+        run: grep -n "define NVGT_PLUGIN_API_VERSION" nvgt/src/nvgt_plugin.h
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eklentiler_windows_x64
+          path: |
+            nvgt/release/lib/map_system.dll
+            nvgt/release/lib/tg_audio.dll
+          if-no-files-found: error
