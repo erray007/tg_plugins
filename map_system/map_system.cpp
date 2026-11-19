@@ -738,11 +738,8 @@ frame first, so a later object of 256+ on any axis loses to an earlier smaller
 one; HVR maps rely on later lines (walls over floors, doors in walls)
 overriding earlier ones. Callers give each line an increasing id, so the
 highest id is the last line. */
-string map_get_top_tile_at(string mapName,float x,float y,float z){
-auto mit=all_maps.find(mapName);
-if(mit==all_maps.end())return"";
-GameMapData* m=mit->second.get();
-if(x<MIN_COORD_LIMIT||x>MAX_COORD_LIMIT)return"";
+static const MapObject* top_object_at(GameMapData* m,float x,float y,float z){
+if(x<MIN_COORD_LIMIT||x>MAX_COORD_LIMIT)return nullptr;
 int best_id=INT_MIN;
 const MapObject* best=nullptr;
 for(int i=0;i<TOTAL_FRAMES;i++){
@@ -758,7 +755,30 @@ if(list[j].contains(x,y,z)){best_id=id;best=&list[j];break;}
 }
 }
 }
+return best;
+}
+string map_get_top_tile_at(string mapName,float x,float y,float z){
+auto mit=all_maps.find(mapName);
+if(mit==all_maps.end())return"";
+const MapObject* best=top_object_at(mit->second.get(),x,y,z);
 return best?best->type:"";
+}
+/* Wall test with the same highest-id-wins rule as map_get_top_tile_at, so a
+later floor or door over a wall stays passable. */
+bool map_is_top_wall_at(string mapName,float x,float y,float z){
+auto mit=all_maps.find(mapName);
+if(mit==all_maps.end())return false;
+const MapObject* best=top_object_at(mit->second.get(),x,y,z);
+return best&&best->is_wall;
+}
+/* Chunks index ids only, so flipping is_wall in place needs no re-registration. */
+bool map_set_wall_by_id(string mapName,int id,bool wall){
+auto mit=all_maps.find(mapName);
+if(mit==all_maps.end())return false;
+auto ob=mit->second->objects.find(id);
+if(ob==mit->second->objects.end())return false;
+for(auto& obj:ob->second)obj.is_wall=wall;
+return true;
 }
 string map_get_tile_index_from_id(string mapName,int id){
 if(all_maps.find(mapName)!=all_maps.end()){
@@ -1312,12 +1332,18 @@ for(asUINT i=0;i<entries.size();i++){
 }
 return arr;
 }
-string map_find_path(string mapName,int sx,int sy,int sz,int ex,int ey,int ez,string ruleString,int limit,bool partial_match){
+/* top_wins=true resolves each cell with top_object_at (highest id wins) instead
+of the legacy smallest-frame-first scan, which depends on insertion order, and treats an empty cell as a wall. */
+static const string PATH_AIR_TYPE="air";
+string map_find_path(string mapName,int sx,int sy,int sz,int ex,int ey,int ez,string ruleString,int limit,bool partial_match,bool top_wins){
 if(all_maps.find(mapName)==all_maps.end())return"";
 GameMapData* m=all_maps[mapName].get();
 map<string,int>costs=parse_rules(ruleString);
 if(sx<MIN_COORD_LIMIT||sx>MAX_COORD_LIMIT||ex<MIN_COORD_LIMIT||ex>MAX_COORD_LIMIT)return"";
 bool ghostMode=(costs.count("ignore_walls")&&costs["ignore_walls"]==1);
+auto defaultIt=costs.find("default");
+const bool hasDefaultCost=defaultIt!=costs.end();
+const int defaultCost=hasDefaultCost?defaultIt->second:1;
 unordered_map<unsigned long long,Node*>allNodes;
 vector<unique_ptr<Node>>nodeGuard;
 priority_queue<Node*,vector<Node*>,CompareNode>openSet;
@@ -1362,9 +1388,14 @@ unsigned long long nKey=get_coord_hash(nx,ny,nz);
 if(allNodes.count(nKey)){
 if(current->g_cost+1>=allNodes[nKey]->g_cost)continue;
 }
-string tileType="air";
+const string* tileType=&PATH_AIR_TYPE;
 bool isSolidWall=false;
-for(int f=TOTAL_FRAMES-1;f>=0;f--){
+if(top_wins){
+const MapObject* top=top_object_at(m,nx,ny,nz);
+// An empty cell is not walkable here, otherwise "default" costs tunnel through the void.
+if(top){tileType=&top->type;isSolidWall=top->is_wall;}
+else isSolidWall=true;
+}else for(int f=TOTAL_FRAMES-1;f>=0;f--){
 int size=FRAME_SIZES[f];
 unsigned long long chunkKey=get_chunk_hash(nx,ny,nz,size);
 if(m->chunks[f].find(chunkKey)!=m->chunks[f].end()){
@@ -1376,7 +1407,7 @@ vector<MapObject>& list=m->objects[id];
 for(int j=list.size()-1;j>=0;j--){
 const auto& obj=list[j];
 if(obj.contains(nx,ny,nz)){
-tileType=obj.type;
+tileType=&obj.type;
 if(obj.is_wall)isSolidWall=true;
 goto found_tile;
 }
@@ -1392,21 +1423,22 @@ moveCost=ghostMode?1:WALL_COST;
 }else{
 bool costFound=false;
 if(!partial_match){
-if(costs.count(tileType)){
-moveCost=costs[tileType];
+auto ct=costs.find(*tileType);
+if(ct!=costs.end()){
+moveCost=ct->second;
 costFound=true;
 }
 }else{
 for(auto const&[rule,cost]:costs){
-if(tileType.find(rule)==0){
+if(tileType->compare(0,rule.size(),rule)==0){
 moveCost=cost;
 costFound=true;
 break;
 }
 }
 }
-if(!costFound&&costs.count("default")){
-moveCost=costs["default"];
+if(!costFound&&hasDefaultCost){
+moveCost=defaultCost;
 }
 }
 if(moveCost>=WALL_COST)continue;
@@ -1618,6 +1650,8 @@ shared->script_engine->RegisterGlobalFunction("string map_get_tile_index_from_id
 shared->script_engine->RegisterGlobalFunction("string map_get_tile_list(string map, float px, float py, float pz, int dist, string parse=\":\")",asFUNCTION(map_get_tile_list),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("bool map_is_stair(string map, float x, float y, float z)",asFUNCTION(map_is_stair),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("bool map_is_wall_at(string map, float x, float y, float z, bool respect_override = false)",asFUNCTION(map_is_wall_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("bool map_is_top_wall_at(string map, float x, float y, float z)",asFUNCTION(map_is_top_wall_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("bool map_set_wall_by_id(string map, int id, bool wall)",asFUNCTION(map_set_wall_by_id),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_add_zone(string map, float minx, float maxx, float miny, float maxy, float minz, float maxz, int id, string text, bool trackable=false)",asFUNCTION(map_add_zone),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_remove_zone(string map, int id)",asFUNCTION(map_remove_zone),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_zone_at(string map, float x, float y, float z)",asFUNCTION(map_get_zone_at),asCALL_CDECL);
@@ -1635,7 +1669,7 @@ shared->script_engine->RegisterGlobalFunction("string map_get_climate_at(string 
 shared->script_engine->RegisterGlobalFunction("bool map_is_interior(string map, float x, float y, float z)",asFUNCTION(map_is_interior),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("climate_info map_query_climate(string map, float x, float y, float z, double current_time)",asFUNCTION(map_query_climate),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_clear_climates(string map)",asFUNCTION(map_clear_climates),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("string map_find_path(string map, int sx, int sy, int sz, int ex, int ey, int ez, string rules, int limit=15000, bool partial=false)",asFUNCTION(map_find_path),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("string map_find_path(string map, int sx, int sy, int sz, int ex, int ey, int ez, string rules, int limit=15000, bool partial=false, bool top_wins=false)",asFUNCTION(map_find_path),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_add_effect(string map, int id, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, string params)",asFUNCTION(map_add_effect),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_remove_effect(string map, int id)",asFUNCTION(map_remove_effect),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_fx_from_location(string map, float x, float y, float z)",asFUNCTION(map_get_fx_from_location),asCALL_CDECL);
