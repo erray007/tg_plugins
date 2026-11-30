@@ -20,6 +20,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_capture.h"
 #include "tga_env.h"
 #include "tga_render.h"
+#include "tga_scene.h"
 #include "tga_space.h"
 #include "tga_dsp.h"
 #include "tga_kaydirma.h"
@@ -93,6 +94,16 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_phonon_sample_rate()", asFUNCTION(tga_phonon_sample_rate), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_hrtf_rms(bool)", asFUNCTION(tga_set_hrtf_rms), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_get_hrtf_rms()", asFUNCTION(tga_get_hrtf_rms), asCALL_CDECL);
+	/* The Steam Audio scene, see tga_scene.h. tga_scene_generation is the
+	diagnostic a test reads to prove a commit happened. */
+	e->RegisterGlobalFunction("bool sound_scene_add_acoustic(const string &in, float, float, float, float, float, float, float)", asFUNCTION(tga_scene_add_acoustic), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_scene_add_box(int, float, float, float, float, float, float, const string &in)", asFUNCTION(tga_scene_add_box), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_scene_remove_box(int)", asFUNCTION(tga_scene_remove_box), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_scene_reset()", asFUNCTION(tga_scene_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("int sound_scene_box_count()", asFUNCTION(tga_scene_box_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_scene_scale(float) property", asFUNCTION(tga_scene_set_scale), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_scene_scale() property", asFUNCTION(tga_scene_get_scale), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint64 tga_scene_generation()", asFUNCTION(tga_scene_generation), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_passthrough_reset()", asFUNCTION(tga_passthrough_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_pt_durum()", asFUNCTION(tga_pt_durum), asCALL_CDECL);

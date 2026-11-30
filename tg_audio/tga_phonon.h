@@ -83,7 +83,13 @@ static bool tga_phonon_init(int rate, int frame) {
 	return true;
 }
 
+/* Defined in tga_scene.h, which includes this file. */
+static void tga_scene_release_phonon();
+
 static void tga_phonon_shutdown() {
+	/* The scene and its meshes belong to the context, so they go first. The
+	box definitions survive for the next context. */
+	tga_scene_release_phonon();
 	if (g_tga_hrtf) iplHRTFRelease(&g_tga_hrtf);
 	if (g_tga_ipl) iplContextRelease(&g_tga_ipl);
 	g_tga_hrtf = nullptr;

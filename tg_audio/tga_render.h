@@ -16,6 +16,7 @@
 #pragma once
 #include <string>
 #include "tga_engine.h"
+#include "tga_scene.h"
 
 /* Held in a static so the pointer handed to FMOD_System_Init stays valid for
 the duration of the call. */
@@ -52,6 +53,8 @@ static void tga_update() {
 	saatinden aliyorlar, ama birinin onlari ADIMLAMASI gerekiyor -- yoksa
 	deger yalniz soran biri oldugunda degisir ve fade duyulmaz. */
 	tga_kaydirma_update();
+	/* Scene edits made this frame become one Steam Audio commit. */
+	tga_scene_commit_if_dirty();
 }
 
 static void tga_render(int ms) {
@@ -61,6 +64,9 @@ static void tga_render(int ms) {
 	const double blok_ms = 1000.0 * (double)g_tga_block / (double)g_tga_rate;
 	int adim = (int)((double)ms / blok_ms + 0.5);
 	if (adim < 1) adim = 1;
+	/* Once per call, as tga_update does once per frame: edits made before the
+	render are committed before its first block. */
+	tga_scene_commit_if_dirty();
 	for (int i = 0; i < adim; i++) {
 		/* BEFORE the block is mixed, so the gain this step computed applies to
 		the samples it was computed for. This loop does not go through
