@@ -402,6 +402,11 @@ kuresel, motor ise kapanip yeniden kurulabiliyor -- yenilenmezse saklanan
 deger ile DUYULAN ses ayrisir ve okunan sayi yalan olur. Butun bantlar 0
 ise hicbir sey kurulmuyor. */
 static void tga_master_eq_yenile();
+/* The Steam Audio simulator and its reflection thread, defined in tga_sim.h:
+started once Steam Audio is up, stopped after FMOD is closed (no DSP callback
+can read the source pool then) and before the scene is released. */
+static void tga_sim_start();
+static void tga_sim_stop();
 
 /* Releases per drain call. 8 by default, and the default is measured rather
  * than chosen: a single FMOD_Sound_Release was timed at up to 10 ms, so an
@@ -840,6 +845,8 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	donmuyordu -- okunan sayi 12 derken ses duz caliyordu. Bus kazanclari ayni
 	kurali zaten tasiyor. */
 	tga_master_eq_yenile();
+	/* No failure path: an engine without a simulator plays everything dry. */
+	tga_sim_start();
 	return true;
 }
 
@@ -956,7 +963,9 @@ static void tga_engine_shutdown() {
 	g_tga_block = 0;
 	g_tga_nrt = false;
 	/* After FMOD, because a DSP callback can still be running until the system
-	is closed and it reads these objects. */
+	is closed and it reads these objects. The simulator goes first: its
+	thread traces the scene that tga_phonon_shutdown releases. */
+	tga_sim_stop();
 	tga_phonon_shutdown();
 }
 

@@ -83,11 +83,16 @@ static bool tga_phonon_init(int rate, int frame) {
 	return true;
 }
 
-/* Defined in tga_scene.h, which includes this file. */
+/* Defined in tga_scene.h and tga_sim.h, which include this file. */
 static void tga_scene_release_phonon();
+static void tga_sim_stop();
 
 static void tga_phonon_shutdown() {
-	/* The scene and its meshes belong to the context, so they go first. The
+	/* The reflection thread is joined and the simulator released before the
+	scene: a run traces the scene's meshes. tga_engine_shutdown already did
+	this; repeated here so no path can release the scene under a live thread. */
+	tga_sim_stop();
+	/* The scene and its meshes belong to the context, so they go next. The
 	box definitions survive for the next context. */
 	tga_scene_release_phonon();
 	if (g_tga_hrtf) iplHRTFRelease(&g_tga_hrtf);

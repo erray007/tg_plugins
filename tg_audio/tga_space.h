@@ -65,6 +65,14 @@ struct tga_space_snapshot {
 	writes this on every spawn (sound_pool.nvgt set_hrtf(king_global_hrtf)),
 	so one sound must not be able to undo the player's global choice. */
 	std::atomic<bool> hrtf{true};
+	/* REFLECTION SLOT, 0..63, or -1 for none. Written by the game thread's
+	selection (tga_sim.h), read by the audio thread to find this sound's
+	IPLSource in the simulator's fixed pool. The pool lives as long as the
+	simulator, which outlives every DSP callback, so an index is all that has
+	to cross threads. */
+	std::atomic<int> refl_slot{-1};
+	/* Index in the simulator's registry, or -1. GAME THREAD ONLY. */
+	int sim_reg = -1;
 };
 
 static std::atomic<float> g_tga_lx{0.0f};

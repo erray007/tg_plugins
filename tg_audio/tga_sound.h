@@ -473,6 +473,7 @@ struct tga_sound {
 			fx.clear();
 			/* Sarkan ses artik okunamaz, yani halkayi okuyacak kimse de yok. */
 			if (akis) { delete akis; akis = nullptr; }
+			tga_sim_detach(space);
 			channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true;
 		}
 		/* NO DRAIN HERE EITHER, and this was the expensive one.
@@ -516,6 +517,7 @@ struct tga_sound {
 		varken) zaten pending'e verirken siliyor. */
 		if (snd) { tga_akis_sil(snd); FMOD_Sound_Release(snd); snd = nullptr; }
 		if (dsp) { tga_live_dsp_remove(dsp); FMOD_DSP_Release(dsp); dsp = nullptr; }
+		tga_sim_detach(space);
 		path.clear();
 		/* A held seek belongs to the file that is going away: its timeline is
 		the OLD one, and carrying it onto the next load would start an
@@ -760,8 +762,11 @@ struct tga_sound {
 	static const int STOP_ESKI = 4;
 
 	bool stop() {
-		if (olu()) { channel = nullptr; dsp = nullptr; return false; }
+		if (olu()) { tga_sim_detach(space); channel = nullptr; dsp = nullptr; return false; }
 		if (!channel) return false;
+		/* The spatialiser leaves with the channel, and so does the
+		reflection slot. */
+		tga_sim_detach(space);
 		unsigned long long parentclock = 0;
 		/* Non-zero once a fade is pending, so the drain knows to stop the
 		channel rather than release it while it is still sounding. */
@@ -1242,6 +1247,14 @@ struct tga_sound {
 			return;
 		}
 		tga_live_dsp_add(dsp, channel);
+		/* A candidate for a reflection slot from now until the spatialiser
+		leaves the channel. */
+		tga_sim_attach(space, channel);
+	}
+
+	/* Diagnostic: whether this sound holds one of the 64 reflection slots. */
+	bool reflecting() const {
+		return space && space->refl_slot.load(std::memory_order_relaxed) >= 0;
 	}
 
 	/* Kaydirma varken ARA DEGER okunuyor; gerekcesi mikserdeki ikiziyle

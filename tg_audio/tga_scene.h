@@ -23,15 +23,21 @@
  * defined: it is built as generic first and picks the real values up once the
  * name arrives.
  *
- * THREADING: every function here runs on the game thread. The mutex guards
- * the store against the game thread's own re-entry from script callbacks and
- * keeps the contract explicit; the audio thread never touches this file. The
- * generation is atomic because the simulation thread reads it to learn that
- * the scene changed.
+ * THREADING: every function here runs on the game thread, and the audio
+ * thread never touches this file. The mutex is not for re-entry (a std::mutex
+ * taken twice on one thread deadlocks); it keeps the store consistent should a
+ * script ever edit it from a second thread, and no function here calls back
+ * into script while holding it. The generation is atomic so it can be read
+ * from anywhere.
  *
- * Commit is never implicit in an edit: an edit only sets the dirty flag and
- * tga_scene_commit_if_dirty() (called from the update path) does the work, so
- * a burst of edits in one frame is one iplSceneCommit. */
+ * NO EDIT TOUCHES A STEAM AUDIO OBJECT. The reflection thread traces this
+ * scene inside iplSimulatorRunReflections, so a mesh removed at edit time
+ * would be pulled out from under a running ray trace. An edit only changes the
+ * store: a removed box's mesh is RETIRED to a list, and the one place that
+ * adds, removes, releases and commits meshes is tga_scene_commit_if_dirty().
+ * tga_sim_update (tga_sim.h) calls that only while it holds the simulator
+ * gate, so the reflection thread is never inside a run when the scene changes.
+ * A burst of edits in one frame is still one iplSceneCommit. */
 
 #pragma once
 #include <phonon.h>
@@ -58,6 +64,9 @@ static std::unordered_map<std::string, IPLMaterial> g_tga_scene_acoustics;
 /* Ids whose mesh must be (re)built at the next commit. May hold an id twice or
 an id since removed; the commit checks each against the store. */
 static std::vector<int> g_tga_scene_stale;
+/* Meshes of removed boxes, still in the scene until the next commit removes
+and releases them. See THREADING above. */
+static std::vector<IPLStaticMesh> g_tga_scene_retired;
 static float g_tga_scene_scale = 1.0f;
 static bool g_tga_scene_dirty = false;
 static std::atomic<uint64_t> g_tga_scene_gen{0};
@@ -92,11 +101,26 @@ static void tga_scene_mark_stale(int id, tga_scene_box& b) {
 	g_tga_scene_dirty = true;
 }
 
-static void tga_scene_drop_mesh(tga_scene_box& b) {
+/* Commit-time only: takes a mesh out of the scene and releases it. */
+static void tga_scene_drop_mesh_now(IPLStaticMesh& mesh) {
+	if (!mesh) return;
+	if (g_tga_scene) iplStaticMeshRemove(mesh, g_tga_scene);
+	iplStaticMeshRelease(&mesh);
+	mesh = nullptr;
+}
+
+/* Edit-time: the box gives its mesh up to the retired list and the next
+commit removes it. Sets the dirty flag so that commit happens. */
+static void tga_scene_retire_mesh(tga_scene_box& b) {
 	if (!b.mesh) return;
-	if (g_tga_scene) iplStaticMeshRemove(b.mesh, g_tga_scene);
-	iplStaticMeshRelease(&b.mesh);
+	g_tga_scene_retired.push_back(b.mesh);
 	b.mesh = nullptr;
+	g_tga_scene_dirty = true;
+}
+
+static void tga_scene_drop_retired() {
+	for (size_t i = 0; i < g_tga_scene_retired.size(); i++) tga_scene_drop_mesh_now(g_tga_scene_retired[i]);
+	g_tga_scene_retired.clear();
 }
 
 /* Builds one box's mesh at the current scale, or nullptr when it has no area
@@ -142,7 +166,9 @@ static IPLStaticMesh tga_scene_build(const tga_scene_box& b) {
 	return mesh;
 }
 
-/* Lazily creates the scene on the live context. Caller holds the mutex. */
+/* Lazily creates the scene on the live context. Caller holds the mutex. A new
+scene is marked dirty, so it is committed before anything can simulate in it:
+a scene that exists but was never committed is not one Steam Audio may trace. */
 static bool tga_scene_ensure() {
 	if (g_tga_scene) return true;
 	if (!g_tga_ipl) return false;
@@ -152,6 +178,7 @@ static bool tga_scene_ensure() {
 		g_tga_scene = nullptr;
 		return false;
 	}
+	g_tga_scene_dirty = true;
 	return true;
 }
 
@@ -165,19 +192,36 @@ static IPLScene tga_scene_get() {
 
 static uint64_t tga_scene_generation() { return g_tga_scene_gen.load(std::memory_order_acquire); }
 
+/* The scene as it stands, WITHOUT creating one. The simulator reads this
+right after a commit, so whatever it gets has been committed. */
+static IPLScene tga_scene_current() {
+	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
+	return g_tga_scene;
+}
+
+/* True when an edit is waiting for a commit. */
+static bool tga_scene_pending() {
+	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
+	return g_tga_scene_dirty;
+}
+
 /* Rebuilds the stale boxes and commits, only when something changed. Returns
 true when a commit happened; the generation then rises by one. A box Steam
 Audio refuses is left without a mesh and not retried until it is edited again,
-so one bad box cannot turn every frame into a rebuild. */
+so one bad box cannot turn every frame into a rebuild.
+
+The caller guarantees no simulation is running in this scene: tga_sim_update
+calls it under the simulator gate, and without a simulator nothing runs. */
 static bool tga_scene_commit_if_dirty() {
 	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
 	if (!g_tga_scene_dirty) return false;
 	if (!tga_scene_ensure()) return false;
+	tga_scene_drop_retired();
 	for (size_t i = 0; i < g_tga_scene_stale.size(); i++) {
 		auto it = g_tga_scene_boxes.find(g_tga_scene_stale[i]);
 		if (it == g_tga_scene_boxes.end() || !it->second.stale) continue;
 		tga_scene_box& b = it->second;
-		tga_scene_drop_mesh(b);
+		tga_scene_drop_mesh_now(b.mesh);
 		b.mesh = tga_scene_build(b);
 		if (b.mesh) iplStaticMeshAdd(b.mesh, g_tga_scene);
 		b.stale = false;
@@ -189,14 +233,16 @@ static bool tga_scene_commit_if_dirty() {
 	return true;
 }
 
-/* Called from tga_phonon_shutdown before the context goes. Meshes and the
-scene are released; the definitions stay and are all marked stale, so the next
-context rebuilds the same scene on its first commit. */
+/* Called from tga_phonon_shutdown before the context goes, after the
+simulator and its thread are gone (tga_sim_stop). Meshes and the scene are
+released; the definitions stay and are all marked stale, so the next context
+rebuilds the same scene on its first commit. */
 static void tga_scene_release_phonon() {
 	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
 	g_tga_scene_stale.clear();
+	tga_scene_drop_retired();
 	for (auto& kv : g_tga_scene_boxes) {
-		tga_scene_drop_mesh(kv.second);
+		tga_scene_drop_mesh_now(kv.second.mesh);
 		kv.second.stale = true;
 		g_tga_scene_stale.push_back(kv.first);
 	}
@@ -263,7 +309,7 @@ static bool tga_scene_remove_box(int id) {
 	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
 	auto it = g_tga_scene_boxes.find(id);
 	if (it == g_tga_scene_boxes.end()) return false;
-	tga_scene_drop_mesh(it->second);
+	tga_scene_retire_mesh(it->second);
 	g_tga_scene_boxes.erase(it);
 	g_tga_scene_dirty = true;
 	return true;
@@ -274,7 +320,7 @@ not new materials. */
 static void tga_scene_reset() {
 	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
 	if (g_tga_scene_boxes.empty()) return;
-	for (auto& kv : g_tga_scene_boxes) tga_scene_drop_mesh(kv.second);
+	for (auto& kv : g_tga_scene_boxes) tga_scene_retire_mesh(kv.second);
 	g_tga_scene_boxes.clear();
 	g_tga_scene_stale.clear();
 	g_tga_scene_dirty = true;
@@ -295,5 +341,4 @@ static void tga_scene_set_scale(float k) {
 	if (k == g_tga_scene_scale) return;
 	g_tga_scene_scale = k;
 	for (auto& kv : g_tga_scene_boxes) tga_scene_mark_stale(kv.first, kv.second);
-	g_tga_scene_dirty = true;
 }

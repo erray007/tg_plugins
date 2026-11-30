@@ -1698,6 +1698,14 @@ static void tga_bus_uygula(int i) {
 	if (i < 0 || i >= TGA_BUS_SAYI) return;
 	tga_bus& b = g_tga_bus[i];
 	if (!b.grup) return;
+	/* A GROUP FROM A DEAD ENGINE IS NOT TOUCHED. FMOD frees the groups with the
+	system, and b.grup is only cleared lazily by tga_bus_group on the next
+	engine's first use - so sound_bus_reset() or a bus write between a shutdown
+	and the next init handed FMOD a freed group. Found when the simulator's
+	allocations moved the heap under it: 33_bus segfaulted between a shutdown
+	and the next init, every run, and passed with the simulator disabled. The
+	stored values still change; tga_bus_group applies them to the new group. */
+	if (!g_tga_system || g_tga_bus_nesil != g_tga_generation) return;
 	/* FMOD smooths a volume write across the block it lands in, so stepping
 	the ramp once per update is already click-free; the ramp exists so that no
 	caller has to write the fade loop by hand the way night.nvgt does. */

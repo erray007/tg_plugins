@@ -21,6 +21,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_env.h"
 #include "tga_render.h"
 #include "tga_scene.h"
+#include "tga_sim.h"
 #include "tga_space.h"
 #include "tga_dsp.h"
 #include "tga_kaydirma.h"
@@ -104,6 +105,16 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("void set_sound_scene_scale(float) property", asFUNCTION(tga_scene_set_scale), asCALL_CDECL);
 	e->RegisterGlobalFunction("float get_sound_scene_scale() property", asFUNCTION(tga_scene_get_scale), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint64 tga_scene_generation()", asFUNCTION(tga_scene_generation), asCALL_CDECL);
+	/* The simulator, see tga_sim.h. sound_reflections stays false until the
+	user approves by ear; the gain is read by the reflection mix. */
+	e->RegisterGlobalFunction("bool get_sound_reflections() property", asFUNCTION(tga_get_reflections), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflections(bool) property", asFUNCTION(tga_set_reflections), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_reflection_gain() property", asFUNCTION(tga_get_reflection_gain), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_gain(float) property", asFUNCTION(tga_set_reflection_gain), asCALL_CDECL);
+	e->RegisterGlobalFunction("int sound_reflection_source_count()", asFUNCTION(tga_reflection_source_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_listener_frame_check(float)", asFUNCTION(tga_listener_frame_check), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint64 tga_sim_reflection_runs()", asFUNCTION(tga_sim_reflection_runs), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_sim_reflection_run_us()", asFUNCTION(tga_sim_reflection_run_us), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_passthrough_reset()", asFUNCTION(tga_passthrough_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_pt_durum()", asFUNCTION(tga_pt_durum), asCALL_CDECL);
@@ -203,6 +214,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	kendi notu). Oyun tarafindaki gerekce dusuk saglik sesi -- dongusel bir
 	sesin gercekten dongude oldugunu betikten olcmenin baska yolu yoktu. */
 	e->RegisterObjectMethod("sound", "bool get_looping() const property", asMETHOD(tga_sound, looping), asCALL_THISCALL);
+	/* Whether this sound holds one of the 64 reflection slots (tga_sim.h). */
+	e->RegisterObjectMethod("sound", "bool get_reflecting() const property", asMETHOD(tga_sound, reflecting), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_length() const property", asMETHOD(tga_sound, length), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_position() const property", asMETHOD(tga_sound, position), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "void set_volume(double) property", asMETHOD(tga_sound, set_volume), asCALL_THISCALL);
