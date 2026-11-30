@@ -44,13 +44,17 @@ plugin_env.Append(CPPPATH = ['#ASAddon/plugin', '#src'])
 
 scriptarray = plugin_env.SharedObject("tga_scriptarray", "#ASAddon/plugin/scriptarray.cpp")
 
+# Since NVGT's 2026-11-26 dependency packages phonon is a static library that needs its own mysofa, pffft and zlib, exactly as
+# NVGT's legacy_sound links it; without them the link fails on pffft_* and mysofa_* symbols.
+phonon_libs = ["phonon", "mysofa", "pffft", "zs" if env.get("NVGT_TARGET", "") == "windows" else "z"]
+
 if plugin_env.get("no_shared_plugins", ARGUMENTS.get("no_shared_plugins", "0")) == "0":
-	libs = [fmod_lib_name, "phonon", "opus"]
+	libs = [fmod_lib_name] + phonon_libs + ["opus"]
 	if plugin_env["PLATFORM"] == "win32": libs += ["user32"]
 	plugin_env.SharedLibrary(env["PLUGIN_DEST_DIR"] + "/tg_audio", ["tg_audio.cpp", scriptarray], LIBS = libs)
 
 static = plugin_env.Object("tg_audio_static", "tg_audio.cpp",
 	CPPDEFINES = list(plugin_env["CPPDEFINES"]) + [("NVGT_PLUGIN_STATIC", "tg_audio")])
 static = plugin_env.StaticLibrary("#build/lib/tg_audio", [static])
-static = [static, fmod_lib_name, "phonon", "opus"]
+static = [static, fmod_lib_name] + phonon_libs + ["opus"]
 Return("static")
