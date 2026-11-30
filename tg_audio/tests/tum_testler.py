@@ -63,6 +63,14 @@ def main():
             "out", "stereo", f)) for f in stereo_dosyalari):
         kos([sys.executable, "stereo_uret.py"])
 
+    """39_yansima's bursts, out/yansima/, on the same terms."""
+    yansima_dosyalari = re.findall(r'"([a-z0-9_]+\.wav)"', io.open(
+        "yansima_uret.py", encoding="utf-8").read().split("DOSYALAR = ", 1)[1]
+        .split("]", 1)[0])
+    if not yansima_dosyalari or any(not os.path.exists(os.path.join(
+            "out", "yansima", f)) for f in yansima_dosyalari):
+        kos([sys.executable, "yansima_uret.py"])
+
     betikler = sorted(glob.glob("[0-9]*.nvgt"))
     gecen = basarisiz = 0
     for b in betikler:
@@ -103,6 +111,7 @@ def main():
               "33_bus": ["bus_kontrol.py"],
               "35_matris_mirasi": ["matris_kontrol.py"],
               "36_api_etkileri": ["etki_kontrol.py"],
+              "39_yansima": ["yansima_kontrol.py"],
               "40_stereo_kaynak": ["stereo_kontrol.py"],
               "28_harita_okluzyon": [],
               "18_legacy_mesafe": [],

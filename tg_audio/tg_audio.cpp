@@ -115,6 +115,19 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool sound_listener_frame_check(float)", asFUNCTION(tga_listener_frame_check), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint64 tga_sim_reflection_runs()", asFUNCTION(tga_sim_reflection_runs), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_sim_reflection_run_us()", asFUNCTION(tga_sim_reflection_run_us), asCALL_CDECL);
+	/* The reflection settings (tga_sim.h). Rays, duration and sources size
+	the simulator, so changing one rebuilds it; bounces is per run. */
+	e->RegisterGlobalFunction("int get_sound_reflection_rays() property", asFUNCTION(tga_get_reflection_rays), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_rays(int) property", asFUNCTION(tga_set_reflection_rays), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_sound_reflection_bounces() property", asFUNCTION(tga_get_reflection_bounces), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_bounces(int) property", asFUNCTION(tga_set_reflection_bounces), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_reflection_duration() property", asFUNCTION(tga_get_reflection_duration), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_duration(float) property", asFUNCTION(tga_set_reflection_duration), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_sound_reflection_sources() property", asFUNCTION(tga_get_reflection_sources), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_sources(int) property", asFUNCTION(tga_set_reflection_sources), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_sim_exists()", asFUNCTION(tga_sim_exists), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_private_mb()", asFUNCTION(tga_private_mb), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_blocks()", asFUNCTION(tga_reflection_blocks), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_passthrough_reset()", asFUNCTION(tga_passthrough_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_pt_durum()", asFUNCTION(tga_pt_durum), asCALL_CDECL);
@@ -216,6 +229,7 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "bool get_looping() const property", asMETHOD(tga_sound, looping), asCALL_THISCALL);
 	/* Whether this sound holds one of the 64 reflection slots (tga_sim.h). */
 	e->RegisterObjectMethod("sound", "bool get_reflecting() const property", asMETHOD(tga_sound, reflecting), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_reflection_ready() const property", asMETHOD(tga_sound, reflection_ready), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_length() const property", asMETHOD(tga_sound, length), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_position() const property", asMETHOD(tga_sound, position), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "void set_volume(double) property", asMETHOD(tga_sound, set_volume), asCALL_THISCALL);

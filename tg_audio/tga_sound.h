@@ -1256,6 +1256,11 @@ struct tga_sound {
 	bool reflecting() const {
 		return space && space->refl_slot.load(std::memory_order_relaxed) >= 0;
 	}
+	/* Diagnostic: it holds a slot and a reflection run has covered the slot's
+	current assignment, so its reflections are its own. */
+	bool reflection_ready() const {
+		return space && tga_sim_slot_ready(space.get());
+	}
 
 	/* Kaydirma varken ARA DEGER okunuyor; gerekcesi mikserdeki ikiziyle
 	ayni. volume_db'yi kaydirma adimi yaziyor, yani once ilerletmek yeter. */
