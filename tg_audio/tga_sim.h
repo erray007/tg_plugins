@@ -54,14 +54,20 @@
  * address, can never be mistaken for the previous owner.
  *
  * THE MIXER THREAD AND RELEASES. The mixer thread brackets every access to a
- * source, a pool entry or the world buffers with tga_sim_enter/leave: it
- * counts itself in (g_tga_sim_inuse) and then checks g_tga_sim_live. Whatever
- * the game thread releases, it first unpublishes (null pointer, bumped
- * generation, or live = false), then waits for the count to reach zero - a
- * callback holds it for microseconds; offline the mixer runs on the game
- * thread itself, so the count is already zero - and only then releases. All
- * of it seq_cst, so a callback that counted itself in after the wait sees the
- * unpublished state.
+ * source, a pool entry or the world buffers with an enter/leave pair: it
+ * counts itself in and then checks g_tga_sim_live. There are TWO counters. A
+ * sound's DSP feeding its entry (tga_refl_besle) holds g_tga_sim_besle for
+ * the few microseconds of one push; the world DSP holds g_tga_sim_inuse for
+ * its whole frame (every entry's effect and the decode, milliseconds).
+ * Whatever the game thread releases, it first unpublishes (null pointer,
+ * bumped generation, a cleared entry index, or live = false), then waits for
+ * the counters that can still hold it to reach zero, and only then releases.
+ * Unhooking a sound from its entry - every one-shot that ends - waits on the
+ * feed counter only (tga_sim_quiesce_besle), so it never waits out a world
+ * frame; freeing an entry, a source or everything waits on both
+ * (tga_sim_quiesce). Offline the mixer runs on the game thread itself, so the
+ * counts are already zero. All of it seq_cst, so a callback that counted
+ * itself in after the wait sees the unpublished state.
  *
  * WORLD FRAME: raw game coordinates times sound_scene_scale, z up, right-
  * handed, the same frame tga_scene.h builds the geometry in. Steam Audio only
@@ -91,21 +97,43 @@
 #include "tga_space.h"
 
 static const int TGA_SIM_SLOTS = 64;
-/* The effect pool's hard ceiling: the cap plus 16 entries still ringing out
-after their sounds lost or left their slots. */
-static const int TGA_REFL_HAVUZ = TGA_SIM_SLOTS + 16;
+/* The effect pool's array size: the largest cap plus half of it. The live
+ceiling follows the cap (tga_refl_havuz_siniri): cap + cap / 2, so 24 entries
+at the default 16 - every slot holder plus 8 still ringing out. */
+static const int TGA_REFL_HAVUZ = TGA_SIM_SLOTS + TGA_SIM_SLOTS / 2;
 /* Per-entry input ring, samples. A power of two, several frames deep. */
 static const unsigned int TGA_REFL_HALKA = 4096;
-/* Unused sources and pool entries are released after this long. Longer than
-any convolution tail, so a released source is never one a tail still
-convolves with. */
-static const double TGA_SIM_BOS_SURE = 5.0;
+/* Unused sources and pool entries are released after this long, seconds.
+Longer than any convolution tail, so a released source is never one a tail
+still convolves with (and if it were, the source generation makes that
+entry fade out rather than read a released IR). Script-visible so a test
+need not wait 5 s: sound_reflection_idle_release, 0.05..60. */
+static std::atomic<float> g_tga_sim_bos_sure{5.0f};
+static float tga_get_reflection_idle_release() { return g_tga_sim_bos_sure.load(std::memory_order_relaxed); }
+static void tga_set_reflection_idle_release(float v) {
+	if (!std::isfinite(v)) return;
+	g_tga_sim_bos_sure.store(v < 0.05f ? 0.05f : (v > 60.0f ? 60.0f : v), std::memory_order_relaxed);
+}
+
+/* The sound that owns a registered spatialiser, so the registry can re-read
+its route (tga_sound.h): a bus or mixer change after play() moves the sound
+and must move its reflections with it. */
+struct tga_sound;
+static int tga_sound_kok_bus(const tga_sound* s);
+/* Bumped by every routing change (a sound's bus or mixer, a mixer's bus or
+parent); the registry re-reads every sound's root bus when it moves. */
+static unsigned int g_tga_yol_nesil = 0;
+static unsigned int g_tga_yol_gorulen = 0;
+static void tga_yol_degisti() { g_tga_yol_nesil++; }
 
 struct tga_sim_entry {
 	std::shared_ptr<tga_space_snapshot> space;
 	/* The channel the spatialiser sits on. FMOD channel handles are checked
 	handles, so a dead one answers with an error rather than crashing. */
 	FMOD_CHANNEL* ch = nullptr;
+	/* Valid while registered: a sound leaves the registry (stop, close,
+	engine shutdown) before it can be deleted. */
+	const tga_sound* ses = nullptr;
 	int slot = -1;
 	float d2 = 0.0f;
 };
@@ -138,6 +166,11 @@ struct tga_refl_giris {
 	std::atomic<bool> kesildi{false};
 	/* The sound is out of range: its input ramps out. */
 	std::atomic<bool> sessiz{false};
+	/* Evicted: the pool is at its ceiling and a slot holder needs an entry,
+	so this ring-out (the oldest) fades out over 25 ms and is handed back. */
+	std::atomic<bool> atil{false};
+	/* Game thread: when the sound let go, to find the oldest ring-out. */
+	std::chrono::steady_clock::time_point sahipsiz_zaman;
 	std::atomic<tga_space_snapshot*> sp{nullptr};
 	/* Game thread: keeps the snapshot alive while the world DSP reads it. */
 	std::shared_ptr<tga_space_snapshot> space;
@@ -153,9 +186,9 @@ struct tga_refl_giris {
 	unsigned int son_nesil = 0;
 	/* Samples since the input ramp reached 0. */
 	int sessiz_ornek = 0;
-	/* The sound's bus (set on the game thread before the entry goes active)
-	and the bus gain the world DSP applied to the last frame (-1: none yet). */
-	int bus = 1;
+	/* The bus gain the world DSP applied to the last frame (-1: none yet).
+	The bus itself is read from the sound's snapshot every frame, so a route
+	change after play() reaches the reflections too. */
 	float bus_g = -1.0f;
 };
 
@@ -231,6 +264,8 @@ static std::atomic<bool> g_tga_sim_quit{false};
 static std::atomic<bool> g_tga_sim_ready{false};
 static std::atomic<bool> g_tga_sim_live{false};
 static std::atomic<int> g_tga_sim_inuse{0};
+/* The feed's own counter; see THE MIXER THREAD AND RELEASES above. */
+static std::atomic<int> g_tga_sim_besle{0};
 /* Bumped by every build, so the world DSP resets its state for a new pool. */
 static std::atomic<unsigned int> g_tga_sim_epoch{0};
 /* A teardown asks the world DSP to fade its output out first (real-time
@@ -355,11 +390,27 @@ static inline bool tga_sim_enter() {
 	return true;
 }
 static inline void tga_sim_leave() { g_tga_sim_inuse.fetch_sub(1, std::memory_order_seq_cst); }
+/* The same for a sound's DSP pushing one block into its entry. */
+static inline bool tga_sim_besle_enter() {
+	g_tga_sim_besle.fetch_add(1, std::memory_order_seq_cst);
+	if (!g_tga_sim_live.load(std::memory_order_seq_cst)) {
+		g_tga_sim_besle.fetch_sub(1, std::memory_order_seq_cst);
+		return false;
+	}
+	return true;
+}
+static inline void tga_sim_besle_leave() { g_tga_sim_besle.fetch_sub(1, std::memory_order_seq_cst); }
 
-/* Game thread: after unpublishing something, wait for every mixer callback
-that might still hold it. */
+/* Game thread: after unhooking a sound from its entry, wait for a feed that
+might still be pushing into it - microseconds, never a world frame. */
+static void tga_sim_quiesce_besle() {
+	while (g_tga_sim_besle.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
+}
+/* Game thread: after unpublishing an entry, a source or everything, wait for
+every mixer callback that might still hold it. */
 static void tga_sim_quiesce() {
 	while (g_tga_sim_inuse.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
+	tga_sim_quiesce_besle();
 }
 
 /* Between tga_sim_enter and tga_sim_leave only. The slot's reflection
@@ -525,14 +576,25 @@ static tga_refl_giris* tga_refl_giris_yap() {
 	return e;
 }
 
+/* The live ceiling of the pool: every slot holder plus half as many again
+still ringing out. Beyond it the oldest ring-out is evicted
+(tga_refl_havuz_tahliye) rather than another effect allocated, so a stream
+of one-shots costs what the cap costs, not what the churn would. */
+static int tga_refl_havuz_siniri() {
+	const int cap = g_tga_sim_cap.load(std::memory_order_relaxed);
+	const int n = cap + cap / 2;
+	return n < 1 ? 1 : (n > TGA_REFL_HAVUZ ? TGA_REFL_HAVUZ : n);
+}
+
 /* A free entry for a sound that just won a slot, or -1 (the pool is at its
-ceiling, or creation failed: that sound simply has no reflections). */
+ceiling, or creation failed: that sound simply has no reflections yet). */
 static int tga_refl_giris_al(const std::shared_ptr<tga_space_snapshot>& sp) {
 	int i = -1;
 	if (!g_tga_havuz_bos.empty()) {
 		i = g_tga_havuz_bos.back();
 		g_tga_havuz_bos.pop_back();
 	} else {
+		if (tga_reflection_pool_size() >= tga_refl_havuz_siniri()) return -1;
 		for (int k = 0; k < TGA_REFL_HAVUZ; k++) {
 			if (g_tga_havuz[k].load(std::memory_order_relaxed)) continue;
 			tga_refl_giris* e = tga_refl_giris_yap();
@@ -550,8 +612,8 @@ static int tga_refl_giris_al(const std::shared_ptr<tga_space_snapshot>& sp) {
 	e->sahipsiz.store(false, std::memory_order_relaxed);
 	e->kesildi.store(false, std::memory_order_relaxed);
 	e->sessiz.store(false, std::memory_order_relaxed);
+	e->atil.store(false, std::memory_order_relaxed);
 	e->sp.store(sp.get(), std::memory_order_relaxed);
-	e->bus = sp->bus.load(std::memory_order_relaxed);
 	e->bus_g = -1.0f;
 	e->basladi = false;
 	e->kazanc = 0.0f;
@@ -574,8 +636,36 @@ static void tga_refl_giris_birak(tga_space_snapshot* sp) {
 	const int i = sp->refl_giris.load(std::memory_order_relaxed);
 	if (i < 0 || i >= TGA_REFL_HAVUZ) return;
 	tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
-	if (e) e->sahipsiz.store(true, std::memory_order_release);
+	if (e) {
+		if (!e->sahipsiz.load(std::memory_order_relaxed)) e->sahipsiz_zaman = std::chrono::steady_clock::now();
+		e->sahipsiz.store(true, std::memory_order_release);
+	}
 	else sp->refl_giris.store(-1, std::memory_order_relaxed);
+}
+
+/* The pool is at its ceiling and `eksik` slot holders are waiting for an
+entry: evict the oldest ring-outs, as many as are not already on their way
+out. An evicted entry fades out over 25 ms in the world DSP and comes back
+through tga_refl_havuz_topla like any rung-out entry. */
+static void tga_refl_havuz_tahliye(int eksik) {
+	if (eksik <= 0) return;
+	int yolda = 0;
+	for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
+		tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
+		if (e && e->durum.load(std::memory_order_acquire) == 1 && e->atil.load(std::memory_order_relaxed)) yolda++;
+	}
+	while (yolda < eksik) {
+		tga_refl_giris* en = nullptr;
+		for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
+			tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
+			if (!e || e->durum.load(std::memory_order_acquire) != 1) continue;
+			if (!e->sahipsiz.load(std::memory_order_relaxed) || e->atil.load(std::memory_order_relaxed)) continue;
+			if (!en || e->sahipsiz_zaman < en->sahipsiz_zaman) en = e;
+		}
+		if (!en) return;
+		en->atil.store(true, std::memory_order_release);
+		yolda++;
+	}
 }
 
 /* Unhooks entry i's sound once its input has ramped out. Returns whether it
@@ -599,8 +689,10 @@ static void tga_refl_havuz_topla() {
 			if (tga_refl_giris_coz(i, e)) cozuldu = true;
 	}
 	/* A DSP callback that read the old index may still be pushing one block;
-	it must be done before an entry is handed to someone else. */
-	if (cozuldu) tga_sim_quiesce();
+	it must be done before an entry is handed to someone else. The feed's own
+	counter, so this never waits out a world frame. */
+	if (cozuldu) tga_sim_quiesce_besle();
+	const double bos_sure = (double)g_tga_sim_bos_sure.load(std::memory_order_relaxed);
 	for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
 		tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
 		if (!e) continue;
@@ -608,11 +700,12 @@ static void tga_refl_havuz_topla() {
 		if (d == 2) {
 			e->space.reset();
 			e->sp.store(nullptr, std::memory_order_relaxed);
+			e->atil.store(false, std::memory_order_relaxed);
 			e->durum.store(0, std::memory_order_release);
 			e->bos_zaman = simdi;
 			g_tga_havuz_bos.push_back(i);
 			g_tga_havuz_aktif.fetch_sub(1, std::memory_order_relaxed);
-		} else if (d == 0 && std::chrono::duration<double>(simdi - e->bos_zaman).count() > TGA_SIM_BOS_SURE) {
+		} else if (d == 0 && std::chrono::duration<double>(simdi - e->bos_zaman).count() > bos_sure) {
 			g_tga_havuz[i].store(nullptr, std::memory_order_seq_cst);
 			tga_sim_quiesce();
 			tga_refl_giris_sil(e);
@@ -625,14 +718,33 @@ static void tga_refl_havuz_topla() {
 
 /* Called when a sound's spatialiser is attached: the sound is positioned and
 has a live channel. Costs a push; no Steam Audio call. */
-static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, FMOD_CHANNEL* ch) {
+static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, FMOD_CHANNEL* ch, const tga_sound* ses) {
 	if (!sp || sp->sim_reg >= 0) return;
 	sp->sim_reg = (int)g_tga_sim_reg.size();
 	tga_sim_entry e;
 	e.space = sp;
 	e.ch = ch;
+	e.ses = ses;
+	if (ses) sp->bus.store(tga_sound_kok_bus(ses), std::memory_order_relaxed);
 	g_tga_sim_reg.push_back(std::move(e));
 }
+
+/* A routing change since the last frame: every registered sound re-reads
+its root bus, so its reflections follow it (and a sound moved off the
+diegetic buses loses its slot in the selection). */
+static void tga_sim_yol_yenile() {
+	if (g_tga_yol_gorulen == g_tga_yol_nesil) return;
+	g_tga_yol_gorulen = g_tga_yol_nesil;
+	for (size_t i = 0; i < g_tga_sim_reg.size(); i++)
+		if (g_tga_sim_reg[i].ses)
+			g_tga_sim_reg[i].space->bus.store(tga_sound_kok_bus(g_tga_sim_reg[i].ses), std::memory_order_relaxed);
+}
+
+/* REFLECTIONS ARE DIEGETIC. They are mixed and returned by the world DSP on
+the diegetic bus, so only a sound whose root bus is the diegetic bus or one
+of its children (world 1, ambience 2, voice 3 - tga_dsp.h's bus tree) may
+hold an entry. A positioned interface or music sound never reflects. */
+static inline bool tga_sim_diegetik(int bus) { return bus >= 0 && bus <= 3; }
 
 static void tga_sim_free_slot(tga_sim_entry& e) {
 	if (e.slot < 0) return;
@@ -692,7 +804,8 @@ static void tga_sim_select(bool on) {
 		and a paused one keeps its channel - neither may hold a slot a playing
 		sound could use. Their reflections ring out in the pool. */
 		FMOD_BOOL playing = 0, paused = 0;
-		if (!e.ch || FMOD_Channel_IsPlaying(e.ch, &playing) != FMOD_OK || !playing
+		if (!tga_sim_diegetik(e.space->bus.load(std::memory_order_relaxed))
+			|| !e.ch || FMOD_Channel_IsPlaying(e.ch, &playing) != FMOD_OK || !playing
 			|| FMOD_Channel_GetPaused(e.ch, &paused) != FMOD_OK || paused) {
 			e.d2 = INFINITY;
 			continue;
@@ -721,6 +834,7 @@ static void tga_sim_select(bool on) {
 		if (!win) tga_sim_free_slot(e);
 	}
 	int next_free = 0;
+	int eksik = 0;
 	for (size_t i = 0; i < n; i++) {
 		tga_sim_entry& e = g_tga_sim_reg[i];
 		if (e.slot < 0) {
@@ -740,8 +854,10 @@ static void tga_sim_select(bool on) {
 		if (e.space->refl_giris.load(std::memory_order_relaxed) < 0) {
 			const int gi = tga_refl_giris_al(e.space);
 			if (gi >= 0) e.space->refl_giris.store(gi, std::memory_order_release);
+			else eksik++;
 		}
 	}
+	tga_refl_havuz_tahliye(eksik);
 }
 
 /* ---- source inputs ---- */
@@ -885,6 +1001,18 @@ static void tga_sim_teardown(bool keep_registry) {
 	for (size_t i = 0; i < g_tga_sim_reg.size(); i++) {
 		tga_sim_free_slot(g_tga_sim_reg[i]);
 		g_tga_sim_reg[i].space->refl_giris.store(-1, std::memory_order_relaxed);
+	}
+	/* A sound that already left the registry may still be hooked to an entry
+	that is ringing out (it is unhooked only once the input ramp is done).
+	The pool goes now, so unhook every entry's sound too: otherwise it would
+	keep the old index across the rebuild, never get a new entry and push
+	into whichever sound's entry reuses that index. */
+	for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
+		tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
+		if (e && e->space) {
+			int beklenen = i;
+			e->space->refl_giris.compare_exchange_strong(beklenen, -1, std::memory_order_acq_rel);
+		}
 	}
 	if (!keep_registry) {
 		for (size_t i = 0; i < g_tga_sim_reg.size(); i++) g_tga_sim_reg[i].space->sim_reg = -1;
@@ -1040,7 +1168,8 @@ static bool tga_sim_sources_gated() {
 			g_tga_src_bekle[i] = true;
 			degisti = true;
 		} else if (s && !g_tga_sim_owner[i]
-			&& std::chrono::duration<double>(simdi - g_tga_src_bos[i]).count() > TGA_SIM_BOS_SURE) {
+			&& std::chrono::duration<double>(simdi - g_tga_src_bos[i]).count()
+				> (double)g_tga_sim_bos_sure.load(std::memory_order_relaxed)) {
 			/* Unpublish, wait out every mixer callback that might hold it,
 			then take it out; the object itself goes after the commit. */
 			g_tga_src_nesil[i].fetch_add(1, std::memory_order_seq_cst);
@@ -1059,6 +1188,7 @@ static bool tga_sim_sources_gated() {
 /* wait = false from tga_update (never blocks on a run), true from tga_render
 (offline, deterministic). */
 static void tga_sim_update(bool wait) {
+	tga_sim_yol_yenile();
 	if (!g_tga_sim) {
 		/* Nothing simulates, so the scene can commit freely. */
 		tga_scene_commit_if_dirty();

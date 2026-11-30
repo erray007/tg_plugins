@@ -158,6 +158,8 @@ static void tga_sound_set_bus_id(tga_sound* s, int bus) {
 	if (!s || bus < 0 || bus >= TGA_BUS_SAYI) return;
 	if (s->bus == bus) return;
 	s->bus = bus;
+	/* Its reflections follow it (tga_sim.h). */
+	tga_yol_degisti();
 	/* With a mixer attached the mixer owns the channel's group: moving the
 	channel here would tear the sound out of it. The request is still
 	recorded, because detaching the mixer returns the sound to this bus. */

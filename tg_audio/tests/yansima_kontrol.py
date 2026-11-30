@@ -153,15 +153,18 @@ def main():
         print("     %s / %s: en buyuk fark %.2e (%d / %d kare)" % (on, off, fark, len(s1), len(s0)))
         kontrol(len(s1) == len(s0) and fark == 0.0, "(j) %s: dry path unchanged (identical to reflections off)" % on)
 
-    """NaN / Inf in any render."""
+    """NaN / Inf in any render. One check per render, so a bad one is a FAIL
+and the summary line cannot pass regardless."""
+    temiz = True
     for ad in ("oda", "bos", "kapali_oda", "sag", "sol", "kesik", "duz", "stereo", "stereo_kapali",
-               "hareket_kapali", "hareket_acik", "hareket_gecis"):
+               "hareket_kapali", "hareket_acik", "hareket_gecis", "duckrampa"):
         s, r, _ = kanallar(ad)
         kotu = sum(1 for v in s + r if not math.isfinite(v))
         tepe = max(max(abs(v) for v in s), max(abs(v) for v in r))
         if kotu or tepe >= 0.99:
-            kontrol(False, "(g) %s: %d non-finite samples, peak %.4f" % (ad, kotu, tepe))
-    kontrol(True, "(g) no NaN/Inf or clipping in any render")
+            temiz = False
+            print("     (g) %s: %d non-finite samples, peak %.4f" % (ad, kotu, tepe))
+    kontrol(temiz, "(g) no NaN/Inf or clipping in any render")
 
     s0, r0, hiz0 = kanallar("hareket_kapali")
     n0, t0, i0 = tik_say(s0, r0, hiz0)
@@ -188,6 +191,23 @@ def main():
             kontrol(abs(db(v, oda_k) + 6.02) < 1.5, "(n) world bus at 50: reflections -6 dB (+/-1.5)")
         else:
             kontrol(v < 1e-6, "(n) world bus %s: reflections silent" % ("volume 0" if ad == "bus0" else "duck 0"))
+
+    """A DUCK RAMP REACHES THE REFLECTIONS. The world bus ducks to 0 from
+150 to 450 ms after the onset; the dry burst ended at 100 ms, so both
+windows hold reflections alone. Mid-ramp (250-350 ms) the tail is lower
+than the room's by more than 1 dB but still there (above -30 dB): a ramp,
+not a step. From 500 ms on it is silent."""
+    s, r, hiz = kanallar("duckrampa")
+    b = baslangic(s, r)
+    so, ro, _ = kanallar("oda")
+    bo = k["oda"][3]
+    def pencere(x, y, bas, a, z):
+        return rms(x[bas + int(a * hiz):bas + int(z * hiz)] + y[bas + int(a * hiz):bas + int(z * hiz)])
+    orta = db(pencere(s, r, b, 0.25, 0.35), pencere(so, ro, bo, 0.25, 0.35))
+    son = pencere(s, r, b, 0.5, 0.7)
+    print("     duck rampasi: orta / oda %+.1f dB, sonrasi rms %.2e" % (orta, son))
+    kontrol(-30.0 < orta < -1.0, "(n) a duck ramp: the tail falls gradually mid-ramp (-30..-1 dB)")
+    kontrol(son < 1e-6, "(n) a duck ramp: silent once the ramp is done")
 
     """THE TAIL OUTLIVES THE CHANNEL. A one-shot that ends with its burst,
     and a looping tone stopped 320 ms into the render: what follows the end

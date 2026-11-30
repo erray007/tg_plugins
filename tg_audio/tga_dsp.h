@@ -910,9 +910,12 @@ struct tga_dsp_state {
 static inline void tga_refl_besle(tga_dsp_state* st, const float* inbuffer, int inchannels,
 	unsigned int length, bool sessiz) {
 	if (!st->space || !inbuffer) return;
-	const int gi = st->space->refl_giris.load(std::memory_order_acquire);
-	if (gi < 0 || gi >= TGA_REFL_HAVUZ) return;
-	if (!tga_sim_enter()) return;
+	/* The index is read AFTER counting in, so a game thread that unhooked
+	this sound (index cleared, then tga_sim_quiesce_besle) either sees this
+	feed counted in and waits for it, or this feed sees the cleared index. */
+	if (!tga_sim_besle_enter()) return;
+	const int gi = st->space->refl_giris.load(std::memory_order_seq_cst);
+	if (gi < 0 || gi >= TGA_REFL_HAVUZ) { tga_sim_besle_leave(); return; }
 	tga_refl_giris* e = g_tga_havuz[gi].load(std::memory_order_seq_cst);
 	if (e && e->durum.load(std::memory_order_acquire) == 1 && !e->kesildi.load(std::memory_order_relaxed)) {
 		e->sessiz.store(sessiz, std::memory_order_relaxed);
@@ -928,7 +931,7 @@ static inline void tga_refl_besle(tga_dsp_state* st, const float* inbuffer, int 
 		}
 		e->yaz.store(w, std::memory_order_release);
 	}
-	tga_sim_leave();
+	tga_sim_besle_leave();
 }
 
 static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
@@ -1558,9 +1561,11 @@ static int tga_son_kare() { return g_tga_son_kare.load(std::memory_order_relaxed
  * runs rewrite that IR, so such an entry fades out over 25 ms instead.
  * Parametric parameters are plain numbers and ring out regardless.
  *
- * IDLE. With no active entry and every tail done, this returns false and
- * costs a load and a compare - which is what keeps the output with
- * reflections off bit-identical to the build before them. */
+ * IDLE. With no active entry and every tail done, this returns false without
+ * touching the output - which is what keeps the output with reflections off
+ * bit-identical to the build before them. With no simulator that costs a
+ * counted enter (two seq_cst read-modify-writes and a load); with one, the
+ * epoch and pool-count loads on top. Nothing per sound. */
 static std::atomic<unsigned long long> g_tga_refl_blok{0};
 static double tga_reflection_blocks() { return (double)g_tga_refl_blok.load(std::memory_order_relaxed); }
 /* What the reflection frames cost on the mixer thread, measured where they
@@ -1661,6 +1666,8 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 			}
 			p = e->son;
 		}
+		/* Evicted to make room (tga_refl_havuz_tahliye): fade out and go. */
+		if (e->atil.load(std::memory_order_acquire)) solma_hedef = 0.0f;
 		const float hedef = (taze && !sahipsiz && !e->sessiz.load(std::memory_order_relaxed)) ? 1.0f : 0.0f;
 		/* Out of range and rung out, but still the sound's: nothing to do
 		until it comes back. */
@@ -1670,7 +1677,7 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 		last frame used. Applied to the entry's output; through the mixer the
 		output is not visible here, so there it scales the input instead (a
 		change then reaches the tail only as new input arrives). */
-		const float bus_hedef = tga_refl_bus_kazanci(e->bus);
+		const float bus_hedef = tga_refl_bus_kazanci(sp ? sp->bus.load(std::memory_order_relaxed) : 1);
 		const float bus_bas = (e->bus_g < 0.0f) ? bus_hedef : e->bus_g;
 		const float bus_adim = (bus_hedef - bus_bas) / (float)frame;
 		e->bus_g = bus_hedef;
@@ -1904,8 +1911,13 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 	inputs go idle and its cooldown has passed - MEASURED: a one-shot that
 	ended took the whole world group idle with it and its reflections never
 	rang out. So while reflections are active the cooldown is infinite, and it
-	goes back to 0 the moment they are idle; while the inputs are idle the
-	input reads as silence. Without reflections nothing here changes. */
+	goes back to the descriptor's own default the moment they are idle; while
+	the inputs are idle the input reads as silence. Without reflections nothing
+	here changes. The default is read from the descriptor rather than written
+	as a number: FMOD 2.04 documents it as 0 ("the default cooldown being 0,
+	so it will automatically go idle if the DSP's inputs are idle", DSP Plugin
+	API Guide, migrating from 2.03), and if the descriptor ever sets one this
+	keeps it. */
 	static bool s_uzun = false;
 	static unsigned int s_nesil = 0;
 	if (s_nesil != g_tga_generation) { s_nesil = g_tga_generation; s_uzun = false; }
@@ -1920,7 +1932,7 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 	const bool uzun = yansima || g_tga_havuz_aktif.load(std::memory_order_relaxed) > 0;
 	if (dsp_state && uzun != s_uzun) {
 		s_uzun = uzun;
-		FMOD_DSP_SETCOOLDOWN(dsp_state, uzun ? FMOD_DSP_COOLDOWN_INFINITE : 0);
+		FMOD_DSP_SETCOOLDOWN(dsp_state, uzun ? FMOD_DSP_COOLDOWN_INFINITE : g_tga_ortam_desc.defaultcooldown);
 	}
 	if (!in) {
 		for (unsigned int i = 0; i < length * (unsigned int)kanal; i++) out[i] = 0.0f;

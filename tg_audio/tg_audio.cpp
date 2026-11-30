@@ -138,6 +138,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int get_sound_reflection_sources() property", asFUNCTION(tga_get_reflection_sources), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_reflection_sources(int) property", asFUNCTION(tga_set_reflection_sources), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_sim_exists()", asFUNCTION(tga_sim_exists), asCALL_CDECL);
+	/* Seconds an unused source or pool entry is kept before release (5). */
+	e->RegisterGlobalFunction("float get_sound_reflection_idle_release() property", asFUNCTION(tga_get_reflection_idle_release), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_idle_release(float) property", asFUNCTION(tga_set_reflection_idle_release), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_private_mb()", asFUNCTION(tga_private_mb), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_reflection_blocks()", asFUNCTION(tga_reflection_blocks), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);

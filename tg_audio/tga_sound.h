@@ -443,6 +443,7 @@ struct tga_sound {
 		if (m) tga_mikser_uye_ekle(m, this);
 		if (mikser) mikser->release();
 		mikser = m;
+		tga_yol_degisti();
 		/* A sound that is already playing moves, so set_mixer works before
 		and after play(). Detaching (null) puts it back on its own bus. */
 		if (channel && !olu()) {
@@ -1249,17 +1250,17 @@ struct tga_sound {
 		tga_live_dsp_add(dsp, channel);
 		/* A candidate for a reflection slot from now until the spatialiser
 		leaves the channel. Its reflections follow its bus - the root mixer's
-		bus for a sound inside a mixer. */
-		{
-			int kok = bus;
-			if (mikser) {
-				tga_mixer* m = mikser;
-				while (m->ust_mikser) m = m->ust_mikser;
-				kok = m->bus;
-			}
-			space->bus.store(kok, std::memory_order_relaxed);
-		}
-		tga_sim_attach(space, channel);
+		bus for a sound inside a mixer (tga_sound_kok_bus), re-read by the
+		registry whenever a route changes. */
+		tga_sim_attach(space, channel, this);
+	}
+
+	/* The bus this sound finally plays into: its own, or its root mixer's. */
+	int kok_bus() const {
+		if (!mikser) return bus;
+		const tga_mixer* m = mikser;
+		while (m->ust_mikser) m = m->ust_mikser;
+		return m->bus;
 	}
 
 	/* Diagnostic: whether this sound holds one of the 64 reflection slots. */
@@ -1369,6 +1370,9 @@ struct tga_sound {
 		tga_kaydirma_kayit_sil(this);
 	}
 };
+
+/* Declared in tga_sim.h, which needs the route but cannot see tga_sound. */
+static int tga_sound_kok_bus(const tga_sound* s) { return s ? s->kok_bus() : 1; }
 
 static std::vector<tga_sound*> g_tga_kay_sesler;
 
