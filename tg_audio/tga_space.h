@@ -77,6 +77,16 @@ struct tga_space_snapshot {
 	/* The bus the sound plays into (its root mixer's bus for a mixer sound),
 	so its reflections follow that bus's volume and duck. 1 = world. */
 	std::atomic<int> bus{1};
+	/* STEAM DIRECT PATH (tga_sim.h): the direct simulation's occlusion and
+	3-band transmission for this sound, written by the game thread after each
+	direct run, values first and steam_ok last (release). steam_ok false means
+	no simulated values yet (or none any more): the DSP then applies air
+	absorption only. */
+	std::atomic<float> steam_occ{1.0f};
+	std::atomic<float> steam_tr0{1.0f};
+	std::atomic<float> steam_tr1{1.0f};
+	std::atomic<float> steam_tr2{1.0f};
+	std::atomic<bool> steam_ok{false};
 	/* Index in the simulator's registry, or -1. GAME THREAD ONLY. */
 	int sim_reg = -1;
 };

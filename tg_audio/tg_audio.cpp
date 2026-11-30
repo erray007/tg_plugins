@@ -138,6 +138,14 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int get_sound_reflection_sources() property", asFUNCTION(tga_get_reflection_sources), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_reflection_sources(int) property", asFUNCTION(tga_set_reflection_sources), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_sim_exists()", asFUNCTION(tga_sim_exists), asCALL_CDECL);
+	/* The steam direct path (tga_sim.h); king_phonon_propagation switches it. */
+	e->RegisterGlobalFunction("bool tga_direct_sim_exists()", asFUNCTION(tga_direct_sim_exists), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_direct_source_objects()", asFUNCTION(tga_direct_source_objects), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_direct_sources_active()", asFUNCTION(tga_direct_sources_active), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_direct_run_us()", asFUNCTION(tga_direct_run_us), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_air_absorption_error()", asFUNCTION(tga_air_absorption_error), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_sound_occlusion_samples() property", asFUNCTION(tga_get_occlusion_samples), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_occlusion_samples(int) property", asFUNCTION(tga_set_occlusion_samples), asCALL_CDECL);
 	/* Seconds an unused source or pool entry is kept before release (5). */
 	e->RegisterGlobalFunction("float get_sound_reflection_idle_release() property", asFUNCTION(tga_get_reflection_idle_release), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_reflection_idle_release(float) property", asFUNCTION(tga_set_reflection_idle_release), asCALL_CDECL);
@@ -245,6 +253,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	/* Whether this sound holds one of the 64 reflection slots (tga_sim.h). */
 	e->RegisterObjectMethod("sound", "bool get_reflecting() const property", asMETHOD(tga_sound, reflecting), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool get_reflection_ready() const property", asMETHOD(tga_sound, reflection_ready), asCALL_THISCALL);
+	/* The steam direct path's simulated values for this sound, -1 for none. */
+	e->RegisterObjectMethod("sound", "double get_direct_occlusion() const property", asMETHOD(tga_sound, direct_occlusion), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "double direct_transmission(int) const", asMETHOD(tga_sound, direct_transmission), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_length() const property", asMETHOD(tga_sound, length), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_position() const property", asMETHOD(tga_sound, position), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "void set_volume(double) property", asMETHOD(tga_sound, set_volume), asCALL_THISCALL);

@@ -69,6 +69,9 @@ and releases them. See THREADING above. */
 static std::vector<IPLStaticMesh> g_tga_scene_retired;
 static float g_tga_scene_scale = 1.0f;
 static bool g_tga_scene_dirty = false;
+/* The scene once it has been committed at least once - the only state a
+simulator may trace. */
+static IPLScene g_tga_scene_committed = nullptr;
 static std::atomic<uint64_t> g_tga_scene_gen{0};
 
 /* Steam Audio's own "generic" material, used for an unknown acoustic name. An
@@ -199,6 +202,13 @@ static IPLScene tga_scene_current() {
 	return g_tga_scene;
 }
 
+/* The scene if it has been committed at least once on this context, else
+nullptr (the steam direct path, tga_sim.h, traces only a committed scene). */
+static IPLScene tga_scene_committed() {
+	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
+	return (g_tga_scene && g_tga_scene == g_tga_scene_committed) ? g_tga_scene : nullptr;
+}
+
 /* True when an edit is waiting for a commit. */
 static bool tga_scene_pending() {
 	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
@@ -228,6 +238,7 @@ static bool tga_scene_commit_if_dirty() {
 	}
 	g_tga_scene_stale.clear();
 	iplSceneCommit(g_tga_scene);
+	g_tga_scene_committed = g_tga_scene;
 	g_tga_scene_dirty = false;
 	g_tga_scene_gen.fetch_add(1, std::memory_order_acq_rel);
 	return true;
@@ -248,7 +259,12 @@ static void tga_scene_release_phonon() {
 	}
 	if (g_tga_scene) iplSceneRelease(&g_tga_scene);
 	g_tga_scene = nullptr;
-	g_tga_scene_dirty = true;
+	g_tga_scene_committed = nullptr;
+	/* Only boxes need a rebuild: with none, the next context gets a scene
+	when the first box arrives, not an empty one at its first update (an
+	empty committed scene would build the steam direct simulator for
+	nothing). */
+	g_tga_scene_dirty = !g_tga_scene_boxes.empty();
 }
 
 /* ---- script interface ---- */

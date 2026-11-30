@@ -887,9 +887,138 @@ struct tga_dsp_state {
 	per channel. */
 	tga_biquad okluzyon_r;
 
+	/* STEAM DIRECT PATH (tga_steam_adim): the 3-band gain being applied,
+	gliding per block toward the simulated one; whether the direct effect is
+	applying it at all (false = bypassed, the hand chain untouched); whether
+	simulated values have arrived since it started; blocks this DSP has
+	processed, so a sound's first blocks adopt their values instead of gliding
+	in from no occlusion. */
+	float steam_g[3] = {1.0f, 1.0f, 1.0f};
+	bool steam_acik = false;
+	bool steam_gecerli = false;
+	unsigned int bloklar = 0;
+
 	tga_dsp_state() : binaural(nullptr), direct(nullptr),
 		mono_in{}, direct_out{}, stereo_out{}, frame(0), sessiz_blok(0) {}
 };
+
+/* ---- STEAM DIRECT PATH, the sound's half ----
+ *
+ * king_phonon_propagation = true (tga_sim.h, THE STEAM DIRECT PATH). The
+ * distance gain stays tg_audio's; the script's occlusion is ignored; Steam
+ * Audio's occlusion, transmission and air absorption become one 3-band gain,
+ *     g[b] = air[b] * (occ + (1 - occ) * transmission[b])
+ * - Steam Audio's own direct-effect formula - applied by the sound's
+ * iplDirectEffect as its air-absorption EQ (the effect normalises the bands
+ * and interpolates EQ and gain across the frame).
+ *
+ * SMOOTHED PER BLOCK. The applied gain glides toward the target by the
+ * occlusion glide (sound_occlusion_glide, 0.08 of the gap per block, ~130 ms),
+ * so a door closing or a toggle of the mode never steps. A sound's first
+ * TGA_STEAM_BASLANGIC blocks take their values as they are instead, so a
+ * one-shot behind a wall starts behind it rather than gliding in.
+ *
+ * BYPASSED IN HAND MODE. Once the mode is hand and the glide is back at 1 on
+ * every band, the effect is not applied at all and the chain is exactly the
+ * hand chain - bit-identical to the build before steam existed.
+ *
+ * AIR ABSORPTION is computed here from the distance (scaled to metres by
+ * sound_scene_scale) with Steam Audio's default model, which needs no
+ * simulator - so steam with no scene still has it, and only it.
+ * tga_air_absorption_error pins the coefficients against
+ * iplAirAbsorptionCalculate. */
+static const float TGA_HAVA_KATSAYI[3] = {0.0002f, 0.0017f, 0.0182f};
+static const unsigned int TGA_STEAM_BASLANGIC = 8;
+
+static inline void tga_hava_emilimi(float d, float* g) {
+	for (int b = 0; b < 3; b++) g[b] = expf(-TGA_HAVA_KATSAYI[b] * d);
+}
+
+static double tga_air_absorption_error() {
+	if (!g_tga_ipl) return 1.0;
+	IPLAirAbsorptionModel m{};
+	m.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
+	double en = 0.0;
+	const float mesafe[6] = {0.0f, 1.0f, 5.0f, 20.0f, 100.0f, 400.0f};
+	for (int i = 0; i < 6; i++) {
+		float ipl[3] = {0, 0, 0}, biz[3];
+		iplAirAbsorptionCalculate(g_tga_ipl, IPLVector3{0.0f, mesafe[i], 0.0f}, IPLVector3{0.0f, 0.0f, 0.0f}, &m, ipl);
+		tga_hava_emilimi(mesafe[i], biz);
+		for (int b = 0; b < 3; b++) {
+			const double f = std::fabs((double)ipl[b] - (double)biz[b]);
+			if (f > en) en = f;
+		}
+	}
+	return en;
+}
+
+/* One block of the steam state. Returns whether the effect applies a gain
+this block (g filled), and sets yeni when it starts applying it this block -
+the caller resets the effect's EQ state then, unless the effect also carries
+the distance gain (gain mode EFEKT), whose interpolation a reset would cut. */
+static inline bool tga_steam_adim(tga_dsp_state* st, bool steam, float* g, bool& yeni) {
+	yeni = false;
+	st->bloklar++;
+	float t[3] = {1.0f, 1.0f, 1.0f};
+	bool gecerli = false;
+	if (steam && st->space) {
+		const float dx = st->space->x.load(std::memory_order_relaxed) - g_tga_lx.load(std::memory_order_relaxed);
+		const float dy = st->space->y.load(std::memory_order_relaxed) - g_tga_ly.load(std::memory_order_relaxed);
+		const float dz = st->space->z.load(std::memory_order_relaxed) - g_tga_lz.load(std::memory_order_relaxed);
+		const float d = sqrtf(dx * dx + dy * dy + dz * dz) * g_tga_sim_scale.load(std::memory_order_relaxed);
+		if (std::isfinite(d)) tga_hava_emilimi(d, t);
+		if (st->space->steam_ok.load(std::memory_order_acquire)) {
+			float occ = st->space->steam_occ.load(std::memory_order_relaxed);
+			const float tr[3] = {st->space->steam_tr0.load(std::memory_order_relaxed),
+				st->space->steam_tr1.load(std::memory_order_relaxed),
+				st->space->steam_tr2.load(std::memory_order_relaxed)};
+			occ = occ < 0.0f ? 0.0f : (occ > 1.0f ? 1.0f : occ);
+			for (int b = 0; b < 3; b++) {
+				float v = tr[b] < 0.0f ? 0.0f : (tr[b] > 1.0f ? 1.0f : tr[b]);
+				t[b] *= occ + (1.0f - occ) * v;
+			}
+			gecerli = true;
+		}
+	}
+	const bool basta = st->bloklar <= TGA_STEAM_BASLANGIC;
+	if (!st->steam_acik) {
+		if (!steam) return false;
+		st->steam_acik = true;
+		st->steam_gecerli = gecerli;
+		yeni = true;
+		for (int b = 0; b < 3; b++) st->steam_g[b] = basta ? t[b] : 1.0f;
+	} else if (gecerli && !st->steam_gecerli && basta) {
+		/* The first simulated values for a sound that just started. */
+		st->steam_gecerli = true;
+		for (int b = 0; b < 3; b++) st->steam_g[b] = t[b];
+	} else {
+		if (gecerli) st->steam_gecerli = true;
+		const float k = g_tga_occ_glide.load(std::memory_order_relaxed);
+		bool bir = true;
+		for (int b = 0; b < 3; b++) {
+			st->steam_g[b] += (t[b] - st->steam_g[b]) * k;
+			if (std::fabs(st->steam_g[b] - 1.0f) > 1e-3f) bir = false;
+		}
+		if (!steam && bir) {
+			/* Back at 1 in hand mode: hand chain from the next sample on. */
+			st->steam_acik = false;
+			st->steam_gecerli = false;
+			for (int b = 0; b < 3; b++) st->steam_g[b] = 1.0f;
+			return false;
+		}
+	}
+	for (int b = 0; b < 3; b++) g[b] = st->steam_g[b];
+	return true;
+}
+
+/* Applies the steam gain in place (the direct effect may run in place). */
+static inline void tga_steam_uygula(tga_dsp_state* st, IPLAudioBuffer* buf, const float* g, bool yeni) {
+	if (yeni) iplDirectEffectReset(st->direct);
+	IPLDirectEffectParams dp{};
+	dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION;
+	for (int b = 0; b < 3; b++) dp.airAbsorption[b] = g[b];
+	iplDirectEffectApply(st->direct, &dp, buf, buf);
+}
 
 /* ---- REFLECTIONS, the sound's half: feeding its pool entry ----
  *
@@ -1020,9 +1149,15 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 	was created for two channels; the flat modes multiply each channel with
 	the same gain, and RAMPA ramps both from one shared start point so the
 	image cannot tilt mid-block. */
+	/* STEAM: the script's occlusion (gain and cutoff) is ignored and Steam
+	Audio's 3-band gain applies after the distance, same as the mono chain. */
+	const bool steam = g_tga_steam_direct.load(std::memory_order_relaxed);
+	float sg[3];
+	bool syeni = false;
+	const bool sa = tga_steam_adim(st, steam, sg, syeni);
 	const float att = tga_attenuation_for(sx, sy, sz,
 		st->space ? st->space->volume_step.load(std::memory_order_relaxed) : 1.0f)
-		* (st->space ? st->space->occ_gain.load(std::memory_order_relaxed) : 1.0f);
+		* ((st->space && !steam) ? st->space->occ_gain.load(std::memory_order_relaxed) : 1.0f);
 	const int kmod = g_tga_gain_mode.load(std::memory_order_relaxed);
 	float* zl = st->direct_out.data[0];
 	float* zr = st->direct_out.data[1];
@@ -1030,6 +1165,10 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 		IPLDirectEffectParams dp{};
 		dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
 		dp.distanceAttenuation = att;
+		if (sa) {
+			dp.flags = IPLDirectEffectFlags(dp.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION);
+			for (int b = 0; b < 3; b++) dp.airAbsorption[b] = sg[b];
+		}
 		iplDirectEffectApply(st->direct, &dp, &st->mono_in, &st->direct_out);
 	} else if (kmod == TGA_KAZANC_DUZ) {
 		for (unsigned int i = 0; i < length; i++) {
@@ -1050,12 +1189,14 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 		}
 		st->son_att = att;
 	}
+	if (sa && kmod != TGA_KAZANC_EFEKT) tga_steam_uygula(st, &st->direct_out, sg, syeni);
 
 	/* OCCLUSION: the mono chain's glide, computed once, driving two filters
 	with identical coefficients. Each filter is seeded from its own channel's
-	first sample, for the reason tga_biquad::tohumla gives. */
+	first sample, for the reason tga_biquad::tohumla gives. In steam mode the
+	target is "none", so a filter still open glides out and lets go. */
 	if (st->space) {
-		const float hedef = st->space->occ_cutoff.load(std::memory_order_relaxed);
+		const float hedef = steam ? 0.0f : st->space->occ_cutoff.load(std::memory_order_relaxed);
 		if (!(hedef <= 0.0f && !st->okluzyon_acik)) {
 			if (!st->okluzyon_acik) {
 				st->okluzyon_simdi = hedef;
@@ -1307,21 +1448,30 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 	gain can interpolate it across the frame. 08_distance measures that
 	rather than trusting it. */
 	IPLAudioBuffer* zincir = &st->mono_in;
+	/* STEAM (tga_steam_adim): the script's occlusion is ignored, Steam
+	Audio's 3-band gain applies after the distance. */
+	const bool steam = g_tga_steam_direct.load(std::memory_order_relaxed);
 	if (st->direct && st->space && st->direct_out.data) {
+		float sg[3];
+		bool syeni = false;
+		const bool sa = tga_steam_adim(st, steam, sg, syeni);
 		const float att = tga_attenuation_for(
 			st->space->x.load(std::memory_order_relaxed),
 			st->space->y.load(std::memory_order_relaxed),
 			st->space->z.load(std::memory_order_relaxed),
 			st->space->volume_step.load(std::memory_order_relaxed))
-			* st->space->occ_gain.load(std::memory_order_relaxed);
+			* (steam ? 1.0f : st->space->occ_gain.load(std::memory_order_relaxed));
 		IPLDirectEffectParams dp{};
-		/* Only distance in this phase. Occlusion, air absorption and
-		transmission arrive with the geometry layer. */
+		/* Distance always; in steam mode the 3-band gain rides along. */
 		dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
 		dp.distanceAttenuation = att;
 		st->direct_out.numSamples = (int)length;
 		const int kmod = g_tga_gain_mode.load(std::memory_order_relaxed);
 		if (kmod == TGA_KAZANC_EFEKT) {
+			if (sa) {
+				dp.flags = IPLDirectEffectFlags(dp.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION);
+				for (int b = 0; b < 3; b++) dp.airAbsorption[b] = sg[b];
+			}
 			iplDirectEffectApply(st->direct, &dp, &st->mono_in, &st->direct_out);
 		} else if (kmod == TGA_KAZANC_DUZ) {
 			/* Flat, no interpolation: legacy's method, and the one that
@@ -1348,6 +1498,7 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 			}
 			st->son_att = att;
 		}
+		if (sa && kmod != TGA_KAZANC_EFEKT) tga_steam_uygula(st, &st->direct_out, sg, syeni);
 		zincir = &st->direct_out;
 	}
 
@@ -1362,7 +1513,8 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 	nothing moves, so the sweep froze and then crept on with every step the
 	player took. */
 	if (st->space && zincir->data && zincir->data[0]) {
-		const float hedef = st->space->occ_cutoff.load(std::memory_order_relaxed);
+		/* Steam mode: no script cutoff; an open filter glides out. */
+		const float hedef = steam ? 0.0f : st->space->occ_cutoff.load(std::memory_order_relaxed);
 		if (hedef <= 0.0f && !st->okluzyon_acik) {
 			/* Nothing to do and nothing to carry: the common case, and it costs
 			one comparison. */

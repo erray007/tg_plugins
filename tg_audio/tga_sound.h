@@ -1255,6 +1255,20 @@ struct tga_sound {
 		tga_sim_attach(space, channel, this);
 	}
 
+	/* Diagnostics of the steam direct path: the simulated occlusion (0..1)
+	and a band's transmission, or -1 when the sound has no simulated values. */
+	double direct_occlusion() const {
+		if (!space || !space->steam_ok.load(std::memory_order_acquire)) return -1.0;
+		return space->steam_occ.load(std::memory_order_relaxed);
+	}
+	double direct_transmission(int band) const {
+		if (!space || !space->steam_ok.load(std::memory_order_acquire)) return -1.0;
+		if (band == 0) return space->steam_tr0.load(std::memory_order_relaxed);
+		if (band == 1) return space->steam_tr1.load(std::memory_order_relaxed);
+		if (band == 2) return space->steam_tr2.load(std::memory_order_relaxed);
+		return -1.0;
+	}
+
 	/* The bus this sound finally plays into: its own, or its root mixer's. */
 	int kok_bus() const {
 		if (!mikser) return bus;
