@@ -19,7 +19,7 @@ KLASOR = "out/yansima"
 
 """Read by tum_testler.py to decide whether to regenerate: keep it in step
 with what main() writes."""
-DOSYALAR = ["patlama_mono.wav", "patlama_sol.wav"]
+DOSYALAR = ["patlama_mono.wav", "patlama_sol.wav", "patlama_kisa.wav"]
 
 
 def wav(yol, kanallar):
@@ -53,6 +53,10 @@ def main():
     p = [0.0] * sessiz + [a.uniform(-0.4, 0.4) for _ in range(patlama)] + [0.0] * kuyruk
     wav(os.path.join(KLASOR, "patlama_mono.wav"), [p])
     wav(os.path.join(KLASOR, "patlama_sol.wav"), [p, [0.0] * len(p)])
+    """A ONE-SHOT THAT ENDS: the same lead silence and burst and nothing
+    after, so the channel ends with the burst and the reflections have to ring
+    out without it."""
+    wav(os.path.join(KLASOR, "patlama_kisa.wav"), [p[:sessiz + patlama]])
 
 
 if __name__ == "__main__":

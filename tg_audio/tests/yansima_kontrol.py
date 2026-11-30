@@ -12,9 +12,13 @@ made by the build BEFORE the reflection path existed (fcc3d97, the same bytes
 40_stereo_kaynak produced with it), so equality is a cross-build proof that
 everything-off output is bit-identical.
 
-CLICKS. A sample whose second difference is larger than a sum of 440 Hz
-components at the render's own peak can produce, with a 4x margin:
-4 * peak * (2 pi 440 / rate)^2."""
+CLICKS. Counted on the REFLECTIONS ALONE, (on - off): the dry path is
+identical in both renders (proved by the gain-0 check), so the difference is
+exactly what the reflection path added. A sample of it whose second
+difference is larger than a sum of 440 Hz components at that signal's own
+peak can produce, with a 4x margin - 4 * peak * (2 pi 440 / rate)^2 - is a
+click the reflections made. Measuring the sum instead let the louder
+reflected signal raise the threshold over the dry path's own events."""
 import hashlib
 import math
 import sys
@@ -23,6 +27,9 @@ from wav_kontrol import oku
 
 ESKI_MONO = "1ab0a81180e6055bfbb65e6412c5d8282f11d77c243cb5f9f780839ba68b428d"
 ESKI_STEREO = "72885b1635ae029688cf0bbe034826126b4366687ac68f6290391c5fc8382333"
+"""The same two renders on the HRTF-off flat path, made by fcc3d97 too."""
+ESKI_DUZ_MONO = "c6a48446266652654f0952f0bb46491c3495dc95ca86da57295adf2814451479"
+ESKI_DUZ_STEREO = "8159c4fc76ec7478a8d4b8db95068fa8ed3b7a20567c7e7eb26f286059637ad2"
 
 
 def kanallar(ad):
@@ -60,17 +67,28 @@ def kuyruk(ad):
     return db(rms(s[k0:k1] + r[k0:k1]), patlama), ks, kr, b, patlama
 
 
-def tik(ad):
-    s, r, hiz = kanallar(ad)
+def tik_say(s, r, hiz):
+    """(count, peak, first event ms) of second-difference events."""
     tepe = max(max(abs(v) for v in s), max(abs(v) for v in r))
     w = 2.0 * math.pi * 440.0 / hiz
     esik = 4.0 * tepe * w * w
     n = 0
+    ilk = -1.0
     for kol in (s, r):
         for i in range(2, len(kol)):
             if abs(kol[i] - 2.0 * kol[i - 1] + kol[i - 2]) > esik:
                 n += 1
-    return n, tepe
+                if ilk < 0 or 1000.0 * i / hiz < ilk:
+                    ilk = 1000.0 * i / hiz
+    return n, tepe, ilk
+
+
+def tik(ad, kuru="hareket_kapali"):
+    """Clicks of the reflections alone: (ad - kuru)."""
+    s1, r1, hiz = kanallar(ad)
+    s0, r0, _ = kanallar(kuru)
+    m = min(len(s1), len(s0))
+    return tik_say([s1[i] - s0[i] for i in range(m)], [r1[i] - r0[i] for i in range(m)], hiz)
 
 
 def main():
@@ -145,14 +163,33 @@ def main():
             kontrol(False, "(g) %s: %d non-finite samples, peak %.4f" % (ad, kotu, tepe))
     kontrol(True, "(g) no NaN/Inf or clipping in any render")
 
-    n0, t0 = tik("hareket_kapali")
-    n1, t1 = tik("hareket_acik")
-    n2, t2 = tik("hareket_gecis")
-    print("     tik: kapali %d (tepe %.3f), acik %d (tepe %.3f), her 200 ms gecis %d (tepe %.3f)" % (n0, t0, n1, t1, n2, t2))
-    kontrol(n1 <= n0 * 1.05, "(h) moving source: clicks with reflections <= without + 5%")
-    kontrol(n2 <= n0 * 1.05, "(i) toggling every 200 ms: clicks <= without + 5%")
+    s0, r0, hiz0 = kanallar("hareket_kapali")
+    n0, t0, i0 = tik_say(s0, r0, hiz0)
+    n1, t1, i1 = tik("hareket_acik")
+    n2, t2, i2 = tik("hareket_gecis")
+    print("     tik: kuru yol %d (tepe %.3f); yalniz yansima: acik %d (tepe %.3f, ilk %.1f ms), "
+          "her 200 ms gecis %d (tepe %.3f, ilk %.1f ms)" % (n0, t0, n1, t1, i1, n2, t2, i2))
+    kontrol(n1 <= n0 * 0.05, "(h) moving source: the reflections add no more than 5% of the dry path's clicks")
+    kontrol(n2 <= n0 * 0.05, "(i) toggling every 200 ms: the reflections add no more than 5% of the dry path's clicks")
 
-    for ad, eski in (("hash_mono", ESKI_MONO), ("hash_stereo", ESKI_STEREO)):
+    """THE TAIL OUTLIVES THE CHANNEL. A one-shot that ends with its burst,
+    and a looping tone stopped 320 ms into the render: what follows the end
+    is the reflections alone (the dry path stops), and it must be there."""
+    kb = kuyruk("biten")
+    if kb is None:
+        kontrol(False, "(l) one-shot that ends: no burst found")
+    else:
+        print("     biten tek atis: kuyruk/patlama %+.1f dB" % kb[0])
+        kontrol(kb[0] > -40.0, "(l) a one-shot that ends: its reflections ring out (> -40 dB)")
+    s, r, hiz = kanallar("durdurulan")
+    dur = int(0.32 * hiz)
+    once = rms(s[dur - int(0.2 * hiz):dur] + r[dur - int(0.2 * hiz):dur])
+    sonra = rms(s[dur + int(0.1 * hiz):dur + int(0.6 * hiz)] + r[dur + int(0.1 * hiz):dur + int(0.6 * hiz)])
+    print("     stop(): 100-600 ms sonrasi / oncesi %+.1f dB" % db(sonra, once))
+    kontrol(db(sonra, once) > -40.0, "(m) stop(): the reflections ring out after the dry sound stops (> -40 dB)")
+
+    for ad, eski in (("hash_mono", ESKI_MONO), ("hash_stereo", ESKI_STEREO),
+                     ("hash_duz_mono", ESKI_DUZ_MONO), ("hash_duz_stereo", ESKI_DUZ_STEREO)):
         with open("out/39_%s.wav" % ad, "rb") as f:
             h = hashlib.sha256(f.read()).hexdigest()
         print("     %s %s" % (ad, h))

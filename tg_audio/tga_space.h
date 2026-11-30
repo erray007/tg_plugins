@@ -66,11 +66,14 @@ struct tga_space_snapshot {
 	so one sound must not be able to undo the player's global choice. */
 	std::atomic<bool> hrtf{true};
 	/* REFLECTION SLOT, 0..63, or -1 for none. Written by the game thread's
-	selection (tga_sim.h), read by the audio thread to find this sound's
-	IPLSource in the simulator's fixed pool. The pool lives as long as the
-	simulator, which outlives every DSP callback, so an index is all that has
-	to cross threads. */
+	selection (tga_sim.h), read by the mixer thread to find this sound's
+	IPLSource. An index is all that crosses threads; the mixer thread reaches
+	the source only inside tga_sim_enter/leave. */
 	std::atomic<int> refl_slot{-1};
+	/* REFLECTION ENTRY, an index into the effect pool (tga_sim.h), or -1. The
+	sound's DSP pushes its input into that entry's ring; the entry itself is
+	rendered and rung out by the world DSP, so it outlives the sound. */
+	std::atomic<int> refl_giris{-1};
 	/* Index in the simulator's registry, or -1. GAME THREAD ONLY. */
 	int sim_reg = -1;
 };

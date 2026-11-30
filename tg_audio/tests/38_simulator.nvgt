@@ -62,6 +62,9 @@ check_near(sound_reflection_gain, 1.0, 0.0001, "negative gain ignored");
 sound_reflection_gain = 0.5;
 check_near(sound_reflection_gain, 0.5, 0.0001, "gain takes 0.5");
 sound_reflection_gain = 1.0;
+/* The cap is a setting (default 8 since the Task 3 measurements); this test
+pins the selection at the full 64. */
+sound_reflection_sources = 64;
 
 check(tga_engine_init_offline("out/38_simulator.wav"), "NRT init");
 tga_set_listener(0, 0, 1.5, 0);

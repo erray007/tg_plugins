@@ -115,8 +115,20 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("bool sound_listener_frame_check(float)", asFUNCTION(tga_listener_frame_check), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint64 tga_sim_reflection_runs()", asFUNCTION(tga_sim_reflection_runs), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_sim_reflection_run_us()", asFUNCTION(tga_sim_reflection_run_us), asCALL_CDECL);
-	/* The reflection settings (tga_sim.h). Rays, duration and sources size
-	the simulator, so changing one rebuilds it; bounces is per run. */
+	/* The reflection settings (tga_sim.h). Everything but bounces rebuilds
+	the simulator; bounces is per run. type: 0 convolution, 1 parametric,
+	2 hybrid. */
+	e->RegisterGlobalFunction("int get_sound_reflection_type() property", asFUNCTION(tga_get_reflection_type), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_type(int) property", asFUNCTION(tga_set_reflection_type), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_reflection_hybrid_time() property", asFUNCTION(tga_get_reflection_hybrid_time), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_hybrid_time(float) property", asFUNCTION(tga_set_reflection_hybrid_time), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool get_sound_reflection_mixer() property", asFUNCTION(tga_get_reflection_mixer), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_mixer(bool) property", asFUNCTION(tga_set_reflection_mixer), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_sim_source_objects()", asFUNCTION(tga_sim_source_objects), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_frame_us()", asFUNCTION(tga_reflection_frame_us), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_reflection_cost_reset()", asFUNCTION(tga_reflection_cost_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_reflection_pool_size()", asFUNCTION(tga_reflection_pool_size), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_reflection_pool_active()", asFUNCTION(tga_reflection_pool_active), asCALL_CDECL);
 	e->RegisterGlobalFunction("int get_sound_reflection_rays() property", asFUNCTION(tga_get_reflection_rays), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_reflection_rays(int) property", asFUNCTION(tga_set_reflection_rays), asCALL_CDECL);
 	e->RegisterGlobalFunction("int get_sound_reflection_bounces() property", asFUNCTION(tga_get_reflection_bounces), asCALL_CDECL);

@@ -1,76 +1,71 @@
-/* The Steam Audio simulator: listener frame, reflection slots and threads.
+/* The Steam Audio simulator: listener frame, reflection slots, sources on
+ * demand, the reflection-effect pool and the threads.
  *
- * BUILT LAZILY. Nothing is built at engine init while sound_reflections is
- * false: the simulator and its source pool are created by the first
- * sound_reflections = true (or at init when it is already true), sized from
- * the four script settings below. Changing a setting that sizes the
- * simulator (rays, duration, sources) rebuilds it on the spot; bounces is a
- * per-run input and needs nothing. 39_yansima prints the private bytes with
- * and without it.
+ * NOTHING UP FRONT. While sound_reflections is false nothing exists. The
+ * first sound_reflections = true builds the simulator; IPLSources and
+ * reflection effects are then created ON DEMAND, only for sounds that win a
+ * reflection slot, and released again once they have been unused for a while
+ * - legacy_sound's cost model (it builds them only for sounds the game puts
+ * into an environment). Switching reflections off releases everything as
+ * soon as the last tail has rung out. The cap (sound_reflection_sources) is
+ * Steam Audio's maxNumSources and the number of slots; it is never
+ * preallocated.
  *
- * TWO THREADS SIMULATE, AND A GATE KEEPS THEM APART.
+ * THREE KINDS OF THREAD.
  *   game thread        tga_sim_update(), once per frame from tga_update and
- *                      once per call from tga_render: scene commit, simulator
- *                      commit, the nearest-N selection, publishing each slot's
- *                      position, DIRECT inputs and iplSimulatorRunDirect.
+ *                      once per call from tga_render: scene commit, source
+ *                      creation and retirement, simulator commit, the
+ *                      nearest-N selection, the effect pool, publishing each
+ *                      slot's position, DIRECT inputs and iplSimulatorRunDirect.
  *   reflection thread  tga_sim_thread_main(): reads the published slots and
  *                      the listener atomics, sets its own REFLECTIONS source
  *                      and shared inputs, then iplSimulatorRunReflections.
+ *   mixer thread       each sound's DSP pushes its input into its pool entry;
+ *                      the world DSP (tga_dsp.h, tga_refl_dunya) runs every
+ *                      active entry, mixes their order-2 fields and decodes
+ *                      once for the listener.
  * Steam Audio forbids iplSimulatorCommit and iplSimulatorSetScene while ANY
  * simulation runs, and the scene's meshes are traced inside a run. So every
  * structural change - mesh add/remove/release, iplSceneCommit, SetScene,
- * iplSimulatorCommit - happens on the game thread while it holds
- * g_tga_sim_gate, and the reflection thread holds the same gate for the whole
- * of each run. Scene EDITS touch no Steam Audio object at all (tga_scene.h
+ * iplSourceAdd/Remove, iplSimulatorCommit - happens on the game thread while
+ * it holds g_tga_sim_gate, and the reflection thread holds the same gate for
+ * the whole of each run. Scene EDITS touch no Steam Audio object (tga_scene.h
  * retires meshes and leaves the work to the commit), so an edit made while a
  * run is in progress is simply committed by a later update.
  *
  * REFLECTION INPUTS NEVER WAIT FOR THE GATE. Positions and owners are
  * published per slot through atomics every frame, and the reflection thread
  * hands them to Steam Audio itself right before each run (phonon.h: each
- * thread sets the inputs of its own simulation flag). An earlier version set
- * them only on frames that won a try_lock, so with long runs most frames
- * delivered nothing.
+ * thread sets the inputs of its own simulation flag).
  *
  * THE GAME THREAD NEVER WAITS ON A RUN. tga_update only try_locks the gate.
  * When that fails and a commit is pending, it raises g_tga_sim_hold; the
  * reflection thread starts no run while the flag is set, so the very next
- * frame gets the gate. At most one run can still start after the flag is
- * raised, so a scene change is delayed by at most that run plus a frame -
- * never lost and never raced. tga_render (offline tests only) does lock and
- * wait, which keeps an offline render deterministic about when a commit lands.
- * The thread sleeps on a condition variable while reflections are off, the
- * scene is not committed yet or a commit is held - it does not poll.
- *
- * THE SOURCES ARE A FIXED POOL, created with the simulator and never added or
- * removed afterwards: a source built for order-2 convolution carries a large
- * impulse response, and creating one per footstep would be an allocation
- * storm plus an iplSimulatorCommit per play. Each positioned sound registers
- * its space snapshot here (tga_sim_attach) and the game thread hands the
- * nearest sound_reflection_sources of them a slot each frame. The audio
- * thread finds a sound's source as g_tga_sim_src[space->refl_slot].
+ * frame gets the gate. tga_render (offline tests only) does lock and wait,
+ * which keeps an offline render deterministic about when a commit lands. The
+ * thread sleeps on a condition variable while it has nothing to do.
  *
  * SLOT GENERATIONS. Every assignment or release of a slot takes a new number
  * from one monotonic counter (g_tga_slot_gen). The thread records the number
  * it saw for each slot when it set that slot's inputs and, after the run,
  * publishes it as the generation the slot's outputs belong to
- * (g_tga_slot_out). The audio thread trusts a slot's impulse response only
- * when the two are equal. Comparing owner pointers instead (the previous
- * version) missed a sound that got the SAME slot back - stop() then play()
- * takes the lowest free index - and an address reused by a new snapshot: the
- * slot was never republished and stayed stale for good.
+ * (g_tga_slot_out). The mixer thread trusts a slot's outputs only when the two
+ * are equal - a sound that gets the SAME slot back, or a reused snapshot
+ * address, can never be mistaken for the previous owner.
  *
- * TEARING THE POOL DOWN WHILE FMOD RUNS (a rebuild). The audio thread brackets
- * every pool access with tga_sim_enter/tga_sim_leave: it counts itself in
- * (g_tga_sim_inuse) and then checks g_tga_sim_live. The game thread clears
- * live, waits for the count to reach zero - an audio callback holds it for
- * microseconds - and only then releases anything. Both sides use seq_cst, so
- * a callback that counted itself in after the wait sees live false.
+ * THE MIXER THREAD AND RELEASES. The mixer thread brackets every access to a
+ * source, a pool entry or the world buffers with tga_sim_enter/leave: it
+ * counts itself in (g_tga_sim_inuse) and then checks g_tga_sim_live. Whatever
+ * the game thread releases, it first unpublishes (null pointer, bumped
+ * generation, or live = false), then waits for the count to reach zero - a
+ * callback holds it for microseconds; offline the mixer runs on the game
+ * thread itself, so the count is already zero - and only then releases. All
+ * of it seq_cst, so a callback that counted itself in after the wait sees the
+ * unpublished state.
  *
  * WORLD FRAME: raw game coordinates times sound_scene_scale, z up, right-
- * handed, the same frame tga_scene.h builds the geometry in. No y-up
- * conversion anywhere: Steam Audio only needs the listener basis to be
- * orthonormal and right-handed (right = ahead x up), which it is. */
+ * handed, the same frame tga_scene.h builds the geometry in. Steam Audio only
+ * needs the listener basis to be orthonormal and right-handed. */
 
 #pragma once
 #include <phonon.h>
@@ -83,17 +78,28 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
 #endif
+#include "tga_engine.h"
 #include "tga_phonon.h"
 #include "tga_scene.h"
 #include "tga_space.h"
 
 static const int TGA_SIM_SLOTS = 64;
+/* The effect pool's hard ceiling: the cap plus 16 entries still ringing out
+after their sounds lost or left their slots. */
+static const int TGA_REFL_HAVUZ = TGA_SIM_SLOTS + 16;
+/* Per-entry input ring, samples. A power of two, several frames deep. */
+static const unsigned int TGA_REFL_HALKA = 4096;
+/* Unused sources and pool entries are released after this long. Longer than
+any convolution tail, so a released source is never one a tail still
+convolves with. */
+static const double TGA_SIM_BOS_SURE = 5.0;
 
 struct tga_sim_entry {
 	std::shared_ptr<tga_space_snapshot> space;
@@ -104,10 +110,64 @@ struct tga_sim_entry {
 	float d2 = 0.0f;
 };
 
+/* ---- the reflection-effect pool ----
+ *
+ * One entry per reflecting sound, created on the game thread when a sound
+ * first needs one and kept for reuse. The sound's DSP writes (L+R)/2 of its
+ * input into the ring; the world DSP reads it, runs the entry's effect with
+ * the sound's simulated reflections and keeps running it after the sound is
+ * gone (sahipsiz) until the tail has rung out, then hands the entry back
+ * (durum 2). So a one-shot's reflections outlive its channel. */
+struct tga_refl_giris {
+	IPLReflectionEffect fx = nullptr;
+	IPLAudioBuffer in{};
+	IPLAudioBuffer amb{};
+	int ir_boy = 0;
+	float halka[TGA_REFL_HALKA];
+	std::atomic<unsigned int> yaz{0};
+	std::atomic<unsigned int> oku{0};
+	/* 0 free (game thread owns it), 1 active (the world DSP runs it),
+	2 rung out (the world DSP hands it back). */
+	std::atomic<int> durum{0};
+	/* The sound has let go (slot lost, stopped, ended): its input ramps out
+	over 25 ms. The sound keeps feeding the entry during that ramp - cutting
+	the input first and ramping silence afterwards was a click on every
+	switch-off - and the world DSP raises kesildi once the ramp is done, after
+	which the game thread unhooks the sound. */
+	std::atomic<bool> sahipsiz{false};
+	std::atomic<bool> kesildi{false};
+	/* The sound is out of range: its input ramps out. */
+	std::atomic<bool> sessiz{false};
+	std::atomic<tga_space_snapshot*> sp{nullptr};
+	/* Game thread: keeps the snapshot alive while the world DSP reads it. */
+	std::shared_ptr<tga_space_snapshot> space;
+	std::chrono::steady_clock::time_point bos_zaman;
+	/* World DSP only. */
+	bool basladi = false;
+	float kazanc = 0.0f;
+	float solma = 1.0f;
+	int bitis = 0;
+	bool son_var = false;
+	IPLReflectionEffectParams son{};
+	int son_slot = -1;
+	unsigned int son_nesil = 0;
+	/* Samples since the input ramp reached 0. */
+	int sessiz_ornek = 0;
+};
+
 static IPLSimulator g_tga_sim = nullptr;
-/* The pool. Written only while g_tga_sim_live is false and no audio callback
-is inside tga_sim_enter/leave, and while the reflection thread is joined. */
-static IPLSource g_tga_sim_src[TGA_SIM_SLOTS] = {};
+/* Sources, created on demand per slot. Atomic: the mixer thread reads them.
+g_tga_src_nesil[slot] is bumped whenever a slot's source is released, so an
+IR the world DSP kept from it is known to be gone. */
+static std::atomic<IPLSource> g_tga_sim_src[TGA_SIM_SLOTS];
+static std::atomic<unsigned int> g_tga_src_nesil[TGA_SIM_SLOTS];
+/* Game thread, under the gate. bekle: added, waiting for a commit. ekli: in
+the simulator's committed set, so inputs may be given to it and its outputs
+mean something. The reflection thread reads ekli under the same gate. */
+static bool g_tga_src_bekle[TGA_SIM_SLOTS] = {};
+static bool g_tga_src_ekli[TGA_SIM_SLOTS] = {};
+static std::chrono::steady_clock::time_point g_tga_src_bos[TGA_SIM_SLOTS];
+static std::vector<IPLSource> g_tga_src_birak;
 /* Per slot, published by the game thread for the reflection thread: position
 in game units (scaled by the thread), whether an owner holds it, and the
 generation of its current assignment. Position first, generation last
@@ -127,33 +187,44 @@ static std::vector<tga_sim_entry> g_tga_sim_reg;
 static std::vector<int> g_tga_sim_order;
 static int g_tga_sim_count = 0;
 
+static std::atomic<tga_refl_giris*> g_tga_havuz[TGA_REFL_HAVUZ];
+static std::vector<int> g_tga_havuz_bos;
+/* Entries handed to sounds and not yet back. The world DSP reads it to know
+whether it has anything to do. */
+static std::atomic<int> g_tga_havuz_aktif{0};
+/* World-level objects, built with the simulator: the convolution mixer (when
+used), one decode effect and the frame buffers. */
+static IPLReflectionMixer g_tga_refl_mixer = nullptr;
+static IPLAmbisonicsDecodeEffect g_tga_refl_dec = nullptr;
+static IPLAudioBuffer g_tga_refl_toplam{};
+static IPLAudioBuffer g_tga_refl_karisim{};
+static IPLAudioBuffer g_tga_refl_cikis{};
+
 static std::mutex g_tga_sim_gate;
 static std::mutex g_tga_sim_cv_m;
 static std::condition_variable g_tga_sim_cv;
 static std::atomic<bool> g_tga_sim_hold{false};
 static std::atomic<bool> g_tga_sim_quit{false};
-/* Set once SetScene and a simulator commit have happened: before that nothing
-may run. */
+/* Set once SetScene and a simulator commit have happened. */
 static std::atomic<bool> g_tga_sim_ready{false};
-/* Audio-thread access to the pool, see the header. */
 static std::atomic<bool> g_tga_sim_live{false};
 static std::atomic<int> g_tga_sim_inuse{0};
-/* Bumped by every build. An IR a DSP kept from an older epoch points into a
-released pool and must not be used. */
+/* Bumped by every build, so the world DSP resets its state for a new pool. */
 static std::atomic<unsigned int> g_tga_sim_epoch{0};
+/* A teardown asks the world DSP to fade its output out first (real-time
+engines only; offline the mixer does not run while the game thread waits). */
+static std::atomic<bool> g_tga_refl_sondur{false};
+static std::atomic<bool> g_tga_refl_sondu{false};
+/* Whether the world DSP is producing output (it clears this once silent). */
+static std::atomic<bool> g_tga_refl_dunya_aktif{false};
 /* Completed reflection runs. Monotonic across engine restarts. */
 static std::atomic<uint64_t> g_tga_sim_runs{0};
-/* How long the last reflection run took, microseconds. The cost of the
-reflection settings has to be measured on the machine, not assumed. */
 static std::atomic<unsigned int> g_tga_sim_run_us{0};
 static unsigned int tga_sim_reflection_run_us() { return g_tga_sim_run_us.load(std::memory_order_relaxed); }
 static std::thread g_tga_sim_thread;
-/* Game thread: the scene and generation the simulator was last committed with. */
 static IPLScene g_tga_sim_scene = nullptr;
 static uint64_t g_tga_sim_scene_gen = 0;
 static bool g_tga_sim_needs_commit = false;
-/* The scene scale, copied for the reflection thread (the store's own copy is
-game-thread state). */
 static std::atomic<float> g_tga_sim_scale{1.0f};
 
 static std::atomic<bool> g_tga_reflections{false};
@@ -161,31 +232,38 @@ static std::atomic<float> g_tga_reflection_gain{1.0f};
 
 /* ---- the reflection settings ----
  *
- * MEASURED, not taken from the plan: the plan's 2048 rays / 32 bounces /
- * 2.0 s took 1.5-2.1 s per run at 64 sources on this machine (4 cores, 2
- * simulation threads), so a sound's reflections were up to two seconds old.
- * The cost is dominated by the impulse-response length times the number of
- * sources, not by the rays: at 64 sources even 512 rays / 8 bounces took
- * ~350 ms at 1.0 s and ~660 ms at 2.0 s. The defaults, 512 / 8 / 0.5 s / 64,
- * are the cheapest point whose 64-source run stays under 250 ms (~170 ms)
- * while 39_yansima's tail and direction checks still pass; the grid is in the
- * Task 3 report.
- *
- * MEMORY scales the same way: the simulator keeps each source's IR, so 64
- * sources at 1.0 s measured +869 MB of private bytes, and every positioned
- * sound's own reflection effect holds its share of the IR length too.
- *
- * All four are script properties so the values can be tuned by ear.
- * Out-of-range values are clamped. */
-static std::atomic<int> g_tga_refl_rays{512};
-static std::atomic<int> g_tga_refl_bounces{8};
-static std::atomic<float> g_tga_refl_duration{0.5f};
-static std::atomic<int> g_tga_refl_sources{64};
-/* What the live simulator was built with. The reflection thread and the
-audio thread read these, never the settings above, so a setting changed
-between a rebuild's join and its recreate can never exceed what was built. */
+ * MEASURED, not taken from the plan; the comparison of the ways of rendering
+ * (convolution per sound, convolution through a mixer, hybrid, parametric)
+ * at 1..64 reflecting sounds is in the Task 3 follow-up report. In short, on
+ * this machine, per reflecting sound at 1.0 s:
+ *   convolution  ~17 MB, ~6 ms of simulation, ~0.9 ms of mixer per block
+ *                (the mixer object saves almost nothing)
+ *   hybrid       ~15 MB, ~10 ms, ~0.25 ms - the simulator keeps a full-length
+ *                IR per source even for hybrid
+ *   parametric   ~0.7 MB, ~2 ms, ~0.09 ms - but no direction at all, and a
+ *                tail even with no geometry (39_yansima (b) and (d) fail)
+ * Memory and simulation scale with the duration; the tail does too, even
+ * for parametric (its reverb times come from a duration-long energy field).
+ * DEFAULT: hybrid, 1.0 s with a 0.15 s convolution part, at most 8 reflecting
+ * sounds - every 39_yansima check passes, and at the cap a run is ~80 ms, the
+ * mixer ~2 ms per 10.7 ms block and the memory ~120 MB. Caves wanting a
+ * longer tail raise the duration (memory and simulation grow with it) or use
+ * parametric.
+ * TYPE: 0 convolution, 1 parametric, 2 hybrid (Steam Audio's enum).
+ * All are script properties so the values can be tuned by ear. Out-of-range
+ * values are clamped; every setting except bounces rebuilds the simulator. */
+static std::atomic<int> g_tga_refl_type{2};
+static std::atomic<int> g_tga_refl_rays{1024};
+static std::atomic<int> g_tga_refl_bounces{16};
+static std::atomic<float> g_tga_refl_duration{1.0f};
+static std::atomic<float> g_tga_refl_hybrid{0.15f};
+static std::atomic<bool> g_tga_refl_mixer_on{true};
+static std::atomic<int> g_tga_refl_sources{8};
+/* What the live simulator was built with; the threads read only these. */
+static std::atomic<int> g_tga_sim_built_type{2};
 static std::atomic<int> g_tga_sim_built_rays{0};
 static std::atomic<float> g_tga_sim_built_duration{0.0f};
+static std::atomic<float> g_tga_sim_built_hybrid{0.0f};
 static std::atomic<int> g_tga_sim_cap{0};
 
 /* ---- listener frame ---- */
@@ -235,15 +313,15 @@ static IPLCoordinateSpace3 tga_sim_listener_space(float k) {
 
 /* ---- the condition variable ---- */
 
-/* Called after any change to what the thread waits for (reflections on,
-ready, hold cleared, quit). Taking the mutex before notifying closes the
-window in which the thread has checked the predicate but not yet slept. */
+/* Called after any change to what the thread waits for. Taking the mutex
+before notifying closes the window in which the thread has checked the
+predicate but not yet slept. */
 static void tga_sim_wake() {
 	{ std::lock_guard<std::mutex> l(g_tga_sim_cv_m); }
 	g_tga_sim_cv.notify_all();
 }
 
-/* ---- audio-thread access ---- */
+/* ---- mixer-thread access ---- */
 
 static inline bool tga_sim_enter() {
 	g_tga_sim_inuse.fetch_add(1, std::memory_order_seq_cst);
@@ -255,18 +333,24 @@ static inline bool tga_sim_enter() {
 }
 static inline void tga_sim_leave() { g_tga_sim_inuse.fetch_sub(1, std::memory_order_seq_cst); }
 
-/* Between tga_sim_enter and tga_sim_leave only. The slot's impulse response,
-or null while the slot's outputs still belong to an earlier assignment (or
-to nobody). */
-static inline IPLReflectionEffectIR tga_sim_slot_ir(int slot) {
-	if (slot < 0 || slot >= TGA_SIM_SLOTS) return nullptr;
-	IPLSource src = g_tga_sim_src[slot];
-	if (!src) return nullptr;
+/* Game thread: after unpublishing something, wait for every mixer callback
+that might still hold it. */
+static void tga_sim_quiesce() {
+	while (g_tga_sim_inuse.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
+}
+
+/* Between tga_sim_enter and tga_sim_leave only. The slot's reflection
+parameters, when its outputs belong to its current assignment. */
+static inline bool tga_sim_slot_params(int slot, IPLReflectionEffectParams& p) {
+	if (slot < 0 || slot >= TGA_SIM_SLOTS) return false;
+	IPLSource src = g_tga_sim_src[slot].load(std::memory_order_seq_cst);
+	if (!src) return false;
 	const uint64_t g = g_tga_slot_gen[slot].load(std::memory_order_acquire);
-	if (g == 0 || g_tga_slot_out[slot].load(std::memory_order_acquire) != g) return nullptr;
+	if (g == 0 || g_tga_slot_out[slot].load(std::memory_order_acquire) != g) return false;
 	IPLSimulationOutputs o{};
 	iplSourceGetOutputs(src, IPL_SIMULATIONFLAGS_REFLECTIONS, &o);
-	return o.reflections.ir;
+	p = o.reflections;
+	return true;
 }
 
 /* Diagnostic (game thread): the sound holds a slot and a run has covered its
@@ -275,6 +359,7 @@ static bool tga_sim_slot_ready(const tga_space_snapshot* sp) {
 	if (!sp || !g_tga_sim) return false;
 	const int slot = sp->refl_slot.load(std::memory_order_relaxed);
 	if (slot < 0 || slot >= TGA_SIM_SLOTS) return false;
+	if (!g_tga_sim_src[slot].load(std::memory_order_relaxed)) return false;
 	const uint64_t g = g_tga_slot_gen[slot].load(std::memory_order_acquire);
 	return g != 0 && g_tga_slot_out[slot].load(std::memory_order_acquire) == g;
 }
@@ -285,8 +370,9 @@ static void tga_sim_build();
 static void tga_sim_rebuild();
 
 static bool tga_get_reflections() { return g_tga_reflections.load(std::memory_order_relaxed); }
-/* The first true builds the simulator if the engine is up; engine init builds
-it otherwise. */
+/* true builds the simulator if the engine is up; engine init builds it
+otherwise. false lets tga_sim_update release everything once the tails have
+rung out. */
 static void tga_set_reflections(bool v) {
 	g_tga_reflections.store(v, std::memory_order_relaxed);
 	if (v && !g_tga_sim && tga_phonon_ready()) tga_sim_build();
@@ -299,6 +385,11 @@ static void tga_set_reflection_gain(float g) {
 	g_tga_reflection_gain.store(g, std::memory_order_relaxed);
 }
 
+static int tga_get_reflection_type() { return g_tga_refl_type.load(std::memory_order_relaxed); }
+static void tga_set_reflection_type(int v) {
+	v = v < 0 ? 0 : (v > 2 ? 2 : v);
+	if (g_tga_refl_type.exchange(v) != v) tga_sim_rebuild();
+}
 static int tga_get_reflection_rays() { return g_tga_refl_rays.load(std::memory_order_relaxed); }
 static void tga_set_reflection_rays(int v) {
 	v = v < 64 ? 64 : (v > 8192 ? 8192 : v);
@@ -314,6 +405,16 @@ static void tga_set_reflection_duration(float v) {
 	v = v < 0.1f ? 0.1f : (v > 2.0f ? 2.0f : v);
 	if (g_tga_refl_duration.exchange(v) != v) tga_sim_rebuild();
 }
+static float tga_get_reflection_hybrid_time() { return g_tga_refl_hybrid.load(std::memory_order_relaxed); }
+static void tga_set_reflection_hybrid_time(float v) {
+	if (!std::isfinite(v)) return;
+	v = v < 0.05f ? 0.05f : (v > 1.0f ? 1.0f : v);
+	if (g_tga_refl_hybrid.exchange(v) != v) tga_sim_rebuild();
+}
+static bool tga_get_reflection_mixer() { return g_tga_refl_mixer_on.load(std::memory_order_relaxed); }
+static void tga_set_reflection_mixer(bool v) {
+	if (g_tga_refl_mixer_on.exchange(v) != v) tga_sim_rebuild();
+}
 static int tga_get_reflection_sources() { return g_tga_refl_sources.load(std::memory_order_relaxed); }
 static void tga_set_reflection_sources(int v) {
 	v = v < 1 ? 1 : (v > TGA_SIM_SLOTS ? TGA_SIM_SLOTS : v);
@@ -323,6 +424,18 @@ static void tga_set_reflection_sources(int v) {
 static int tga_reflection_source_count() { return g_tga_sim_count; }
 static uint64_t tga_sim_reflection_runs() { return g_tga_sim_runs.load(std::memory_order_acquire); }
 static bool tga_sim_exists() { return g_tga_sim != nullptr; }
+/* Diagnostics: live sources and pool entries. */
+static int tga_sim_source_objects() {
+	int n = 0;
+	for (int i = 0; i < TGA_SIM_SLOTS; i++) if (g_tga_sim_src[i].load(std::memory_order_relaxed)) n++;
+	return n;
+}
+static int tga_reflection_pool_size() {
+	int n = 0;
+	for (int i = 0; i < TGA_REFL_HAVUZ; i++) if (g_tga_havuz[i].load(std::memory_order_relaxed)) n++;
+	return n;
+}
+static int tga_reflection_pool_active() { return g_tga_havuz_aktif.load(std::memory_order_relaxed); }
 
 /* Diagnostic: this process's private bytes, MB. */
 static double tga_private_mb() {
@@ -337,6 +450,151 @@ static double tga_private_mb() {
 
 /* Whether slots are handed out at all. Task 4's steam direct mode joins this. */
 static bool tga_sim_wanted() { return g_tga_sim && g_tga_reflections.load(std::memory_order_relaxed); }
+
+/* ---- the pool (game thread) ---- */
+
+/* The IR length an entry's effect (and the mixer) is built for, samples: the
+whole duration for convolution, the convolution part for hybrid, nothing
+worth the name for parametric. */
+static int tga_refl_ir_boyu() {
+	const int rate = tga_phonon_sample_rate();
+	const int t = g_tga_sim_built_type.load(std::memory_order_relaxed);
+	if (t == IPL_REFLECTIONEFFECTTYPE_PARAMETRIC) return tga_phonon_frame_size();
+	const float s = (t == IPL_REFLECTIONEFFECTTYPE_HYBRID)
+		? g_tga_sim_built_hybrid.load(std::memory_order_relaxed)
+		: g_tga_sim_built_duration.load(std::memory_order_relaxed);
+	return (int)ceilf(s * (float)rate);
+}
+
+static void tga_refl_giris_sil(tga_refl_giris* e) {
+	if (!e) return;
+	if (e->in.data) iplAudioBufferFree(g_tga_ipl, &e->in);
+	if (e->amb.data) iplAudioBufferFree(g_tga_ipl, &e->amb);
+	if (e->fx) iplReflectionEffectRelease(&e->fx);
+	delete e;
+}
+
+static tga_refl_giris* tga_refl_giris_yap() {
+	tga_refl_giris* e = new (std::nothrow) tga_refl_giris();
+	if (!e) return nullptr;
+	IPLReflectionEffectSettings rs{};
+	rs.type = (IPLReflectionEffectType)g_tga_sim_built_type.load(std::memory_order_relaxed);
+	rs.irSize = tga_refl_ir_boyu();
+	/* Parametric runs as the omni channel alone (tga_dsp.h, tga_refl_dunya_kare). */
+	rs.numChannels = (rs.type == IPL_REFLECTIONEFFECTTYPE_PARAMETRIC) ? 1 : 9;
+	if (iplReflectionEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &rs, &e->fx) != IPL_STATUS_SUCCESS) {
+		e->fx = nullptr;
+		tga_refl_giris_sil(e);
+		return nullptr;
+	}
+	const int frame = tga_phonon_frame_size();
+	iplAudioBufferAllocate(g_tga_ipl, 1, frame, &e->in);
+	iplAudioBufferAllocate(g_tga_ipl, 9, frame, &e->amb);
+	if (!e->in.data || !e->amb.data) {
+		tga_refl_giris_sil(e);
+		return nullptr;
+	}
+	/* A parametric effect need not write every ambisonic channel; the ones it
+	leaves must read as silence, not as whatever the allocation held. */
+	for (int c = 0; c < 9; c++)
+		for (int k = 0; k < frame; k++) e->amb.data[c][k] = 0.0f;
+	e->ir_boy = rs.irSize;
+	return e;
+}
+
+/* A free entry for a sound that just won a slot, or -1 (the pool is at its
+ceiling, or creation failed: that sound simply has no reflections). */
+static int tga_refl_giris_al(const std::shared_ptr<tga_space_snapshot>& sp) {
+	int i = -1;
+	if (!g_tga_havuz_bos.empty()) {
+		i = g_tga_havuz_bos.back();
+		g_tga_havuz_bos.pop_back();
+	} else {
+		for (int k = 0; k < TGA_REFL_HAVUZ; k++) {
+			if (g_tga_havuz[k].load(std::memory_order_relaxed)) continue;
+			tga_refl_giris* e = tga_refl_giris_yap();
+			if (!e) return -1;
+			g_tga_havuz[k].store(e, std::memory_order_seq_cst);
+			i = k;
+			break;
+		}
+		if (i < 0) return -1;
+	}
+	tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
+	e->space = sp;
+	e->yaz.store(0, std::memory_order_relaxed);
+	e->oku.store(0, std::memory_order_relaxed);
+	e->sahipsiz.store(false, std::memory_order_relaxed);
+	e->kesildi.store(false, std::memory_order_relaxed);
+	e->sessiz.store(false, std::memory_order_relaxed);
+	e->sp.store(sp.get(), std::memory_order_relaxed);
+	e->basladi = false;
+	e->kazanc = 0.0f;
+	e->solma = 1.0f;
+	e->bitis = 0;
+	e->son_var = false;
+	e->son_slot = -1;
+	e->sessiz_ornek = 0;
+	iplReflectionEffectReset(e->fx);
+	g_tga_havuz_aktif.fetch_add(1, std::memory_order_relaxed);
+	e->durum.store(1, std::memory_order_seq_cst);
+	return i;
+}
+
+/* The sound lets go of its entry; the world DSP ramps its input out (the
+sound keeps feeding it meanwhile) and rings it out. The sound stays hooked
+to the entry until the ramp is done (tga_refl_havuz_topla unhooks it), so it
+gets a new entry only after that. */
+static void tga_refl_giris_birak(tga_space_snapshot* sp) {
+	const int i = sp->refl_giris.load(std::memory_order_relaxed);
+	if (i < 0 || i >= TGA_REFL_HAVUZ) return;
+	tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
+	if (e) e->sahipsiz.store(true, std::memory_order_release);
+	else sp->refl_giris.store(-1, std::memory_order_relaxed);
+}
+
+/* Unhooks entry i's sound once its input has ramped out. Returns whether it
+did, so the caller can wait out a DSP callback still feeding it. */
+static bool tga_refl_giris_coz(int i, tga_refl_giris* e) {
+	if (!e->space) return false;
+	int beklenen = i;
+	return e->space->refl_giris.compare_exchange_strong(beklenen, -1, std::memory_order_acq_rel);
+}
+
+/* Entries the world DSP has handed back become free; free ones unused for
+TGA_SIM_BOS_SURE are released. */
+static void tga_refl_havuz_topla() {
+	const auto simdi = std::chrono::steady_clock::now();
+	bool cozuldu = false;
+	for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
+		tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
+		if (!e) continue;
+		const int d = e->durum.load(std::memory_order_acquire);
+		if (d != 0 && (d == 2 || e->kesildi.load(std::memory_order_acquire)))
+			if (tga_refl_giris_coz(i, e)) cozuldu = true;
+	}
+	/* A DSP callback that read the old index may still be pushing one block;
+	it must be done before an entry is handed to someone else. */
+	if (cozuldu) tga_sim_quiesce();
+	for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
+		tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
+		if (!e) continue;
+		const int d = e->durum.load(std::memory_order_acquire);
+		if (d == 2) {
+			e->space.reset();
+			e->sp.store(nullptr, std::memory_order_relaxed);
+			e->durum.store(0, std::memory_order_release);
+			e->bos_zaman = simdi;
+			g_tga_havuz_bos.push_back(i);
+			g_tga_havuz_aktif.fetch_sub(1, std::memory_order_relaxed);
+		} else if (d == 0 && std::chrono::duration<double>(simdi - e->bos_zaman).count() > TGA_SIM_BOS_SURE) {
+			g_tga_havuz[i].store(nullptr, std::memory_order_seq_cst);
+			tga_sim_quiesce();
+			tga_refl_giris_sil(e);
+			g_tga_havuz_bos.erase(std::remove(g_tga_havuz_bos.begin(), g_tga_havuz_bos.end(), i), g_tga_havuz_bos.end());
+		}
+	}
+}
 
 /* ---- registry (game thread) ---- */
 
@@ -353,16 +611,18 @@ static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, FMOD_C
 
 static void tga_sim_free_slot(tga_sim_entry& e) {
 	if (e.slot < 0) return;
+	tga_refl_giris_birak(e.space.get());
 	g_tga_sim_owner[e.slot] = nullptr;
 	g_tga_slot_on[e.slot].store(false, std::memory_order_relaxed);
 	g_tga_slot_gen[e.slot].store(++g_tga_slot_next, std::memory_order_release);
+	g_tga_src_bos[e.slot] = std::chrono::steady_clock::now();
 	e.slot = -1;
 	e.space->refl_slot.store(-1, std::memory_order_relaxed);
 	g_tga_sim_count--;
 }
 
 /* Called wherever the sound's spatialiser leaves its channel (stop, close, a
-dead engine). Swap-remove, O(1). */
+dead engine). Swap-remove, O(1). Its pool entry rings out on its own. */
 static void tga_sim_detach(const std::shared_ptr<tga_space_snapshot>& sp) {
 	if (!sp || sp->sim_reg < 0) return;
 	const size_t i = (size_t)sp->sim_reg;
@@ -382,8 +642,9 @@ static void tga_sim_publish(int slot, const tga_space_snapshot* sp) {
 	g_tga_slot_z[slot].store(sp->z.load(std::memory_order_relaxed), std::memory_order_relaxed);
 }
 
-/* The nearest g_tga_sim_cap registered sounds get a slot. Bookkeeping only;
-no Steam Audio call, no allocation once the vectors have grown.
+/* The nearest g_tga_sim_cap registered sounds get a slot, and every slot
+holder a pool entry. No Steam Audio call except creating an entry's effect
+the first time the pool grows to that size.
 
 A sound already holding a slot competes at 0.9 of its distance, so two
 sounds at nearly the same range do not trade a slot every frame - each trade
@@ -404,8 +665,7 @@ static void tga_sim_select(bool on) {
 		/* Only a sounding channel competes. A one-shot that ended by itself
 		keeps its spatialiser until the script stops, replays or closes it,
 		and a paused one keeps its channel - neither may hold a slot a playing
-		sound could use. Two cheap FMOD queries per sound, paid only while
-		slots are being handed out. */
+		sound could use. Their reflections ring out in the pool. */
 		FMOD_BOOL playing = 0, paused = 0;
 		if (!e.ch || FMOD_Channel_IsPlaying(e.ch, &playing) != FMOD_OK || !playing
 			|| FMOD_Channel_GetPaused(e.ch, &paused) != FMOD_OK || paused) {
@@ -420,8 +680,6 @@ static void tga_sim_select(bool on) {
 		else if (e.slot >= 0) d2 *= 0.81f;
 		e.d2 = d2;
 	}
-	/* The selection threshold: everything at or under it wins. With no more
-	candidates than slots, every finite one wins. */
 	float limit = INFINITY;
 	bool cut = false;
 	if (n > (size_t)cap) {
@@ -432,9 +690,6 @@ static void tga_sim_select(bool on) {
 		limit = g_tga_sim_reg[g_tga_sim_order[cap - 1]].d2;
 		cut = true;
 	}
-	/* Ties at the threshold could select more than cap; the free-slot scan
-	below simply runs out, which is the "beyond N gets none" rule. Losers are
-	freed first so their slots are available to the winners. */
 	for (size_t i = 0; i < n; i++) {
 		tga_sim_entry& e = g_tga_sim_reg[i];
 		const bool win = std::isfinite(e.d2) && (!cut || e.d2 <= limit);
@@ -443,18 +698,24 @@ static void tga_sim_select(bool on) {
 	int next_free = 0;
 	for (size_t i = 0; i < n; i++) {
 		tga_sim_entry& e = g_tga_sim_reg[i];
-		if (e.slot >= 0) continue;
-		const bool win = std::isfinite(e.d2) && (!cut || e.d2 <= limit);
-		if (!win) continue;
-		while (next_free < cap && g_tga_sim_owner[next_free]) next_free++;
-		if (next_free >= cap) break;
-		e.slot = next_free;
-		g_tga_sim_owner[next_free] = e.space.get();
-		tga_sim_publish(next_free, e.space.get());
-		g_tga_slot_on[next_free].store(true, std::memory_order_relaxed);
-		g_tga_slot_gen[next_free].store(++g_tga_slot_next, std::memory_order_release);
-		e.space->refl_slot.store(next_free, std::memory_order_relaxed);
-		g_tga_sim_count++;
+		if (e.slot < 0) {
+			const bool win = std::isfinite(e.d2) && (!cut || e.d2 <= limit);
+			if (!win) continue;
+			while (next_free < cap && g_tga_sim_owner[next_free]) next_free++;
+			if (next_free >= cap) continue;
+			e.slot = next_free;
+			g_tga_sim_owner[next_free] = e.space.get();
+			tga_sim_publish(next_free, e.space.get());
+			g_tga_slot_on[next_free].store(true, std::memory_order_relaxed);
+			g_tga_slot_gen[next_free].store(++g_tga_slot_next, std::memory_order_release);
+			e.space->refl_slot.store(next_free, std::memory_order_relaxed);
+			g_tga_sim_count++;
+		}
+		/* Every slot holder has a pool entry, created on demand. */
+		if (e.space->refl_giris.load(std::memory_order_relaxed) < 0) {
+			const int gi = tga_refl_giris_al(e.space);
+			if (gi >= 0) e.space->refl_giris.store(gi, std::memory_order_release);
+		}
 	}
 }
 
@@ -471,6 +732,8 @@ static void tga_sim_fill_inputs(IPLSimulationInputs& in, bool on, float x, float
 	in.occlusionType = IPL_OCCLUSIONTYPE_RAYCAST;
 	in.numTransmissionRays = 2;
 	in.reverbScale[0] = in.reverbScale[1] = in.reverbScale[2] = 1.0f;
+	in.hybridReverbTransitionTime = g_tga_sim_built_hybrid.load(std::memory_order_relaxed);
+	in.hybridReverbOverlapPercent = 0.25f;
 	in.source.right = IPLVector3{1.0f, 0.0f, 0.0f};
 	in.source.up = IPLVector3{0.0f, 0.0f, 1.0f};
 	in.source.ahead = IPLVector3{0.0f, 1.0f, 0.0f};
@@ -483,6 +746,7 @@ static void tga_sim_fill_inputs(IPLSimulationInputs& in, bool on, float x, float
 
 static void tga_sim_thread_main() {
 	uint64_t seen[TGA_SIM_SLOTS];
+	bool set[TGA_SIM_SLOTS];
 	IPLSimulationInputs in;
 	for (;;) {
 		{
@@ -501,20 +765,19 @@ static void tga_sim_thread_main() {
 			if (!g_tga_sim_hold.load(std::memory_order_acquire) && g_tga_sim_ready.load(std::memory_order_acquire)) {
 				const float k = g_tga_sim_scale.load(std::memory_order_relaxed);
 				const int cap = g_tga_sim_cap.load(std::memory_order_relaxed);
-				/* REFLECTIONS inputs, this thread's own. The generation is read
-				before the position, so the position is at least that
-				assignment's; a newer owner's position under an older generation
-				only produces outputs the audio thread will not trust. */
+				/* REFLECTIONS inputs, this thread's own, for every committed
+				source. The generation is read before the position, so the
+				position is at least that assignment's. */
 				for (int i = 0; i < cap; i++) {
+					set[i] = g_tga_src_ekli[i];
+					if (!set[i]) continue;
 					seen[i] = g_tga_slot_gen[i].load(std::memory_order_acquire);
 					tga_sim_fill_inputs(in, g_tga_slot_on[i].load(std::memory_order_relaxed),
 						g_tga_slot_x[i].load(std::memory_order_relaxed),
 						g_tga_slot_y[i].load(std::memory_order_relaxed),
 						g_tga_slot_z[i].load(std::memory_order_relaxed), k);
-					iplSourceSetInputs(g_tga_sim_src[i], IPL_SIMULATIONFLAGS_REFLECTIONS, &in);
+					iplSourceSetInputs(g_tga_sim_src[i].load(std::memory_order_relaxed), IPL_SIMULATIONFLAGS_REFLECTIONS, &in);
 				}
-				/* The listener is read fresh from the atomics, so a run never
-				uses a stale frame. */
 				IPLSimulationSharedInputs si{};
 				si.listener = tga_sim_listener_space(k);
 				si.numRays = g_tga_sim_built_rays.load(std::memory_order_relaxed);
@@ -527,7 +790,8 @@ static void tga_sim_thread_main() {
 				iplSimulatorRunReflections(g_tga_sim);
 				g_tga_sim_run_us.store((unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
 					std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
-				for (int i = 0; i < cap; i++) g_tga_slot_out[i].store(seen[i], std::memory_order_release);
+				for (int i = 0; i < cap; i++)
+					if (set[i]) g_tga_slot_out[i].store(seen[i], std::memory_order_release);
 				g_tga_sim_runs.fetch_add(1, std::memory_order_acq_rel);
 			}
 		}
@@ -538,22 +802,53 @@ static void tga_sim_thread_main() {
 /* ---- lifetime ---- */
 
 static void tga_sim_release_objects() {
-	for (int i = 0; i < TGA_SIM_SLOTS; i++) {
-		if (g_tga_sim_src[i]) {
-			if (g_tga_sim) iplSourceRemove(g_tga_sim_src[i], g_tga_sim);
-			iplSourceRelease(&g_tga_sim_src[i]);
-		}
-		g_tga_sim_src[i] = nullptr;
+	for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
+		tga_refl_giris_sil(g_tga_havuz[i].load(std::memory_order_relaxed));
+		g_tga_havuz[i].store(nullptr, std::memory_order_relaxed);
 	}
+	g_tga_havuz_bos.clear();
+	g_tga_havuz_aktif.store(0, std::memory_order_relaxed);
+	for (int i = 0; i < TGA_SIM_SLOTS; i++) {
+		IPLSource s = g_tga_sim_src[i].exchange(nullptr);
+		if (s) {
+			if (g_tga_sim) iplSourceRemove(s, g_tga_sim);
+			iplSourceRelease(&s);
+			g_tga_src_nesil[i].fetch_add(1, std::memory_order_relaxed);
+		}
+		g_tga_src_ekli[i] = false;
+		g_tga_src_bekle[i] = false;
+	}
+	for (size_t i = 0; i < g_tga_src_birak.size(); i++) iplSourceRelease(&g_tga_src_birak[i]);
+	g_tga_src_birak.clear();
+	if (g_tga_refl_mixer) iplReflectionMixerRelease(&g_tga_refl_mixer);
+	if (g_tga_refl_dec) iplAmbisonicsDecodeEffectRelease(&g_tga_refl_dec);
+	if (g_tga_refl_toplam.data) iplAudioBufferFree(g_tga_ipl, &g_tga_refl_toplam);
+	if (g_tga_refl_karisim.data) iplAudioBufferFree(g_tga_ipl, &g_tga_refl_karisim);
+	if (g_tga_refl_cikis.data) iplAudioBufferFree(g_tga_ipl, &g_tga_refl_cikis);
+	g_tga_refl_mixer = nullptr;
+	g_tga_refl_dec = nullptr;
+	g_tga_refl_toplam = IPLAudioBuffer{};
+	g_tga_refl_karisim = IPLAudioBuffer{};
+	g_tga_refl_cikis = IPLAudioBuffer{};
 	if (g_tga_sim) iplSimulatorRelease(&g_tga_sim);
 	g_tga_sim = nullptr;
 }
 
-/* Joins the thread, shuts the audio thread out of the pool, frees every slot
-and releases the sources and the simulator. keep_registry: a rebuild keeps
-the registered sounds (their channels are alive) so the new pool can hand
-them slots; an engine shutdown drops them with FMOD. */
+/* Joins the thread, fades the world output (real-time engines), shuts the
+mixer thread out, frees every slot and releases everything. keep_registry: a
+rebuild or a switch-off keeps the registered sounds (their channels are
+alive); an engine shutdown drops them with FMOD. */
 static void tga_sim_teardown(bool keep_registry) {
+	if (g_tga_sim && !g_tga_nrt && g_tga_system && g_tga_refl_dunya_aktif.load(std::memory_order_acquire)) {
+		/* The world DSP ramps its output to silence over 25 ms and says so;
+		bounded, in case the mixer is not running. */
+		g_tga_refl_sondu.store(false, std::memory_order_release);
+		g_tga_refl_sondur.store(true, std::memory_order_release);
+		const auto t0 = std::chrono::steady_clock::now();
+		while (!g_tga_refl_sondu.load(std::memory_order_acquire)
+			&& std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(200))
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
 	if (g_tga_sim_thread.joinable()) {
 		g_tga_sim_quit.store(true, std::memory_order_release);
 		tga_sim_wake();
@@ -561,8 +856,11 @@ static void tga_sim_teardown(bool keep_registry) {
 	}
 	g_tga_sim_quit.store(false, std::memory_order_release);
 	g_tga_sim_live.store(false, std::memory_order_seq_cst);
-	while (g_tga_sim_inuse.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
-	for (size_t i = 0; i < g_tga_sim_reg.size(); i++) tga_sim_free_slot(g_tga_sim_reg[i]);
+	tga_sim_quiesce();
+	for (size_t i = 0; i < g_tga_sim_reg.size(); i++) {
+		tga_sim_free_slot(g_tga_sim_reg[i]);
+		g_tga_sim_reg[i].space->refl_giris.store(-1, std::memory_order_relaxed);
+	}
 	if (!keep_registry) {
 		for (size_t i = 0; i < g_tga_sim_reg.size(); i++) g_tga_sim_reg[i].space->sim_reg = -1;
 		g_tga_sim_reg.clear();
@@ -574,6 +872,8 @@ static void tga_sim_teardown(bool keep_registry) {
 		g_tga_slot_gen[i].store(++g_tga_slot_next, std::memory_order_release);
 	}
 	tga_sim_release_objects();
+	g_tga_refl_sondur.store(false, std::memory_order_release);
+	g_tga_refl_dunya_aktif.store(false, std::memory_order_release);
 	g_tga_sim_ready.store(false, std::memory_order_release);
 	g_tga_sim_hold.store(false, std::memory_order_release);
 	g_tga_sim_cap.store(0, std::memory_order_relaxed);
@@ -582,17 +882,21 @@ static void tga_sim_teardown(bool keep_registry) {
 	g_tga_sim_needs_commit = false;
 }
 
-/* Game thread, engine up. A simulator that cannot be built leaves the engine
-working without reflections: never a failure. */
+/* Game thread, engine up. Builds the simulator and the world-level objects
+only - no source, no pool entry. A simulator that cannot be built leaves the
+engine working without reflections: never a failure. */
 static void tga_sim_build() {
 	if (g_tga_sim || !tga_phonon_ready()) return;
+	const int type = g_tga_refl_type.load(std::memory_order_relaxed);
 	const int rays = g_tga_refl_rays.load(std::memory_order_relaxed);
 	const float dur = g_tga_refl_duration.load(std::memory_order_relaxed);
+	float hyb = g_tga_refl_hybrid.load(std::memory_order_relaxed);
+	if (hyb > dur) hyb = dur;
 	const int cap = g_tga_refl_sources.load(std::memory_order_relaxed);
 	IPLSimulationSettings ss{};
 	ss.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
 	ss.sceneType = IPL_SCENETYPE_DEFAULT;
-	ss.reflectionType = IPL_REFLECTIONEFFECTTYPE_CONVOLUTION;
+	ss.reflectionType = (IPLReflectionEffectType)type;
 	ss.maxNumOcclusionSamples = 16;
 	ss.maxNumRays = rays;
 	ss.numDiffuseSamples = 128;
@@ -609,23 +913,33 @@ static void tga_sim_build() {
 		g_tga_sim = nullptr;
 		return;
 	}
-	for (int i = 0; i < cap; i++) {
-		IPLSourceSettings srs{};
-		srs.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
-		if (iplSourceCreate(g_tga_sim, &srs, &g_tga_sim_src[i]) != IPL_STATUS_SUCCESS) {
-			g_tga_sim_src[i] = nullptr;
-			tga_sim_release_objects();
-			return;
-		}
-		/* Takes effect at the first simulator commit, which waits for a
-		scene. */
-		iplSourceAdd(g_tga_sim_src[i], g_tga_sim);
-		g_tga_sim_owner[i] = nullptr;
-		g_tga_slot_on[i].store(false, std::memory_order_relaxed);
-	}
+	g_tga_sim_built_type.store(type, std::memory_order_relaxed);
 	g_tga_sim_built_rays.store(rays, std::memory_order_relaxed);
 	g_tga_sim_built_duration.store(dur, std::memory_order_relaxed);
+	g_tga_sim_built_hybrid.store(hyb, std::memory_order_relaxed);
 	g_tga_sim_cap.store(cap, std::memory_order_relaxed);
+	const int frame = tga_phonon_frame_size();
+	if (type == IPL_REFLECTIONEFFECTTYPE_CONVOLUTION && g_tga_refl_mixer_on.load(std::memory_order_relaxed)) {
+		IPLReflectionEffectSettings rs{};
+		rs.type = IPL_REFLECTIONEFFECTTYPE_CONVOLUTION;
+		rs.irSize = tga_refl_ir_boyu();
+		rs.numChannels = 9;
+		if (iplReflectionMixerCreate(g_tga_ipl, &g_tga_ipl_settings, &rs, &g_tga_refl_mixer) != IPL_STATUS_SUCCESS)
+			g_tga_refl_mixer = nullptr;
+	}
+	IPLAmbisonicsDecodeEffectSettings ds{};
+	ds.speakerLayout.type = IPL_SPEAKERLAYOUTTYPE_STEREO;
+	ds.hrtf = g_tga_hrtf;
+	ds.maxOrder = 2;
+	if (iplAmbisonicsDecodeEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &ds, &g_tga_refl_dec) != IPL_STATUS_SUCCESS)
+		g_tga_refl_dec = nullptr;
+	iplAudioBufferAllocate(g_tga_ipl, 9, frame, &g_tga_refl_toplam);
+	iplAudioBufferAllocate(g_tga_ipl, 9, frame, &g_tga_refl_karisim);
+	iplAudioBufferAllocate(g_tga_ipl, 2, frame, &g_tga_refl_cikis);
+	if (!g_tga_refl_dec || !g_tga_refl_toplam.data || !g_tga_refl_karisim.data || !g_tga_refl_cikis.data) {
+		tga_sim_release_objects();
+		return;
+	}
 	g_tga_sim_scene = nullptr;
 	g_tga_sim_scene_gen = 0;
 	g_tga_sim_needs_commit = true;
@@ -643,8 +957,8 @@ static void tga_sim_build() {
 	g_tga_sim_live.store(true, std::memory_order_seq_cst);
 }
 
-/* A size-affecting setting changed: rebuild with the new size, keeping the
-registered sounds. Blocks for at most the run in progress. */
+/* A setting changed: rebuild with it, keeping the registered sounds. Blocks
+for at most the run in progress plus the 25 ms output fade. */
 static void tga_sim_rebuild() {
 	if (!g_tga_sim) return;
 	tga_sim_teardown(true);
@@ -657,9 +971,7 @@ static void tga_sim_start() {
 }
 
 /* Called before tga_scene_release_phonon, after FMOD_System_Close: nothing
-simulates while the sources, the simulator and then the scene go. Every
-registered sound loses its slot and its registration - its spatialiser is
-already gone with the FMOD system. */
+simulates or mixes while everything goes. */
 static void tga_sim_stop() {
 	tga_sim_teardown(false);
 }
@@ -685,6 +997,40 @@ static tga_sim_exit_guard g_tga_sim_exit_guard;
 
 /* ---- per-frame update (game thread) ---- */
 
+/* Gated: a source for every slot holder that has none, and retirement of
+sources unused for TGA_SIM_BOS_SURE. Returns whether the simulator's source
+set changed. */
+static bool tga_sim_sources_gated() {
+	bool degisti = false;
+	const int cap = g_tga_sim_cap.load(std::memory_order_relaxed);
+	const auto simdi = std::chrono::steady_clock::now();
+	for (int i = 0; i < cap; i++) {
+		IPLSource s = g_tga_sim_src[i].load(std::memory_order_relaxed);
+		if (g_tga_sim_owner[i] && !s) {
+			IPLSourceSettings srs{};
+			srs.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
+			if (iplSourceCreate(g_tga_sim, &srs, &s) != IPL_STATUS_SUCCESS) continue;
+			iplSourceAdd(s, g_tga_sim);
+			g_tga_sim_src[i].store(s, std::memory_order_seq_cst);
+			g_tga_src_bekle[i] = true;
+			degisti = true;
+		} else if (s && !g_tga_sim_owner[i]
+			&& std::chrono::duration<double>(simdi - g_tga_src_bos[i]).count() > TGA_SIM_BOS_SURE) {
+			/* Unpublish, wait out every mixer callback that might hold it,
+			then take it out; the object itself goes after the commit. */
+			g_tga_src_nesil[i].fetch_add(1, std::memory_order_seq_cst);
+			g_tga_sim_src[i].store(nullptr, std::memory_order_seq_cst);
+			tga_sim_quiesce();
+			iplSourceRemove(s, g_tga_sim);
+			g_tga_src_ekli[i] = false;
+			g_tga_src_bekle[i] = false;
+			g_tga_src_birak.push_back(s);
+			degisti = true;
+		}
+	}
+	return degisti;
+}
+
 /* wait = false from tga_update (never blocks on a run), true from tga_render
 (offline, deterministic). */
 static void tga_sim_update(bool wait) {
@@ -695,9 +1041,18 @@ static void tga_sim_update(bool wait) {
 	}
 	const float k = tga_scene_get_scale();
 	g_tga_sim_scale.store(k, std::memory_order_relaxed);
-	tga_sim_select(tga_sim_wanted());
+	const bool wanted = tga_sim_wanted();
+	tga_sim_select(wanted);
+	tga_refl_havuz_topla();
+	/* Switched off and every tail has rung out: give it all back. Task 4's
+	steam direct mode will keep the simulator for itself. */
+	if (!wanted && g_tga_havuz_aktif.load(std::memory_order_relaxed) == 0
+		&& !g_tga_refl_dunya_aktif.load(std::memory_order_acquire)) {
+		tga_sim_teardown(true);
+		tga_scene_commit_if_dirty();
+		return;
+	}
 	const int cap = g_tga_sim_cap.load(std::memory_order_relaxed);
-	/* Every owner's position, every frame, for the reflection thread. */
 	for (int i = 0; i < cap; i++)
 		if (g_tga_sim_owner[i]) tga_sim_publish(i, g_tga_sim_owner[i]);
 
@@ -707,6 +1062,7 @@ static void tga_sim_update(bool wait) {
 	if (gate.owns_lock()) {
 		const bool was_held = g_tga_sim_hold.exchange(false, std::memory_order_acq_rel);
 		bool commit = g_tga_sim_needs_commit;
+		if (tga_sim_sources_gated()) commit = true;
 		tga_scene_commit_if_dirty();
 		IPLScene sc = tga_scene_current();
 		const uint64_t gen = tga_scene_generation();
@@ -716,40 +1072,47 @@ static void tga_sim_update(bool wait) {
 			g_tga_sim_scene_gen = gen;
 			commit = true;
 		}
-		/* ONE simulator commit per update, whatever changed. */
+		/* ONE simulator commit per update, whatever changed. Sources added
+		before it join the committed set with it. */
 		bool now_ready = false;
 		if (commit && g_tga_sim_scene) {
 			iplSimulatorCommit(g_tga_sim);
 			g_tga_sim_needs_commit = false;
 			now_ready = !g_tga_sim_ready.exchange(true, std::memory_order_acq_rel);
+			for (int i = 0; i < cap; i++) {
+				if (g_tga_src_bekle[i]) { g_tga_src_ekli[i] = true; g_tga_src_bekle[i] = false; }
+			}
+			for (size_t i = 0; i < g_tga_src_birak.size(); i++) iplSourceRelease(&g_tga_src_birak[i]);
+			g_tga_src_birak.clear();
+		} else if (commit) {
+			g_tga_sim_needs_commit = true;
 		}
 		gate.unlock();
 		if (was_held || now_ready) tga_sim_wake();
 	} else {
-		/* A run is in progress. Structural work waits for the next update and
-		the thread is told not to start another run before then. */
-		if (g_tga_sim_needs_commit || tga_scene_pending()) g_tga_sim_hold.store(true, std::memory_order_release);
+		bool bekleyen = g_tga_sim_needs_commit || tga_scene_pending();
+		for (int i = 0; i < cap && !bekleyen; i++)
+			if (g_tga_sim_owner[i] && !g_tga_sim_src[i].load(std::memory_order_relaxed)) bekleyen = true;
+		if (bekleyen) g_tga_sim_hold.store(true, std::memory_order_release);
 	}
 
 	/* DIRECT inputs and the direct simulation, on this thread, concurrently
-	with a reflection run, which Steam Audio allows (per-flag inputs need no
-	synchronisation between the two threads). Only the slots' sources take
-	part; a free slot gets no simulation flags. */
-	if (g_tga_sim_ready.load(std::memory_order_relaxed)) {
+	with a reflection run, which Steam Audio allows. Only committed sources
+	take part. */
+	if (g_tga_sim_ready.load(std::memory_order_relaxed) && g_tga_sim_count > 0) {
 		IPLSimulationInputs in;
 		for (int i = 0; i < cap; i++) {
+			if (!g_tga_src_ekli[i]) continue;
 			const tga_space_snapshot* o = g_tga_sim_owner[i];
 			tga_sim_fill_inputs(in, o != nullptr,
 				o ? o->x.load(std::memory_order_relaxed) : 0.0f,
 				o ? o->y.load(std::memory_order_relaxed) : 0.0f,
 				o ? o->z.load(std::memory_order_relaxed) : 0.0f, k);
-			iplSourceSetInputs(g_tga_sim_src[i], IPL_SIMULATIONFLAGS_DIRECT, &in);
+			iplSourceSetInputs(g_tga_sim_src[i].load(std::memory_order_relaxed), IPL_SIMULATIONFLAGS_DIRECT, &in);
 		}
-		if (g_tga_sim_count > 0) {
-			IPLSimulationSharedInputs si{};
-			si.listener = tga_sim_listener_space(k);
-			iplSimulatorSetSharedInputs(g_tga_sim, IPL_SIMULATIONFLAGS_DIRECT, &si);
-			iplSimulatorRunDirect(g_tga_sim);
-		}
+		IPLSimulationSharedInputs si{};
+		si.listener = tga_sim_listener_space(k);
+		iplSimulatorSetSharedInputs(g_tga_sim, IPL_SIMULATIONFLAGS_DIRECT, &si);
+		iplSimulatorRunDirect(g_tga_sim);
 	}
 }
