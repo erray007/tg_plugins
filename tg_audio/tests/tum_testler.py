@@ -53,6 +53,16 @@ def main():
             os.path.isdir(f) and not os.listdir(f)) for f in paket_yollari):
         kos([sys.executable, "paket_uret.py"])
 
+    """40_stereo_kaynak's fixtures live in out/stereo/ (out/ is not in git
+    and the wav cleanup above only touches out/*.wav), rebuilt on the same
+    terms: any file stereo_uret.py lists that is missing."""
+    stereo_dosyalari = re.findall(r'"([a-z0-9_]+\.wav)"', io.open(
+        "stereo_uret.py", encoding="utf-8").read().split("DOSYALAR = ", 1)[1]
+        .split("]", 1)[0])
+    if not stereo_dosyalari or any(not os.path.exists(os.path.join(
+            "out", "stereo", f)) for f in stereo_dosyalari):
+        kos([sys.executable, "stereo_uret.py"])
+
     betikler = sorted(glob.glob("[0-9]*.nvgt"))
     gecen = basarisiz = 0
     for b in betikler:
@@ -93,6 +103,7 @@ def main():
               "33_bus": ["bus_kontrol.py"],
               "35_matris_mirasi": ["matris_kontrol.py"],
               "36_api_etkileri": ["etki_kontrol.py"],
+              "40_stereo_kaynak": ["stereo_kontrol.py"],
               "28_harita_okluzyon": [],
               "18_legacy_mesafe": [],
               "19_yakin_alan": []}

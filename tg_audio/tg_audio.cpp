@@ -111,6 +111,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_read_frames()", asFUNCTION(tga_read_frames), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_read_stats_reset()", asFUNCTION(tga_read_stats_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_skipped()", asFUNCTION(tga_skipped), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_stereo_blocks()", asFUNCTION(tga_stereo_blocks), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_thread_cycles()", asFUNCTION(tga_thread_cycles), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_gain_mode(int)", asFUNCTION(tga_set_gain_mode), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_get_gain_mode()", asFUNCTION(tga_get_gain_mode), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_dsp_created()", asFUNCTION(tga_dsp_created), asCALL_CDECL);

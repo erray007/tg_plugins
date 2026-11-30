@@ -16,6 +16,11 @@
  * binaural effect, matching legacy_sound/sound.cpp:232 - the implementation
  * that sounded clean in this game.
  *
+ * EXCEPT FOR STEREO FILES, which no longer are: their L and R run two copies
+ * of the chain from two directions (tga_dsp_stereo_isle), so ambience keeps
+ * its width. Mono files take the chain above unchanged, byte for byte -
+ * tests/40_stereo_kaynak.nvgt says how that was checked.
+ *
  * STATE OWNERSHIP: FMOD's DSP create callback takes no user argument, so the
  * state cannot be handed to it. The state is therefore built in
  * tga_dsp_create and attached with FMOD_DSP_SetUserData; the callbacks read
@@ -95,15 +100,21 @@ static std::atomic<unsigned long long> g_tga_read_calls{0};
 static std::atomic<unsigned long long> g_tga_read_frames{0};
 /* Blocks the silent short circuit skipped entirely. */
 static std::atomic<unsigned long long> g_tga_skipped{0};
+/* Blocks that took the stereo-source chain (tga_dsp_stereo_isle). A test
+asserts on it: a stereo file that silently fell back to the mono chain would
+still render, centred, and pass every level check. */
+static std::atomic<unsigned long long> g_tga_stereo_blok{0};
 
 static double tga_read_calls() { return (double)g_tga_read_calls.load(std::memory_order_relaxed); }
 static double tga_read_frames() { return (double)g_tga_read_frames.load(std::memory_order_relaxed); }
 static double tga_skipped() { return (double)g_tga_skipped.load(std::memory_order_relaxed); }
+static double tga_stereo_blocks() { return (double)g_tga_stereo_blok.load(std::memory_order_relaxed); }
 
 static void tga_read_stats_reset() {
 	g_tga_read_calls.store(0, std::memory_order_relaxed);
 	g_tga_read_frames.store(0, std::memory_order_relaxed);
 	g_tga_skipped.store(0, std::memory_order_relaxed);
+	g_tga_stereo_blok.store(0, std::memory_order_relaxed);
 }
 
 /* COST OF CREATING A SPATIALISER, measured rather than assumed.
@@ -176,6 +187,12 @@ static unsigned long long tga_cycles_now() {
 #endif
 	return 0;
 }
+/* The calling thread's own CPU cycles, for scripts. An NRT render mixes on
+the thread that calls tga_render, so the difference across a render is the
+chain's cost with other processes' time excluded - the wall clock is not:
+measured with the game running beside the suite, best-of-five wall clock put
+128 mono sources ABOVE 128 stereo ones. Zero where the counter is missing. */
+static double tga_thread_cycles() { return (double)tga_cycles_now(); }
 static double tga_worst_wall_us() { return (double)g_tga_worst_wall_us.load(std::memory_order_relaxed); }
 static double tga_worst_cycles() { return (double)g_tga_worst_cycles.load(std::memory_order_relaxed); }
 static double tga_typ_cycles() {
@@ -848,9 +865,45 @@ struct tga_dsp_state {
 	gain flat instead of ramping up from silence. */
 	float son_att = -1.0f;
 
+	/* STEREO SOURCE: the file itself has two (or more) channels, so L and R
+	are spatialised as two directional sources instead of being averaged to
+	mono. See tga_dsp_stereo_isle for the chain.
+
+	Decided from the SOURCE FILE, never from the callback's inchannels: the
+	descriptor pins the input to two channels, so FMOD upmixes a mono file
+	before the callback and inchannels reads 2 for both. A plain bool, not an
+	atomic, because it is written once in tga_dsp_create before the DSP is
+	handed to FMOD and never again - the mixer thread cannot see the DSP
+	before that write. True only when every extra object below was created;
+	a stereo file whose extras failed to allocate keeps the mono path, which
+	is a narrower image rather than a broken one.
+
+	The extras exist only for stereo sources: a mono sound pays nothing. */
+	bool stereo = false;
+	IPLBinauralEffect binaural_r = nullptr;
+	IPLDirectEffect direct_r = nullptr;
+	/* The L channel reuses mono_in / direct_out / stereo_out; these are R's. */
+	IPLAudioBuffer in_r{};
+	IPLAudioBuffer direct_out_r{};
+	IPLAudioBuffer stereo_out_r{};
+	/* R's occlusion filter. Same cutoff as L's every block (the glide state,
+	okluzyon_simdi / okluzyon_acik, is shared); only the sample history is
+	per channel. */
+	tga_biquad okluzyon_r;
+
 	tga_dsp_state() : binaural(nullptr), direct(nullptr),
 		mono_in{}, direct_out{}, stereo_out{}, frame(0), sessiz_blok(0) {}
 };
+
+/* Frees R's chain. Safe on partially built state: every member is checked. */
+static void tga_dsp_stereo_free(tga_dsp_state* st) {
+	if (st->in_r.data) iplAudioBufferFree(g_tga_ipl, &st->in_r);
+	if (st->direct_out_r.data) iplAudioBufferFree(g_tga_ipl, &st->direct_out_r);
+	if (st->stereo_out_r.data) iplAudioBufferFree(g_tga_ipl, &st->stereo_out_r);
+	if (st->direct_r) iplDirectEffectRelease(&st->direct_r);
+	if (st->binaural_r) iplBinauralEffectRelease(&st->binaural_r);
+	st->stereo = false;
+}
 
 static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
 	{
@@ -868,7 +921,249 @@ static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
 	if (st->stereo_out.data) iplAudioBufferFree(g_tga_ipl, &st->stereo_out);
 	if (st->direct) iplDirectEffectRelease(&st->direct);
 	if (st->binaural) iplBinauralEffectRelease(&st->binaural);
+	tga_dsp_stereo_free(st);
 	delete st;
+	return FMOD_OK;
+}
+
+/* ---- STEREO SOURCES: two directional sources instead of one averaged ----
+ *
+ * The mono chain averages L and R before anything else, so a stereo ambience
+ * file arrived at the ears as a point: its width was gone before the HRTF ever
+ * saw it. Here L and R each run the mono chain on their own - own direct
+ * effect, own occlusion history, own binaural effect - from two directions
+ * either side of the source's direction, and the two binaural outputs are
+ * summed.
+ *
+ * HALF-ANGLE: min(30 deg, atan2(1.0, distance)), i.e. the angle a source one
+ * unit wide on each side subtends. So the image is wide up close and narrows
+ * with distance the way a real wide source does (18.4 deg at 3 units, 5.7 at
+ * 10), and the 30 deg cap keeps it from wrapping around the head when the
+ * listener stands inside it. Azimuth only: the rotation is about the
+ * listener's up axis, so a source overhead keeps its elevation. */
+static const float TGA_STEREO_YARIM_ACI_MAX = 0.52359877559829887f;   /* 30 deg */
+static const float TGA_STEREO_YARIM_GENISLIK = 1.0f;                  /* units */
+
+/* Rotates a listener-space direction about the up (+Y) axis. Positive t turns
+it toward +X (the listener's right), the same convention as tga_pan_rotate. */
+static inline void tga_yaw_rotate(float t, float x, float y, float z,
+	float& ox, float& oy, float& oz) {
+	const float c = cosf(t), s = sinf(t);
+	ox = x * c - z * s;
+	oy = y;
+	oz = x * s + z * c;
+	/* Renormalised for the same reason tga_pan_rotate does it: the binaural
+	effect is handed this vector directly. */
+	const float len = sqrtf(ox * ox + oy * oy + oz * oz);
+	if (len > 1e-6f) { ox /= len; oy /= len; oz /= len; }
+	else { ox = 0.0f; oy = 0.0f; oz = -1.0f; }
+}
+
+/* Applies one block of the distance gain to one channel, in the mode the
+mono chain uses. basla/att are computed once per block by the caller so both
+channels ramp identically. */
+static inline void tga_stereo_mesafe(int kmod, IPLDirectEffect direct, float att, float basla,
+	IPLAudioBuffer* giris, IPLAudioBuffer* cikis, unsigned int length) {
+	if (kmod == TGA_KAZANC_EFEKT) {
+		IPLDirectEffectParams dp{};
+		dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
+		dp.distanceAttenuation = att;
+		iplDirectEffectApply(direct, &dp, giris, cikis);
+	} else if (kmod == TGA_KAZANC_DUZ) {
+		for (unsigned int i = 0; i < length; i++) cikis->data[0][i] = giris->data[0][i] * att;
+	} else if (length > 0) {
+		const float adim = (att - basla) / (float)length;
+		float g = basla;
+		for (unsigned int i = 0; i < length; i++) {
+			cikis->data[0][i] = giris->data[0][i] * g;
+			g += adim;
+		}
+	}
+}
+
+/* The stereo chain. Called from tga_dsp_read_cb after the pass-through and
+the silent short circuit, so everything those guarantee holds here: st is
+valid, every buffer exists, outch is 2, the block fits the frame, and an
+out-of-range source never gets this far. */
+static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
+	float* outbuffer, unsigned int length) {
+	g_tga_stereo_blok.fetch_add(1, std::memory_order_relaxed);
+
+	float* l = st->mono_in.data[0];
+	float* r = st->in_r.data[0];
+	for (unsigned int i = 0; i < length; i++) {
+		l[i] = inbuffer[i * 2 + 0];
+		r[i] = inbuffer[i * 2 + 1];
+	}
+	st->mono_in.numSamples = (int)length;
+	st->in_r.numSamples = (int)length;
+	st->direct_out.numSamples = (int)length;
+	st->direct_out_r.numSamples = (int)length;
+	st->stereo_out.numSamples = (int)length;
+	st->stereo_out_r.numSamples = (int)length;
+
+	const float sx = st->space ? st->space->x.load(std::memory_order_relaxed) : 0.0f;
+	const float sy = st->space ? st->space->y.load(std::memory_order_relaxed) : 0.0f;
+	const float sz = st->space ? st->space->z.load(std::memory_order_relaxed) : 0.0f;
+
+	/* Centre direction exactly as the mono chain computes it, pan included. */
+	float dx = 0.0f, dy = 0.0f, dz = -1.0f;
+	if (st->space) {
+		tga_relative_direction(sx, sy, sz, dx, dy, dz);
+		tga_pan_rotate(st->space->pan.load(std::memory_order_relaxed), dx, dy, dz);
+	}
+	float mesafe = 0.0f;
+	{
+		const float ax = sx - g_tga_lx.load(std::memory_order_relaxed);
+		const float ay = sy - g_tga_ly.load(std::memory_order_relaxed);
+		const float az = sz - g_tga_lz.load(std::memory_order_relaxed);
+		mesafe = sqrtf(ax * ax + ay * ay + az * az);
+		if (!(mesafe >= 0.0f)) mesafe = 0.0f;   /* NaN -> widest, never a NaN angle */
+	}
+	float teta = atan2f(TGA_STEREO_YARIM_GENISLIK, mesafe);
+	if (!(teta <= TGA_STEREO_YARIM_ACI_MAX)) teta = TGA_STEREO_YARIM_ACI_MAX;
+	float lx, ly, lz, rx, ry, rz;
+	tga_yaw_rotate(-teta, dx, dy, dz, lx, ly, lz);
+	tga_yaw_rotate(teta, dx, dy, dz, rx, ry, rz);
+
+	/* DISTANCE: the same attenuation value for both channels, applied in the
+	same mode the mono chain uses. The RAMPA start point is shared, so the two
+	channels ramp in lockstep and the image cannot tilt mid-block. */
+	const float att = tga_attenuation_for(sx, sy, sz,
+		st->space ? st->space->volume_step.load(std::memory_order_relaxed) : 1.0f)
+		* (st->space ? st->space->occ_gain.load(std::memory_order_relaxed) : 1.0f);
+	const int kmod = g_tga_gain_mode.load(std::memory_order_relaxed);
+	const float basla = (st->son_att < 0.0f) ? att : st->son_att;
+	tga_stereo_mesafe(kmod, st->direct, att, basla, &st->mono_in, &st->direct_out, length);
+	tga_stereo_mesafe(kmod, st->direct_r, att, basla, &st->in_r, &st->direct_out_r, length);
+	if (kmod != TGA_KAZANC_EFEKT) st->son_att = att;
+	float* zl = st->direct_out.data[0];
+	float* zr = st->direct_out_r.data[0];
+
+	/* OCCLUSION: the mono chain's glide, computed once, driving two filters
+	with identical coefficients. Each filter is seeded from its own channel's
+	first sample, for the reason tga_biquad::tohumla gives. */
+	if (st->space) {
+		const float hedef = st->space->occ_cutoff.load(std::memory_order_relaxed);
+		if (!(hedef <= 0.0f && !st->okluzyon_acik)) {
+			if (!st->okluzyon_acik) {
+				st->okluzyon_simdi = hedef;
+				st->okluzyon.tohumla(zl[0]);
+				st->okluzyon_r.tohumla(zr[0]);
+				st->okluzyon_acik = true;
+			} else if (hedef <= 0.0f) {
+				const float serbest = (float)g_tga_rate * 0.45f;
+				st->okluzyon_simdi += (serbest - st->okluzyon_simdi)
+					* g_tga_occ_glide.load(std::memory_order_relaxed);
+				if (st->okluzyon_simdi >= serbest * 0.98f) st->okluzyon_acik = false;
+			} else {
+				st->okluzyon_simdi += (hedef - st->okluzyon_simdi)
+					* g_tga_occ_glide.load(std::memory_order_relaxed);
+			}
+			if (st->okluzyon_acik) {
+				const float q = g_tga_occ_q.load(std::memory_order_relaxed);
+				st->okluzyon.kur(st->okluzyon_simdi, q, (float)g_tga_rate);
+				st->okluzyon_r.kur(st->okluzyon_simdi, q, (float)g_tga_rate);
+				for (unsigned int i = 0; i < length; i++) {
+					zl[i] = st->okluzyon.isle(zl[i]);
+					zr[i] = st->okluzyon_r.isle(zr[i]);
+				}
+			}
+		}
+	}
+
+	const float karisim = tga_blend_for(sx, sy, sz,
+		st->space ? st->space->pan_step.load(std::memory_order_relaxed) : 1.0f);
+	const float kuru = 1.0f - karisim;
+
+	/* NEAR FIELD: at distance 0 the output is the file itself - L in the left
+	ear only, R in the right ear only - and it widens into the two-source
+	image by the blend distance. Steam Audio's own spatialBlend cannot do this
+	alone: blending a mono chain toward "unspatialised" puts that channel in
+	BOTH ears, so L and R would collapse to the centre exactly where the
+	listener stands inside the source. */
+	if (!(g_tga_hrtf_acik.load(std::memory_order_relaxed)
+		&& (!st->space || st->space->hrtf.load(std::memory_order_relaxed)))) {
+		/* FLAT PATH: the mono flat path's cosine law per channel, crossfaded
+		to the original stereo instead of using dx * karisim (applying both
+		would narrow the near field twice). A pan law has no delay, so a plain
+		crossfade is phase-safe here - unlike the binaural path below. The dry
+		side carries the flat path's own centre gain, cos(pi/4) *
+		TGA_DUZ_KAZANC, so an L=R file matches the mono flat path at every
+		distance instead of jumping 1.1 dB at the listener. Half of each pan
+		for the same reason as the binaural half-sum below. */
+		float yl = lx, yr = rx;
+		if (yl < -1.0f) yl = -1.0f;
+		if (yl > 1.0f) yl = 1.0f;
+		if (yr < -1.0f) yr = -1.0f;
+		if (yr > 1.0f) yr = 1.0f;
+		const float al = (yl + 1.0f) * 0.78539816339744831f;
+		const float ar = (yr + 1.0f) * 0.78539816339744831f;
+		const float islak = 0.5f * karisim * TGA_DUZ_KAZANC;
+		const float lgl = cosf(al) * islak, lgr = sinf(al) * islak;
+		const float rgl = cosf(ar) * islak, rgr = sinf(ar) * islak;
+		const float d = kuru * 0.70710678118654752f * TGA_DUZ_KAZANC;
+		for (unsigned int i = 0; i < length; i++) {
+			outbuffer[i * 2 + 0] = zl[i] * (lgl + d) + zr[i] * rgl;
+			outbuffer[i * 2 + 1] = zl[i] * lgr + zr[i] * (rgr + d);
+		}
+		return FMOD_OK;
+	}
+
+	/* BINAURAL PATH: Steam Audio's blend per chain, plus a CROSSFEED that
+	fades in with the blend.
+
+	The obvious version - both chains fully spatialised, crossfaded by hand
+	to the dry L/R - was built first and MEASURED BADLY: an L=R 1 kHz tone at
+	1.5 units came out 10.8 dB below the mono chain. The binaural output
+	carries the HRIR's bulk delay (0.92 ms, 44 samples, measured by
+	cross-correlation on noise straight ahead), the dry signal does not, and
+	summing the two is a comb filter. Steam Audio's own blend has no such
+	notch because it moves the DELAY with the blend: the same measurement
+	read 128, 149 and 172 samples of lag at distance 0, 1.5 and 3 - one path
+	sliding continuously, not two paths summed.
+
+	So each chain keeps Steam Audio's blend, and what is faded instead is how
+	much of each chain reaches the OPPOSITE ear: L's chain feeds the right ear
+	and R's chain the left ear with weight karisim. At distance 0 that weight
+	is 0 and each blended chain is its own dry channel, so the left ear hears
+	L and the right ear R - the file itself. At the blend distance both chains
+	reach both ears, which is the two-source image.
+
+	GAIN 1/(1+karisim) on everything: at full blend that is the half-sum - for
+	a centred L=R signal the two chains are nearly the same HRTF twice, so
+	their sum is twice the mono chain's (L+R)/2 input - and at distance 0 it
+	is unity, the file's own level.
+
+	"NEARLY" IS MEASURED, and it is the price of two directional sources: each
+	ear hears the L and R copies a fraction of a millisecond apart, so for
+	CORRELATED content the sum is a comb filter. An L=R file against the old
+	chain, 40_stereo_kaynak: 250 Hz within 0.4 dB at every distance; 1 kHz
+	-4.75 / -2.79 dB (left / right ear) at 3 units, where the first notch sits
+	near 2 kHz, and -1.25 / -1.14 dB at 10, where it has moved above 8 kHz;
+	white noise -0.8 / -1.8 dB at 3 and -3.5 / -2.8 at 10 (its energy sits
+	mostly above 5 kHz, where the comb is). No gain can fix a per-frequency
+	loss.
+	Decorrelated content (real ambience) has no comb to make. */
+	IPLBinauralEffectParams bp{};
+	bp.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
+	bp.spatialBlend = karisim;
+	bp.hrtf = g_tga_hrtf;
+	bp.direction = IPLVector3{ lx, ly, lz };
+	iplBinauralEffectApply(st->binaural, &bp, &st->direct_out, &st->stereo_out);
+	bp.direction = IPLVector3{ rx, ry, rz };
+	iplBinauralEffectApply(st->binaural_r, &bp, &st->direct_out_r, &st->stereo_out_r);
+
+	const float oz = 1.0f / (1.0f + karisim);
+	const float capraz = karisim * oz;
+	const float* bl0 = st->stereo_out.data[0];
+	const float* bl1 = st->stereo_out.data[1];
+	const float* br0 = st->stereo_out_r.data[0];
+	const float* br1 = st->stereo_out_r.data[1];
+	for (unsigned int i = 0; i < length; i++) {
+		outbuffer[i * 2 + 0] = bl0[i] * oz + br0[i] * capraz;
+		outbuffer[i * 2 + 1] = bl1[i] * capraz + br1[i] * oz;
+	}
 	return FMOD_OK;
 }
 
@@ -989,6 +1284,13 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 		} else {
 			st->sessiz_blok = 0;
 		}
+	}
+
+	/* Stereo source files leave here for their own chain; everything below
+	this line is the mono chain, unchanged. inchannels is checked only as a
+	guard - it is 2 for mono files too (see tga_dsp_init_desc). */
+	if (st->stereo && inchannels == 2) {
+		return tga_dsp_stereo_isle(st, inbuffer, outbuffer, length);
 	}
 
 	/* Downmix to mono. */
@@ -1794,7 +2096,12 @@ static void tga_dsp_init_desc() {
 	g_tga_dsp_desc.process = tga_dsp_process_cb;
 }
 
-static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> space) {
+/* kaynak_kanal is the SOURCE FILE's channel count (tga_sound's
+kaynak_kanal_sayisi). Two or more selects the stereo chain; a file with more
+than two channels is downmixed to two by FMOD before the callback, and its L/R
+pair is what gets spatialised. */
+static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> space,
+	int kaynak_kanal) {
 	if (!g_tga_system || !tga_phonon_ready() || !out) return false;
 	/* The creating thread is the game thread by definition: this is only ever
 	reached from play() or set_position(). */
@@ -1858,6 +2165,27 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 		return false;
 	}
 
+	/* R's chain, for stereo files only. A failure here is NOT a failure to
+	create the spatialiser: the mono chain above is complete, so the sound
+	falls back to it - narrower, still positioned - and the partial R chain is
+	released. Nothing here is allocated on the mixer thread. */
+	if (kaynak_kanal >= 2) {
+		IPLBinauralEffectSettings bsr{};
+		bsr.hrtf = g_tga_hrtf;
+		IPLDirectEffectSettings dsr{};
+		dsr.numChannels = 1;
+		bool tamam = iplBinauralEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &bsr, &st->binaural_r) == IPL_STATUS_SUCCESS
+			&& iplDirectEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &dsr, &st->direct_r) == IPL_STATUS_SUCCESS;
+		if (tamam) {
+			iplAudioBufferAllocate(g_tga_ipl, 1, st->frame, &st->in_r);
+			iplAudioBufferAllocate(g_tga_ipl, 1, st->frame, &st->direct_out_r);
+			iplAudioBufferAllocate(g_tga_ipl, 2, st->frame, &st->stereo_out_r);
+			tamam = st->in_r.data && st->direct_out_r.data && st->stereo_out_r.data;
+		}
+		if (tamam) st->stereo = true;
+		else tga_dsp_stereo_free(st);
+	}
+
 	const auto tf0 = std::chrono::steady_clock::now();
 	FMOD_DSP* dsp = nullptr;
 	const FMOD_RESULT fres = FMOD_System_CreateDSP(g_tga_system, &g_tga_dsp_desc, &dsp);
@@ -1869,6 +2197,7 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 		iplAudioBufferFree(g_tga_ipl, &st->stereo_out);
 		iplDirectEffectRelease(&st->direct);
 		iplBinauralEffectRelease(&st->binaural);
+		tga_dsp_stereo_free(st);
 		delete st;
 		return false;
 	}

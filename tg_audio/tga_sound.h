@@ -1233,7 +1233,9 @@ struct tga_sound {
 		does change the signal mid-stream; that is the game positioning a
 		sound it had already started, and the alternative would be to give
 		every sound an HRTF it may not want. */
-		if (!tga_dsp_create(&dsp, space)) { dsp = nullptr; return; }
+		/* The source file's channel count picks the chain: the DSP's own
+		input is always two channels (FMOD upmixes mono), so it cannot tell. */
+		if (!tga_dsp_create(&dsp, space, kaynak_kanal_sayisi())) { dsp = nullptr; return; }
 		if (FMOD_Channel_AddDSP(channel, 0, dsp) != FMOD_OK) {
 			FMOD_DSP_Release(dsp);
 			dsp = nullptr;
