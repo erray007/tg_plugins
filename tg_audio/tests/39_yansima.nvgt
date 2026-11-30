@@ -76,12 +76,17 @@ return s.reflection_ready;
 }
 
 /* kip: 0 plain, 1 attenuation cut to 0 just after the burst, 2 reflections
-switched off before the burst. sahne: 0 none, 1 room, 2 right wall. */
-void patlama(string cikti, string dosya, int sahne, bool yansima, bool hrtf, int kip, double rot = 0)
+switched off before the burst. sahne: 0 none, 1 room, 2 right wall.
+bus_ses / bus_duck: the world bus's volume and duck, percent, for the whole
+render - the reflections must follow them like the dry sound. */
+void patlama(string cikti, string dosya, int sahne, bool yansima, bool hrtf, int kip, double rot = 0,
+	float bus_ses = 100, float bus_duck = 100)
 {
 tga_engine_init_offline(cikti);
 tga_set_listener(5, 3, 1.5, rot);
 king_global_hrtf = hrtf;
+sound_set_bus_volume("world", bus_ses);
+sound_set_bus_duck("world", bus_duck, 0);
 sound_scene_reset();
 if (sahne == 1) oda_kur();
 else if (sahne == 2) sag_duvar();
@@ -124,6 +129,7 @@ if (tga_passthrough_count() != 0) println("  UYARI gecirme blogu: " + tga_passth
 s.close();
 sound_reflections = false;
 sound_scene_reset();
+sound_bus_reset();
 tga_engine_shutdown();
 king_global_hrtf = true;
 }
@@ -380,6 +386,11 @@ sound_reflection_gain = 0.0;
 patlama("out/39_oda_g0.wav", "patlama_mono.wav", 1, true, true, 0);
 patlama("out/39_stereo_g0.wav", "patlama_sol.wav", 1, true, true, 0);
 sound_reflection_gain = 1.0;
+
+section("the reflections follow the world bus");
+patlama("out/39_bus50.wav", "patlama_mono.wav", 1, true, true, 0, 0, 50, 100);
+patlama("out/39_bus0.wav", "patlama_mono.wav", 1, true, true, 0, 0, 0, 100);
+patlama("out/39_duck0.wav", "patlama_mono.wav", 1, true, true, 0, 0, 100, 0);
 
 section("the tail outlives the channel");
 biten("out/39_biten.wav", 0);

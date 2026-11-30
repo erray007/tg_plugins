@@ -172,6 +172,23 @@ def main():
     kontrol(n1 <= n0 * 0.05, "(h) moving source: the reflections add no more than 5% of the dry path's clicks")
     kontrol(n2 <= n0 * 0.05, "(i) toggling every 200 ms: the reflections add no more than 5% of the dry path's clicks")
 
+    """THE REFLECTIONS FOLLOW THE WORLD BUS. Same timeline as the room render,
+    so its tail window is used as is: at bus volume 50 the tail is the room's
+    -6.02 dB (+/-1.5 dB: each render's simulation is its own Monte Carlo
+    run), at volume 0 or duck 0 it is silent."""
+    b0 = k["oda"][3]
+    s, r, hiz = kanallar("oda")
+    k0, k1 = b0 + int(0.15 * hiz), b0 + int(0.7 * hiz)
+    oda_k = rms(s[k0:k1] + r[k0:k1])
+    for ad in ("bus50", "bus0", "duck0"):
+        s, r, _ = kanallar(ad)
+        v = rms(s[k0:k1] + r[k0:k1])
+        print("     %s kuyruk / oda kuyrugu %+.1f dB (rms %.2e)" % (ad, db(v, oda_k), v))
+        if ad == "bus50":
+            kontrol(abs(db(v, oda_k) + 6.02) < 1.5, "(n) world bus at 50: reflections -6 dB (+/-1.5)")
+        else:
+            kontrol(v < 1e-6, "(n) world bus %s: reflections silent" % ("volume 0" if ad == "bus0" else "duck 0"))
+
     """THE TAIL OUTLIVES THE CHANNEL. A one-shot that ends with its burst,
     and a looping tone stopped 320 ms into the render: what follows the end
     is the reflections alone (the dry path stops), and it must be there."""

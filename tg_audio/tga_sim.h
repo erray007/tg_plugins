@@ -153,6 +153,10 @@ struct tga_refl_giris {
 	unsigned int son_nesil = 0;
 	/* Samples since the input ramp reached 0. */
 	int sessiz_ornek = 0;
+	/* The sound's bus (set on the game thread before the entry goes active)
+	and the bus gain the world DSP applied to the last frame (-1: none yet). */
+	int bus = 1;
+	float bus_g = -1.0f;
 };
 
 static IPLSimulator g_tga_sim = nullptr;
@@ -192,6 +196,24 @@ static std::vector<int> g_tga_havuz_bos;
 /* Entries handed to sounds and not yet back. The world DSP reads it to know
 whether it has anything to do. */
 static std::atomic<int> g_tga_havuz_aktif{0};
+/* REFLECTIONS FOLLOW THE BUSES. The world DSP sits on the diegetic bus, so
+the diegetic fader already scales the reflections; the child buses (world,
+ambience, voice) do not, because the reflections never pass through them.
+tga_bus_uygula (tga_dsp.h) publishes each bus's volume x duck here whenever
+it writes it to FMOD - every step of a duck ramp included - and the world DSP
+scales each entry by its sound's bus, ramped across the frame. */
+static const int TGA_REFL_BUS_MAX = 16;
+static std::atomic<float> g_tga_refl_bus_kazanc[TGA_REFL_BUS_MAX];
+struct tga_refl_bus_baslat {
+	tga_refl_bus_baslat() { for (int i = 0; i < TGA_REFL_BUS_MAX; i++) g_tga_refl_bus_kazanc[i].store(1.0f); }
+};
+static tga_refl_bus_baslat g_tga_refl_bus_baslat;
+static inline float tga_refl_bus_kazanci(int bus) {
+	/* 0 is the diegetic bus itself, whose fader is downstream of the world
+	DSP already. */
+	if (bus <= 0 || bus >= TGA_REFL_BUS_MAX) return 1.0f;
+	return g_tga_refl_bus_kazanc[bus].load(std::memory_order_relaxed);
+}
 /* World-level objects, built with the simulator: the convolution mixer (when
 used), one decode effect and the frame buffers. */
 static IPLReflectionMixer g_tga_refl_mixer = nullptr;
@@ -244,9 +266,10 @@ static std::atomic<float> g_tga_reflection_gain{1.0f};
  *                tail even with no geometry (39_yansima (b) and (d) fail)
  * Memory and simulation scale with the duration; the tail does too, even
  * for parametric (its reverb times come from a duration-long energy field).
- * DEFAULT: hybrid, 1.0 s with a 0.15 s convolution part, at most 8 reflecting
- * sounds - every 39_yansima check passes, and at the cap a run is ~80 ms, the
- * mixer ~2 ms per 10.7 ms block and the memory ~120 MB. Caves wanting a
+ * DEFAULT (the user's ruling): hybrid, 1.0 s with a 0.15 s convolution part,
+ * at most 16 reflecting sounds - every 39_yansima check passes; at the cap the
+ * numbers are in the Task 3 report (~160 ms a run, ~4 ms of mixer per 10.7 ms
+ * block, ~240 MB). Caves wanting a
  * longer tail raise the duration (memory and simulation grow with it) or use
  * parametric.
  * TYPE: 0 convolution, 1 parametric, 2 hybrid (Steam Audio's enum).
@@ -258,7 +281,7 @@ static std::atomic<int> g_tga_refl_bounces{16};
 static std::atomic<float> g_tga_refl_duration{1.0f};
 static std::atomic<float> g_tga_refl_hybrid{0.15f};
 static std::atomic<bool> g_tga_refl_mixer_on{true};
-static std::atomic<int> g_tga_refl_sources{8};
+static std::atomic<int> g_tga_refl_sources{16};
 /* What the live simulator was built with; the threads read only these. */
 static std::atomic<int> g_tga_sim_built_type{2};
 static std::atomic<int> g_tga_sim_built_rays{0};
@@ -528,6 +551,8 @@ static int tga_refl_giris_al(const std::shared_ptr<tga_space_snapshot>& sp) {
 	e->kesildi.store(false, std::memory_order_relaxed);
 	e->sessiz.store(false, std::memory_order_relaxed);
 	e->sp.store(sp.get(), std::memory_order_relaxed);
+	e->bus = sp->bus.load(std::memory_order_relaxed);
+	e->bus_g = -1.0f;
 	e->basladi = false;
 	e->kazanc = 0.0f;
 	e->solma = 1.0f;

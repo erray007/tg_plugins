@@ -1665,11 +1665,22 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 		/* Out of range and rung out, but still the sound's: nothing to do
 		until it comes back. */
 		if (!sahipsiz && hedef <= 0.0f && e->kazanc <= 0.0f && e->bitis >= 2) continue;
+		const bool mix = g_tga_refl_mixer && solma_hedef >= 1.0f && e->solma >= 1.0f;
+		/* The sound's bus volume x duck, ramped across the frame from what the
+		last frame used. Applied to the entry's output; through the mixer the
+		output is not visible here, so there it scales the input instead (a
+		change then reaches the tail only as new input arrives). */
+		const float bus_hedef = tga_refl_bus_kazanci(e->bus);
+		const float bus_bas = (e->bus_g < 0.0f) ? bus_hedef : e->bus_g;
+		const float bus_adim = (bus_hedef - bus_bas) / (float)frame;
+		e->bus_g = bus_hedef;
 		float g = e->kazanc;
+		float bg = bus_bas;
 		for (int k = 0; k < frame; k++) {
 			if (g < hedef) { g += rampa; if (g > hedef) g = hedef; }
 			else if (g > hedef) { g -= rampa; if (g < hedef) g = hedef; }
-			in[k] *= g;
+			bg += bus_adim;
+			in[k] *= mix ? g * bg : g;
 		}
 		e->kazanc = g;
 		/* Ramped out: the sound may stop feeding (the game thread unhooks it). */
@@ -1682,7 +1693,6 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 		p.numChannels = kanal;
 		if (tip == IPL_REFLECTIONEFFECTTYPE_CONVOLUTION) p.irSize = (ir_tam > 0 && ir_tam < e->ir_boy) ? ir_tam : e->ir_boy;
 		else if (tip == IPL_REFLECTIONEFFECTTYPE_HYBRID) p.irSize = e->ir_boy;
-		const bool mix = g_tga_refl_mixer && solma_hedef >= 1.0f && e->solma >= 1.0f;
 		IPLAudioBuffer cikan = e->amb;
 		cikan.numChannels = kanal;
 		const IPLAudioEffectState s = iplReflectionEffectApply(e->fx, &p, &e->in, &cikan, mix ? g_tga_refl_mixer : nullptr);
@@ -1697,10 +1707,12 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 				const float* a = e->amb.data[c];
 				float* t = g_tga_refl_toplam.data[c];
 				f = f0;
+				float b = bus_bas;
 				for (int k = 0; k < frame; k++) {
 					if (f < solma_hedef) { f += rampa; if (f > solma_hedef) f = solma_hedef; }
 					else if (f > solma_hedef) { f -= rampa; if (f < solma_hedef) f = solma_hedef; }
-					t[k] += a[k] * f;
+					b += bus_adim;
+					t[k] += a[k] * f * b;
 					const float m = a[k] < 0.0f ? -a[k] : a[k];
 					if (m > tepe) tepe = m;
 				}
@@ -2122,6 +2134,11 @@ static FMOD_CHANNELGROUP* tga_bus_group(int i);
 static void tga_bus_uygula(int i) {
 	if (i < 0 || i >= TGA_BUS_SAYI) return;
 	tga_bus& b = g_tga_bus[i];
+	/* The same volume x duck, published for the reflections of this bus's
+	sounds (tga_sim.h, g_tga_refl_bus_kazanc), whether or not a group exists
+	yet. */
+	const float kazanc = (b.oyuncu / 100.0f) * (tga_bus_duck_simdi(i) / 100.0f);
+	if (i < TGA_REFL_BUS_MAX) g_tga_refl_bus_kazanc[i].store(kazanc, std::memory_order_relaxed);
 	if (!b.grup) return;
 	/* A GROUP FROM A DEAD ENGINE IS NOT TOUCHED. FMOD frees the groups with the
 	system, and b.grup is only cleared lazily by tga_bus_group on the next
@@ -2134,7 +2151,7 @@ static void tga_bus_uygula(int i) {
 	/* FMOD smooths a volume write across the block it lands in, so stepping
 	the ramp once per update is already click-free; the ramp exists so that no
 	caller has to write the fade loop by hand the way night.nvgt does. */
-	FMOD_ChannelGroup_SetVolume(b.grup, (b.oyuncu / 100.0f) * (tga_bus_duck_simdi(i) / 100.0f));
+	FMOD_ChannelGroup_SetVolume(b.grup, kazanc);
 }
 
 /* MASTER EQ: UC BANT, dB.

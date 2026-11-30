@@ -1248,7 +1248,17 @@ struct tga_sound {
 		}
 		tga_live_dsp_add(dsp, channel);
 		/* A candidate for a reflection slot from now until the spatialiser
-		leaves the channel. */
+		leaves the channel. Its reflections follow its bus - the root mixer's
+		bus for a sound inside a mixer. */
+		{
+			int kok = bus;
+			if (mikser) {
+				tga_mixer* m = mikser;
+				while (m->ust_mikser) m = m->ust_mikser;
+				kok = m->bus;
+			}
+			space->bus.store(kok, std::memory_order_relaxed);
+		}
 		tga_sim_attach(space, channel);
 	}
 

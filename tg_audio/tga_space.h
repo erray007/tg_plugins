@@ -74,6 +74,9 @@ struct tga_space_snapshot {
 	sound's DSP pushes its input into that entry's ring; the entry itself is
 	rendered and rung out by the world DSP, so it outlives the sound. */
 	std::atomic<int> refl_giris{-1};
+	/* The bus the sound plays into (its root mixer's bus for a mixer sound),
+	so its reflections follow that bus's volume and duck. 1 = world. */
+	std::atomic<int> bus{1};
 	/* Index in the simulator's registry, or -1. GAME THREAD ONLY. */
 	int sim_reg = -1;
 };
