@@ -10,15 +10,18 @@ source to 2.5e-5 sample for sample.
 THE OLD PATH, which every comparison is against. Before the stereo chain a
 stereo file was averaged to mono and spatialised as one source. Two facts make
 the mono renders the reference without a second build:
-  - the chain is linear, so a file with a signal in one channel only took the
-    old path as that signal at half amplitude: same IMAGE as the mono file;
   - an L=R file averaged to exactly its own channel, while a MONO file reaches
-    the DSP through FMOD's 1 -> 2 upmix at -3.01 dB per channel (measured here:
-    an L=R render at distance 0 is +3.010 dB over the mono one). So the old
-    level of an L=R file is the mono render + 3.0103 dB.
-Both were also checked once against a build of the previous source: L=R
-rendered +3.01 dB over the mono file in both ears, ahead at 3 and at 0, and a
-one-channel file -3.01 dB."""
+    the DSP through FMOD's 1 -> 2 upmix at -3.01 dB per channel. So the old
+    level of an L=R file is the mono render + 3.0103 dB;
+  - a file with a signal in one channel only averaged to half of it: the mono
+    render - 3.0103 dB, with the same image.
+Both were checked against a build of the previous source: +3.01 and -3.01 dB
+in both ears.
+
+WHAT THE CHAIN SHOULD DO, from Steam Audio measured in isolation: at full
+blend (3 units and beyond) it averages the two channels, so the output IS the
+old output; at blend 0 (on the source) it passes the stereo through; between
+the two it blends."""
 import math
 import sys
 
@@ -75,32 +78,30 @@ def main():
             basarisiz += 1
             print("FAIL " + ad)
 
-    """1. ONE CHANNEL, SOURCE STRAIGHT AHEAD AT 3 UNITS. The L chain points
-    18.4 deg left of the source, so the left ear must gain against the old
-    image at the same spot. Noise for the assertion; the HRTF is not symmetric
-    straight ahead (the mono reference below is not 0 dB), so the shift
-    against the old image is what is asserted, not the raw difference."""
-    eski = ild("gmono_3")
-    gsol = ild("gsol_3")
-    gsag = ild("gsag_3")
-    print("     gurultu, onde 3:  L-only sol-sag %+.2f dB, R-only %+.2f dB, eski yol %+.2f dB"
-          % (gsol, gsag, eski))
-    print("     eski yola gore kayma: L-only %+.2f dB, R-only %+.2f dB" % (gsol - eski, gsag - eski))
-    kontrol(gsol - eski > 3.0, "L-only kaynak eski goruntuye gore sola kaydi (> 3 dB)")
-    kontrol(gsag - eski < -3.0, "R-only kaynak eski goruntuye gore saga kaydi (< -3 dB)")
-    kontrol(abs(eski) < 3.0, "eski yol ayni dosyayi ortada calardi (|sol-sag| < 3 dB)")
-    tsol, tsag, teski = ild("tsol_3"), ild("tsag_3"), ild("tmono_3")
-    print("     1 kHz ton, onde 3: L-only %+.2f dB, R-only %+.2f dB, eski yol %+.2f dB "
-          "(kayma %+.2f / %+.2f)" % (tsol, tsag, teski, tsol - teski, tsag - teski))
-    kontrol(tsol > tsag + 3.0, "1 kHz tonda da L-only R-only'den solda (> 3 dB)")
+    """1. ONE CHANNEL, SOURCE STRAIGHT AHEAD. On the source the file's own
+    stereo; from the blend distance on, exactly the old image and level."""
+    for d in ("0", "1.5", "3", "10"):
+        print("     gurultu onde %-4s L-only sol-sag %+7.2f dB, R-only %+7.2f dB, eski yol %+6.2f dB"
+              % (d, ild("gsol_" + d), ild("gsag_" + d), ild("gmono_" + d)))
+    for d in ("3", "10"):
+        for kaynak, eti in (("gsol_", "L-only"), ("gsag_", "R-only")):
+            fs, fr = fark(kaynak + d, "gmono_" + d, -YUKARI)
+            print("     %s / eski yol, %-3s sol %+.3f dB, sag %+.3f dB" % (eti, d, fs, fr))
+            kontrol(abs(fs) < 0.2 and abs(fr) < 0.2,
+                    "%s mesafe %s: eski yolun goruntusu ve seviyesi (+/-0.2 dB)" % (eti, d))
+    fs, fr = fark("gsol_yan", "gmono_yan", -YUKARI)
+    print("     L-only / eski yol, 60 derece 10 birim: sol %+.3f dB, sag %+.3f dB" % (fs, fr))
+    kontrol(abs(fs) < 0.2 and abs(fr) < 0.2, "L-only 60 derecede eski yolun seviyesi (+/-0.2 dB)")
 
-    """2. WIDTH NARROWS WITH DISTANCE: 5.7 deg either side at 10 units
-    against 18.4 at 3."""
-    y3 = gsol - gsag
-    y10 = ild("gsol_10") - ild("gsag_10")
-    print("     L-only ile R-only arasi fark: 3 birimde %.2f dB, 10 birimde %.2f dB" % (y3, y10))
-    kontrol(y10 < y3 - 2.0, "genislik 10 birimde 3 birimdekinden dar (> 2 dB)")
-    kontrol(y10 > 0.5, "10 birimde de stereo izi kaliyor (> 0.5 dB)")
+    """2. WIDTH: total on the source, partial at 1.5 units (blend 0.5), gone
+    at 3 - where Steam Audio averages the channels."""
+    y = {d: ild("gsol_" + d) - ild("gsag_" + d) for d in ("1.5", "3", "10")}
+    print("     L-only ile R-only arasi fark: 1.5 birimde %.2f dB, 3'te %.2f dB, 10'da %.2f dB"
+          % (y["1.5"], y["3"], y["10"]))
+    kontrol(y["1.5"] > 3.0, "1.5 birimde stereo izi var (> 3 dB)")
+    kontrol(abs(y["3"]) < 0.2 and abs(y["10"]) < 0.2, "3 ve 10 birimde genislik yok, eski goruntu (< 0.2 dB)")
+    print("     1 kHz ton, L-only sol-sag: 0 -> %+.1f, 1.5 -> %+.2f, 3 -> %+.2f dB (eski yol 3'te %+.2f)"
+          % (ild("tsol_0"), ild("tsol_1.5"), ild("tsol_3"), ild("tmono_3")))
 
     """3. NEAR FIELD: at distance 0 the output IS the file. Channel volume
     -6 dB, distance gain at 0 is unity: the left ear carries
@@ -128,56 +129,42 @@ def main():
     print("     mesafe 0, sol kulak ile orijinal ton arasi en buyuk fark: %.6f" % en_iyi)
     kontrol(en_iyi < 2e-3, "mesafe 0: sol kulak orijinal dalga bicimi (fark < 2e-3)")
 
-    """4. LEVEL: an L=R file against the old path's level of it.
-
-    250 Hz is ASSERTED within +/-0.5 dB at every distance: below the first
-    comb notch the two directional copies add in phase.
-
-    1 kHz and noise are REPORTED, and this is the price of two directional
-    sources rather than a defect to tune away: each ear hears the L and R
-    copies a fraction of a millisecond apart, so their sum is a comb filter
-    whose first notch sits near 2 kHz at 3 units (18.4 deg each side) and
-    moves above 8 kHz at 10. No gain fixes it - it is a different gain per
-    frequency. Distance 0 has no comb (each ear hears one copy) and is
-    asserted at 1 kHz too."""
-    for ad in ("0", "1.5", "3", "10", "yan"):
-        fs, fr = fark("t250lr_" + ad, "t250mono_" + ad, YUKARI)
-        print("     250 Hz L=R / eski yol, %-4s sol %+.3f dB, sag %+.3f dB" % (ad, fs, fr))
-        kontrol(abs(fs) < 0.5 and abs(fr) < 0.5,
-                "250 Hz L=R eski seviyede, mesafe %s (+/-0.5 dB)" % ad)
+    """4. LEVEL: an L=R file against the old path, every material, every
+    distance, +/-0.5 dB. The two-chain design this replaced lost up to 4.75 dB
+    here (a comb between two directions); one 2-channel effect has none."""
     for ad in ("0", "1.5", "3", "10"):
-        fs, fr = fark("tlr_" + ad, "tmono_" + ad, YUKARI)
-        gs, gr = fark("glr_" + ad, "gmono_" + ad, YUKARI)
-        print("     L=R / eski yol, mesafe %-4s 1 kHz sol %+.2f sag %+.2f dB | gurultu sol %+.2f sag %+.2f dB"
-              % (ad, fs, fr, gs, gr))
-    fs, fr = fark("tlr_0", "tmono_0", YUKARI)
-    kontrol(abs(fs) < 0.5 and abs(fr) < 0.5, "1 kHz L=R eski seviyede, mesafe 0 (+/-0.5 dB)")
+        for on, eti in (("t250", "250 Hz"), ("t", "1 kHz "), ("g", "gurultu")):
+            fs, fr = fark(on + "lr_" + ad, on + "mono_" + ad, YUKARI)
+            print("     %s L=R / eski yol, %-4s sol %+.3f dB, sag %+.3f dB" % (eti, ad, fs, fr))
+            kontrol(abs(fs) < 0.5 and abs(fr) < 0.5,
+                    "%s L=R eski seviyede, mesafe %s (+/-0.5 dB)" % (eti.strip(), ad))
+    fs, fr = fark("glr_yan", "gmono_yan", YUKARI)
+    print("     gurultu L=R / eski yol, 60 derece: sol %+.3f dB, sag %+.3f dB" % (fs, fr))
+    kontrol(abs(fs) < 0.5 and abs(fr) < 0.5, "gurultu L=R eski seviyede, 60 derece (+/-0.5 dB)")
 
-    """5. HRTF OFF: each channel panned with its own direction. A pan law has
-    no delay, so no comb: the level match holds at 1 kHz at every distance."""
-    d_sol = ild("duz_tsol_3")
-    d_sag = ild("duz_tsag_3")
-    print("     duz yol, onde 3: L-only sol-sag %+.2f dB, R-only %+.2f dB" % (d_sol, d_sag))
-    kontrol(d_sol > 3.0, "duz yol: L-only sola panlaniyor (> 3 dB)")
-    kontrol(d_sag < -3.0, "duz yol: R-only saga panlaniyor (< -3 dB)")
-    for ad in ("0", "1.5", "3", "10"):
-        fs, fr = fark("duz_tlr_" + ad, "duz_tmono_" + ad, YUKARI)
-        print("     duz yol 1 kHz L=R / eski yol, %-4s sol %+.3f dB, sag %+.3f dB" % (ad, fs, fr))
-        kontrol(abs(fs) < 0.5 and abs(fr) < 0.5,
-                "duz yol: L=R eski seviyede, mesafe %s (+/-0.5 dB)" % ad)
+    """5. HRTF OFF: built to behave like the binaural path - the file itself
+    on the source, the old (averaged, panned) output from the blend distance
+    on."""
+    for d in ("0", "1.5", "3", "10"):
+        fs, fr = fark("duz_tlr_" + d, "duz_tmono_" + d, YUKARI)
+        print("     duz yol, %-4s L-only sol-sag %+7.2f dB | L=R / eski yol sol %+.3f, sag %+.3f dB"
+              % (d, ild("duz_tsol_" + d), fs, fr))
+        kontrol(abs(fs) < 0.5 and abs(fr) < 0.5, "duz yol: L=R eski seviyede, mesafe %s (+/-0.5 dB)" % d)
+    s0, r0 = seviye("duz_tsol_0")
+    kontrol(db(r0, s0) < -60.0, "duz yol mesafe 0: L yalniz sol kulakta (< -60 dB)")
+    kontrol(abs(ild("duz_tsol_3")) < 0.1, "duz yol 3 birim: L-only onde ortada, eski yol gibi (< 0.1 dB)")
 
-    """6. DECORRELATED NOISE, reported: L and R carry different noise. The
-    old path averaged them (-3 dB in power per ear against either channel),
-    the near field now plays each channel to its own ear at full level, so
-    this prints how much quieter the far image is than the near one, beyond
-    the distance law itself (-2.4 dB at 3 units)."""
+    """6. DECORRELATED NOISE, reported: the near field plays each channel to
+    its own ear at full level, the far image is the average (-3 dB in power
+    per ear for uncorrelated channels), so this prints how much quieter the
+    far image is than the near one beyond the distance law (-2.4 dB at 3)."""
     a0 = seviye("gayri_0")
     a3 = seviye("gayri_3")
     print("     ilintisiz gurultu: mesafe 3 / mesafe 0 = sol %+.2f dB, sag %+.2f dB "
           "(mesafe yasasi -2.40 dB)" % (db(a3[0], a0[0]), db(a3[1], a0[1])))
 
-    for ad in ("gsol_3", "gsag_3", "gsol_10", "gsag_10", "tsol_0", "tsag_0",
-               "tlr_3", "glr_3", "tlr_0", "duz_tlr_3", "gayri_0", "gayri_3"):
+    for ad in ("gsol_3", "gsag_3", "gsol_1.5", "tsol_0", "tsag_0", "tlr_3",
+               "glr_3", "tlr_0", "duz_tlr_3", "gayri_0", "gayri_3"):
         s, r, _ = kanallar(ad)
         tepe = max(max(abs(v) for v in s), max(abs(v) for v in r))
         if not (0.0 < tepe < 0.99):

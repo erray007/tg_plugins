@@ -12,14 +12,14 @@ THREE KINDS OF MATERIAL, each for the question it can answer:
                           HRTF's notches - the default HRTF is 2 dB louder on
                           the left STRAIGHT AHEAD at 1 kHz, measured - while
                           broadband noise averages that out.
-  250 Hz and 1 kHz tones  the level match. Two directional copies of one
-                          signal interfere: each ear hears them a fraction of a
-                          millisecond apart, so the sum is a comb filter.
-                          250 Hz is below the first notch at every distance
-                          and matches; 1 kHz sits near it at 3 units and is
-                          REPORTED, so the cost of the design is a number.
-  decorrelated noise      two seeds, the material on which averaging to mono
-                          and two directional sources differ in power.
+  250 Hz and 1 kHz tones  the level match. Chosen against an earlier design
+                          that summed two directional copies of one signal - a
+                          comb filter with its notch near 2 kHz at 3 units -
+                          which 250 Hz passed and 1 kHz did not. The chain now
+                          feeds one 2-channel effect and both must match.
+  decorrelated noise      two seeds, the material on which the near field (each
+                          channel to its own ear) and the averaged far image
+                          differ in power.
 
 The one-channel 1 kHz tones also serve the near-field test, which compares the
 waveform sample for sample: a tone can be regenerated in the checker."""

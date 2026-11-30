@@ -3,29 +3,35 @@
 #pragma console
 #include "_harness.nvgt"
 
-/* STEREO SOURCES: L and R spatialised as two directional sources.
+/* STEREO SOURCES: both channels straight into the binaural effect.
  *
- * The mono chain averages a stereo file before the HRTF sees it, so ambience
- * lost all of its width. A stereo file now takes its own chain (tga_dsp.h,
- * tga_dsp_stereo_isle); a mono file must take exactly the old one.
+ * The mono chain averages a stereo file before the HRTF sees it. A stereo
+ * file now keeps both channels through distance and occlusion and hands the
+ * 2-channel buffer to Steam Audio (tga_dsp.h, tga_dsp_stereo_isle), as
+ * legacy_sound does; a mono file must take exactly the old chain.
+ *
+ * What that buys, as measured in isolation and written at the chain: Steam
+ * Audio averages two channels at full blend and passes them through untouched
+ * at blend 0. So the file's own stereo is heard where the listener stands on
+ * the source, fades into the old image by the blend distance (3 units), and
+ * from there on the output is what the old chain produced.
  *
  * This script renders; stereo_kontrol.py reads the wavs back and asserts the
  * levels, because only python can read a wav. What is asserted HERE is what
  * the engine can say about itself: which chain ran (tga_stereo_blocks) and
  * what it cost.
  *
- * Fixtures come from stereo_uret.py (out/stereo/; why noise for direction,
- * 250 Hz and 1 kHz for level, is written there). Listener at the origin,
- * rotation 0: +y ahead, +x right. -6 dB on every sound so the sum of two
- * binaural chains cannot clip - clipping compresses a dB difference, and then
- * the measurement would be measuring the clip.
+ * Fixtures come from stereo_uret.py (out/stereo/). Listener at the origin,
+ * rotation 0: +y ahead, +x right. -6 dB on every sound so nothing can clip -
+ * clipping compresses a dB difference, and then the measurement would be
+ * measuring the clip.
  *
- * MONO FILES BIT-IDENTICAL, checked once across builds rather than here,
- * because a script can load only one DLL: 15 renders (noise, 1 kHz and 250 Hz
- * mono files; ahead at 3, 45 deg at 10, at 0, at 1.5, HRTF off) made with a
- * build of the previous source and with this one compared equal byte for
- * byte. What this script pins is the routing that guarantees it: a mono file
- * never enters the stereo chain (tga_stereo_blocks stays 0). */
+ * MONO FILES BIT-IDENTICAL, checked across builds rather than here, because a
+ * script can load only one DLL: 15 renders (noise, 1 kHz and 250 Hz mono
+ * files; ahead at 3, 45 deg at 10, at 0, at 1.5, HRTF off) made with a build
+ * of the previous source and with this one compared equal byte for byte. What
+ * this script pins is the routing that guarantees it: a mono file never
+ * enters the stereo chain (tga_stereo_blocks stays 0). */
 
 const string FIX = "out/stereo/";
 
@@ -147,25 +153,19 @@ try
 /* Names: out/40_<material>_<distance>.wav, material g = noise, t = 1 kHz,
 t250 = 250 Hz; sol/sag = one channel only, lr = both equal, mono = the same
 signal as a mono file, which takes the old chain and is the reference. */
-section("yon: tek kanalda gurultu, tam onde 3 birim");
-stereo_render("out/40_gsol_3.wav", "gurultu_sol.wav", 0, 3, 0);
-stereo_render("out/40_gsag_3.wav", "gurultu_sag.wav", 0, 3, 0);
-mono_render("out/40_gmono_3.wav", "gurultu_mono.wav", 0, 3, 0);
-stereo_render("out/40_tsol_3.wav", "ton_sol.wav", 0, 3, 0);
-stereo_render("out/40_tsag_3.wav", "ton_sag.wav", 0, 3, 0);
-mono_render("out/40_tmono_3.wav", "ton_mono.wav", 0, 3, 0);
+array<string> mesafe = {"0", "1.5", "3", "10"};
 
-section("genislik mesafeyle daralir: 10 birim");
-stereo_render("out/40_gsol_10.wav", "gurultu_sol.wav", 0, 10, 0);
-stereo_render("out/40_gsag_10.wav", "gurultu_sag.wav", 0, 10, 0);
-mono_render("out/40_gmono_10.wav", "gurultu_mono.wav", 0, 10, 0);
-
-section("yakin alan: mesafe 0, orijinal stereo");
-stereo_render("out/40_tsol_0.wav", "ton_sol.wav", 0, 0, 0);
-stereo_render("out/40_tsag_0.wav", "ton_sag.wav", 0, 0, 0);
+section("yon: tek kanalda gurultu ve ton, onde 0 / 1.5 / 3 / 10");
+for (uint i = 0; i < mesafe.length(); i++)
+{
+double d = parse_float(mesafe[i]);
+stereo_render("out/40_gsol_" + mesafe[i] + ".wav", "gurultu_sol.wav", 0, d, 0);
+stereo_render("out/40_gsag_" + mesafe[i] + ".wav", "gurultu_sag.wav", 0, d, 0);
+stereo_render("out/40_tsol_" + mesafe[i] + ".wav", "ton_sol.wav", 0, d, 0);
+stereo_render("out/40_tsag_" + mesafe[i] + ".wav", "ton_sag.wav", 0, d, 0);
+}
 
 section("seviye: L=R stereo, ayni sinyalin mono dosyasina karsi");
-array<string> mesafe = {"0", "1.5", "3", "10"};
 for (uint i = 0; i < mesafe.length(); i++)
 {
 double d = parse_float(mesafe[i]);
@@ -176,24 +176,20 @@ mono_render("out/40_tmono_" + mesafe[i] + ".wav", "ton_mono.wav", 0, d, 0);
 stereo_render("out/40_glr_" + mesafe[i] + ".wav", "gurultu_lr.wav", 0, d, 0);
 mono_render("out/40_gmono_" + mesafe[i] + ".wav", "gurultu_mono.wav", 0, d, 0);
 }
-/* Off to the side as well: the comb depends on direction, the 250 Hz match
-should not. 60 deg, NOT 90: the mono chain itself dips at exactly 90 deg -
-measured at 250 Hz, a mono source at 80, 84.3 and 87 deg is 1.1-1.4 dB louder
-in both ears than at 90 - so the two stereo directions either side of 90
-(84.3 and 95.7) read 1.4 dB "too loud" against a reference that is the
-outlier. That is a property of the HRTF at its pole, not of this chain. */
-stereo_render("out/40_t250lr_yan.wav", "ton250_lr.wav", 8.660254, 5, 0);
-mono_render("out/40_t250mono_yan.wav", "ton250_mono.wav", 8.660254, 5, 0);
+/* Off to the side as well, at 60 deg. Not 90: the mono chain itself dips
+1.1-1.4 dB at exactly 90 deg against 80-87 (measured at 250 Hz), which is a
+property of the HRTF at its pole and would muddy any comparison there. */
+stereo_render("out/40_glr_yan.wav", "gurultu_lr.wav", 8.660254, 5, 0);
+mono_render("out/40_gmono_yan.wav", "gurultu_mono.wav", 8.660254, 5, 0);
+stereo_render("out/40_gsol_yan.wav", "gurultu_sol.wav", 8.660254, 5, 0);
 
 section("HRTF kapali (duz yol)");
-stereo_render("out/40_duz_tsol_3.wav", "ton_sol.wav", 0, 3, 0, false);
-stereo_render("out/40_duz_tsag_3.wav", "ton_sag.wav", 0, 3, 0, false);
-array<string> duz = {"0", "1.5", "3", "10"};
-for (uint i = 0; i < duz.length(); i++)
+for (uint i = 0; i < mesafe.length(); i++)
 {
-double d = parse_float(duz[i]);
-stereo_render("out/40_duz_tlr_" + duz[i] + ".wav", "ton_lr.wav", 0, d, 0, false);
-mono_render("out/40_duz_tmono_" + duz[i] + ".wav", "ton_mono.wav", 0, d, 0, false);
+double d = parse_float(mesafe[i]);
+stereo_render("out/40_duz_tsol_" + mesafe[i] + ".wav", "ton_sol.wav", 0, d, 0, false);
+stereo_render("out/40_duz_tlr_" + mesafe[i] + ".wav", "ton_lr.wav", 0, d, 0, false);
+mono_render("out/40_duz_tmono_" + mesafe[i] + ".wav", "ton_mono.wav", 0, d, 0, false);
 }
 
 section("ilintisiz gurultu: yakin ve uzak (yalniz rapor)");
@@ -211,14 +207,15 @@ println("     DSP payi: stereo " + dsp_st + " Mcyc, mono " + dsp_mo + " Mcyc, or
   + (dsp_mo > 0 ? dsp_st / dsp_mo : 0));
 println("     menzil disi, konumsuza gore: stereo " + (st[2] - st[0]) + " Mcyc, mono " + (mo[2] - mo[0]) + " Mcyc");
 println("     menzil disi atlanan blok: stereo " + st[3] + ", mono " + mo[3]);
-check(dsp_mo > 0 && dsp_st > 1.3 * dsp_mo, "stereo zincir monodan belirgin pahali (iki zincir, > 1.3x)");
-/* Loose bounds: the ratio is expected near 2; the point is to catch a chain
-that silently did not run (ratio ~1) or ran something extra (ratio >> 2). */
-check(dsp_mo > 0 && dsp_st / dsp_mo < 3.0, "stereo zincir monodan 3 kattan az pahali");
+/* One binaural effect either way, so the stereo chain should cost about what
+the mono one does - the extra is a deinterleave and a second channel through
+the gain and the filter. Bounds loose enough for a busy machine, tight enough
+to catch a second chain coming back (that measured 1.77-1.79x). */
+check(dsp_mo > 0 && dsp_st / dsp_mo < 1.4, "stereo zincir mono kadar ucuz (oran < 1.4)");
+check(dsp_mo > 0 && dsp_st / dsp_mo > 0.7, "stereo zincir gercekten calisiyor (oran > 0.7)");
 check(st[3] == mo[3] && st[3] >= ADET * BLOK * 5, "menzil disi stereo kaynaklar mono kadar atlaniyor");
 check(st[4] == 0, "menzil disinda stereo zincir hic calismadi");
-/* Out of range the chain is skipped, so it must cost what no chain costs:
-within 15% of the in-range DSP share of the unpositioned baseline. */
+/* Out of range the chain is skipped, so it must cost what no chain costs. */
 check(st[2] - st[0] < 0.15 * dsp_st, "menzil disi stereo kaynak konumsuz kadar ucuz");
 }
 catch
