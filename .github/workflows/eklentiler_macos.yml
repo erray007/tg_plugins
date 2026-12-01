@@ -35,10 +35,10 @@ on:
 
 jobs:
   build:
-    # macos-14 = Apple Silicon. SConstruct macOS'ta iki mimariyi birden
+    # macos-15 = Apple Silicon (GitHub stopped supporting macos-14 runners). SConstruct macOS'ta iki mimariyi birden
     # derliyor (-arch arm64 -arch x86_64), yani cikti universal oluyor ve
     # Intel Mac'li oyuncu da ayni dosyayi kullanabiliyor.
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: eklenti kaynagi (bu depo)
         uses: actions/checkout@v5
