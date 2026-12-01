@@ -47,6 +47,8 @@ scriptarray = plugin_env.SharedObject("tga_scriptarray", "#ASAddon/plugin/script
 # Since NVGT's 2026-11-26 dependency packages phonon is a static library that needs its own mysofa, pffft and zlib, exactly as
 # NVGT's legacy_sound links it; without them the link fails on pffft_* and mysofa_* symbols.
 phonon_libs = ["phonon", "mysofa", "pffft", "zs" if env.get("NVGT_TARGET", "") == "windows" else "z"]
+# The static phonon logs through __android_log_print on Android, which lives in liblog (legacy_sound adds it the same way).
+if env.get("NVGT_TARGET", "") == "android": phonon_libs.append("log")
 
 if plugin_env.get("no_shared_plugins", ARGUMENTS.get("no_shared_plugins", "0")) == "0":
 	libs = [fmod_lib_name] + phonon_libs + ["opus"]
