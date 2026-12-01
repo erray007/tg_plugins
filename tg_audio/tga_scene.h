@@ -69,6 +69,97 @@ and releases them. See THREADING above. */
 static std::vector<IPLStaticMesh> g_tga_scene_retired;
 static float g_tga_scene_scale = 1.0f;
 static bool g_tga_scene_dirty = false;
+
+/* THE COMMITTED BOXES, FOR POINT LOOKUPS (tga_scene_kutudan_cikar). A copy of
+the boxes that have a mesh in the committed scene, in game units, rebuilt at
+each commit, so a lookup sees exactly the geometry the simulators trace. Boxes
+are bucketed into a 2D grid of TGA_SCENE_HUCRE game units, so a lookup checks
+only the boxes in the source's own cell; a box spanning more than
+TGA_SCENE_BUYUK cells (a floor, a map-wide slab) goes on a short list that is
+checked for every lookup instead of filling thousands of cells. */
+struct tga_scene_aabb { float x0, x1, y0, y1, z0, z1; };
+static const float TGA_SCENE_HUCRE = 4.0f;
+static const long long TGA_SCENE_BUYUK = 64;
+static std::vector<tga_scene_aabb> g_tga_scene_kutular;
+static std::unordered_map<long long, std::vector<int>> g_tga_scene_izgara;
+static std::vector<int> g_tga_scene_buyuk;
+
+static inline long long tga_scene_hucre(float v) { return (long long)std::floor(v / TGA_SCENE_HUCRE); }
+static inline long long tga_scene_anahtar(long long ix, long long iy) {
+	return (ix << 32) ^ (iy & 0xffffffffLL);
+}
+
+/* Caller holds the mutex. */
+static void tga_scene_izgara_kur() {
+	g_tga_scene_kutular.clear();
+	g_tga_scene_izgara.clear();
+	g_tga_scene_buyuk.clear();
+	for (const auto& kv : g_tga_scene_boxes) {
+		const tga_scene_box& b = kv.second;
+		if (!b.mesh) continue;
+		const int i = (int)g_tga_scene_kutular.size();
+		g_tga_scene_kutular.push_back(tga_scene_aabb{b.minx, b.maxx, b.miny, b.maxy, b.minz, b.maxz});
+		const long long x0 = tga_scene_hucre(b.minx), x1 = tga_scene_hucre(b.maxx);
+		const long long y0 = tga_scene_hucre(b.miny), y1 = tga_scene_hucre(b.maxy);
+		if ((x1 - x0 + 1) * (y1 - y0 + 1) > TGA_SCENE_BUYUK) {
+			g_tga_scene_buyuk.push_back(i);
+			continue;
+		}
+		for (long long x = x0; x <= x1; x++)
+			for (long long y = y0; y <= y1; y++)
+				g_tga_scene_izgara[tga_scene_anahtar(x, y)].push_back(i);
+	}
+}
+
+/* Moves p out of the first committed box containing it, along the segment
+toward the listener l (all game units): to where that segment leaves the box,
+plus eps. Returns false when p is in no box, or when the segment never leaves
+it (the listener is inside the same box: no face of it lies between them). */
+static bool tga_scene_kutudan_cikar_bir(float& px, float& py, float& pz, float lx, float ly, float lz, float eps) {
+	const std::vector<int>* listeler[2] = {nullptr, &g_tga_scene_buyuk};
+	auto it = g_tga_scene_izgara.find(tga_scene_anahtar(tga_scene_hucre(px), tga_scene_hucre(py)));
+	if (it != g_tga_scene_izgara.end()) listeler[0] = &it->second;
+	for (int li = 0; li < 2; li++) {
+		if (!listeler[li]) continue;
+		for (int i : *listeler[li]) {
+			const tga_scene_aabb& k = g_tga_scene_kutular[i];
+			if (px < k.x0 || px > k.x1 || py < k.y0 || py > k.y1 || pz < k.z0 || pz > k.z1) continue;
+			const float d[3] = {lx - px, ly - py, lz - pz};
+			const float p[3] = {px, py, pz};
+			const float lo[3] = {k.x0, k.y0, k.z0}, hi[3] = {k.x1, k.y1, k.z1};
+			float t = INFINITY;
+			for (int a = 0; a < 3; a++) {
+				if (d[a] > 0.0f) t = std::fmin(t, (hi[a] - p[a]) / d[a]);
+				else if (d[a] < 0.0f) t = std::fmin(t, (lo[a] - p[a]) / d[a]);
+			}
+			if (!(t < 1.0f)) return false;
+			const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+			if (!(len > 0.0f)) return false;
+			t += eps / len;
+			if (t > 1.0f) t = 1.0f;
+			px += d[0] * t;
+			py += d[1] * t;
+			pz += d[2] * t;
+			return true;
+		}
+	}
+	return false;
+}
+
+/* A SOUND INSIDE A BOX IS NOT OCCLUDED BY IT. A door's own sound plays in the
+door's cell, which the closed door's box fills; a source in a wall, or a
+player stuck in one, is the same case. Traced from inside, the ray to the
+listener crosses the box's face and the box muffles its own sound. So the
+position handed to the simulators is moved, along the line to the listener,
+to just outside the face that line leaves through (eps game units beyond it),
+repeated for a box the new point lands in (adjacent walls), at most four
+times. Game thread; costs one grid lookup when the point is in no box. */
+static void tga_scene_kutudan_cikar(float& px, float& py, float& pz, float lx, float ly, float lz, float eps) {
+	std::lock_guard<std::mutex> lock(g_tga_scene_mutex);
+	if (g_tga_scene_kutular.empty()) return;
+	for (int n = 0; n < 4; n++)
+		if (!tga_scene_kutudan_cikar_bir(px, py, pz, lx, ly, lz, eps)) return;
+}
 /* The scene once it has been committed at least once - the only state a
 simulator may trace. */
 static IPLScene g_tga_scene_committed = nullptr;
@@ -238,6 +329,7 @@ static bool tga_scene_commit_if_dirty() {
 	}
 	g_tga_scene_stale.clear();
 	iplSceneCommit(g_tga_scene);
+	tga_scene_izgara_kur();
 	g_tga_scene_committed = g_tga_scene;
 	g_tga_scene_dirty = false;
 	g_tga_scene_gen.fetch_add(1, std::memory_order_acq_rel);
@@ -260,6 +352,9 @@ static void tga_scene_release_phonon() {
 	if (g_tga_scene) iplSceneRelease(&g_tga_scene);
 	g_tga_scene = nullptr;
 	g_tga_scene_committed = nullptr;
+	g_tga_scene_kutular.clear();
+	g_tga_scene_izgara.clear();
+	g_tga_scene_buyuk.clear();
 	/* Only boxes need a rebuild: with none, the next context gets a scene
 	when the first box arrives, not an empty one at its first update (an
 	empty committed scene would build the steam direct simulator for

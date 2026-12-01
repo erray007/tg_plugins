@@ -441,6 +441,28 @@ struct tga_biquad {
 		return y;
 	}
 
+	/* One block in place while the coefficients move linearly, sample by
+	sample, from eski's to this filter's own. Used only across a switch of the
+	direct mode (tga_dsp_state::okluzyon_kayan): a cutoff gliding down from
+	near Nyquist changes the coefficients most per block exactly there, and a
+	per-block step of them measured as a kink in 40b's toggle with script
+	occlusion. The hand chain never takes this path. */
+	void isle_kayarak(float* buf, unsigned int n, const tga_biquad& eski) {
+		if (n == 0) return;
+		const float inv = 1.0f / (float)n;
+		const float db0 = (b0 - eski.b0) * inv, db1 = (b1 - eski.b1) * inv, db2 = (b2 - eski.b2) * inv;
+		const float da1 = (a1 - eski.a1) * inv, da2 = (a2 - eski.a2) * inv;
+		float c0 = eski.b0, c1 = eski.b1, c2 = eski.b2, d1 = eski.a1, d2 = eski.a2;
+		for (unsigned int i = 0; i < n; i++) {
+			c0 += db0; c1 += db1; c2 += db2; d1 += da1; d2 += da2;
+			const float x = buf[i];
+			const float y = c0 * x + c1 * x1 + c2 * x2 - d1 * y1 - d2 * y2;
+			x2 = x1; x1 = x;
+			y2 = y1; y1 = y;
+			buf[i] = y;
+		}
+	}
+
 	/* Seeded from the signal, NOT zeroed.
 	
 	Zeroing the history mid-cycle makes the output jump, and it did: measured
@@ -897,6 +919,19 @@ struct tga_dsp_state {
 	bool steam_acik = false;
 	bool steam_gecerli = false;
 	unsigned int bloklar = 0;
+	/* The script's occlusion gain across a mode switch (tga_el_okluzyon): the
+	gain in use while it glides, and whether it is gliding (false = the hand
+	chain reads occ_gain as it is). steam_son: the previous block's mode, so a
+	switch back to hand opens the script's lowpass from wide open rather than
+	at its target. */
+	float el_occ = 1.0f;
+	bool el_suzul = false;
+	bool steam_son = false;
+	/* The script's lowpass is moving because of the direct mode (held open
+	in steam, or gliding back to its cutoff after steam): its coefficients
+	are then interpolated per sample (tga_biquad::isle_kayarak) until the
+	glide has arrived. */
+	bool okluzyon_kayan = false;
 
 	tga_dsp_state() : binaural(nullptr), direct(nullptr),
 		mono_in{}, direct_out{}, stereo_out{}, frame(0), sessiz_blok(0) {}
@@ -915,8 +950,11 @@ struct tga_dsp_state {
  * SMOOTHED PER BLOCK. The applied gain glides toward the target by the
  * occlusion glide (sound_occlusion_glide, 0.08 of the gap per block, ~130 ms),
  * so a door closing or a toggle of the mode never steps. A sound's first
- * TGA_STEAM_BASLANGIC blocks take their values as they are instead, so a
- * one-shot behind a wall starts behind it rather than gliding in.
+ * block takes its values as they are instead - primed at attach, before the
+ * channel is unpaused (tga_sim.h, THE PRIME) - so a one-shot behind a wall
+ * starts behind it rather than gliding in. Should the prime have had nothing
+ * to give (no committed scene yet), the first values to arrive within
+ * TGA_STEAM_BASLANGIC blocks are still adopted as they are.
  *
  * BYPASSED IN HAND MODE. Once the mode is hand and the glide is back at 1 on
  * every band, the effect is not applied at all and the chain is exactly the
@@ -1018,6 +1056,37 @@ static inline void tga_steam_uygula(tga_dsp_state* st, IPLAudioBuffer* buf, cons
 	dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION;
 	for (int b = 0; b < 3; b++) dp.airAbsorption[b] = g[b];
 	iplDirectEffectApply(st->direct, &dp, buf, buf);
+}
+
+/* STEAM IS DIEGETIC, like reflections (tga_sim_diegetik): only a sound whose
+root bus is the diegetic bus or one of its children takes the steam path. A
+positioned interface or music sound keeps the hand chain - the script's own
+occlusion, if any - in either mode. The bus is read live, so a sound moved
+off a diegetic bus glides out of steam like a mode toggle. */
+static inline bool tga_steam_bu_ses(const tga_dsp_state* st) {
+	return g_tga_steam_direct.load(std::memory_order_relaxed) && st->space
+		&& tga_sim_diegetik(st->space->bus.load(std::memory_order_relaxed));
+}
+
+/* THE SCRIPT'S OCCLUSION GAIN for this block. Hand applies occ_gain, steam
+ignores it; across a switch the gain glides by the occlusion glide instead of
+stepping in one block. In hand mode with no switch in progress it is occ_gain
+itself, so the hand chain stays bit-identical. A sound's first block takes its
+mode's value as it is. Call after tga_steam_adim (bloklar counted). */
+static inline float tga_el_okluzyon(tga_dsp_state* st, bool steam) {
+	const float occ = st->space->occ_gain.load(std::memory_order_relaxed);
+	if (!steam && !st->el_suzul) return occ;
+	const float hedef = steam ? 1.0f : occ;
+	if (!st->el_suzul) {
+		st->el_suzul = true;
+		st->el_occ = st->bloklar <= 1 ? hedef : occ;
+	}
+	st->el_occ += (hedef - st->el_occ) * g_tga_occ_glide.load(std::memory_order_relaxed);
+	if (!steam && std::fabs(st->el_occ - occ) <= 1e-3f) {
+		st->el_suzul = false;
+		return occ;
+	}
+	return st->el_occ;
 }
 
 /* ---- REFLECTIONS, the sound's half: feeding its pool entry ----
@@ -1151,13 +1220,13 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 	image cannot tilt mid-block. */
 	/* STEAM: the script's occlusion (gain and cutoff) is ignored and Steam
 	Audio's 3-band gain applies after the distance, same as the mono chain. */
-	const bool steam = g_tga_steam_direct.load(std::memory_order_relaxed);
+	const bool steam = tga_steam_bu_ses(st);
 	float sg[3];
 	bool syeni = false;
 	const bool sa = tga_steam_adim(st, steam, sg, syeni);
 	const float att = tga_attenuation_for(sx, sy, sz,
 		st->space ? st->space->volume_step.load(std::memory_order_relaxed) : 1.0f)
-		* ((st->space && !steam) ? st->space->occ_gain.load(std::memory_order_relaxed) : 1.0f);
+		* (st->space ? tga_el_okluzyon(st, steam) : 1.0f);
 	const int kmod = g_tga_gain_mode.load(std::memory_order_relaxed);
 	float* zl = st->direct_out.data[0];
 	float* zr = st->direct_out.data[1];
@@ -1194,35 +1263,54 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 	/* OCCLUSION: the mono chain's glide, computed once, driving two filters
 	with identical coefficients. Each filter is seeded from its own channel's
 	first sample, for the reason tga_biquad::tohumla gives. In steam mode the
-	target is "none", so a filter still open glides out and lets go. */
+	target is "none", so a filter still open glides out and lets go; back in
+	hand mode it glides in from wide open. */
 	if (st->space) {
 		const float hedef = steam ? 0.0f : st->space->occ_cutoff.load(std::memory_order_relaxed);
 		if (!(hedef <= 0.0f && !st->okluzyon_acik)) {
+			if (steam || st->steam_son) st->okluzyon_kayan = true;
+			bool yeni = false;
 			if (!st->okluzyon_acik) {
-				st->okluzyon_simdi = hedef;
+				st->okluzyon_simdi = st->steam_son ? (float)g_tga_rate * 0.45f : hedef;
 				st->okluzyon.tohumla(zl[0]);
 				st->okluzyon_r.tohumla(zr[0]);
 				st->okluzyon_acik = true;
+				yeni = true;
 			} else if (hedef <= 0.0f) {
 				const float serbest = (float)g_tga_rate * 0.45f;
 				st->okluzyon_simdi += (serbest - st->okluzyon_simdi)
 					* g_tga_occ_glide.load(std::memory_order_relaxed);
-				if (st->okluzyon_simdi >= serbest * 0.98f) st->okluzyon_acik = false;
+				/* Held wide open in steam mode while a script cutoff is set,
+				as in the mono chain. */
+				if (st->okluzyon_simdi >= serbest * 0.98f
+					&& !(steam && st->space->occ_cutoff.load(std::memory_order_relaxed) > 0.0f))
+					st->okluzyon_acik = false;
 			} else {
 				st->okluzyon_simdi += (hedef - st->okluzyon_simdi)
 					* g_tga_occ_glide.load(std::memory_order_relaxed);
+				if (!steam && std::fabs(hedef - st->okluzyon_simdi) <= 0.01f * hedef) st->okluzyon_kayan = false;
 			}
 			if (st->okluzyon_acik) {
 				const float q = g_tga_occ_q.load(std::memory_order_relaxed);
+				const tga_biquad eski = st->okluzyon;
 				st->okluzyon.kur(st->okluzyon_simdi, q, (float)g_tga_rate);
 				st->okluzyon_r.kur(st->okluzyon_simdi, q, (float)g_tga_rate);
-				for (unsigned int i = 0; i < length; i++) {
-					zl[i] = st->okluzyon.isle(zl[i]);
-					zr[i] = st->okluzyon_r.isle(zr[i]);
+				if (st->okluzyon_kayan && !yeni) {
+					/* Both filters share their coefficients, so L's old ones are R's. */
+					st->okluzyon.isle_kayarak(zl, length, eski);
+					st->okluzyon_r.isle_kayarak(zr, length, eski);
+				} else {
+					for (unsigned int i = 0; i < length; i++) {
+						zl[i] = st->okluzyon.isle(zl[i]);
+						zr[i] = st->okluzyon_r.isle(zr[i]);
+					}
 				}
+			} else {
+				st->okluzyon_kayan = false;
 			}
 		}
 	}
+	st->steam_son = steam;
 
 	const float karisim = tga_blend_for(sx, sy, sz,
 		st->space ? st->space->pan_step.load(std::memory_order_relaxed) : 1.0f);
@@ -1450,7 +1538,7 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 	IPLAudioBuffer* zincir = &st->mono_in;
 	/* STEAM (tga_steam_adim): the script's occlusion is ignored, Steam
 	Audio's 3-band gain applies after the distance. */
-	const bool steam = g_tga_steam_direct.load(std::memory_order_relaxed);
+	const bool steam = tga_steam_bu_ses(st);
 	if (st->direct && st->space && st->direct_out.data) {
 		float sg[3];
 		bool syeni = false;
@@ -1460,7 +1548,7 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 			st->space->y.load(std::memory_order_relaxed),
 			st->space->z.load(std::memory_order_relaxed),
 			st->space->volume_step.load(std::memory_order_relaxed))
-			* (steam ? 1.0f : st->space->occ_gain.load(std::memory_order_relaxed));
+			* tga_el_okluzyon(st, steam);
 		IPLDirectEffectParams dp{};
 		/* Distance always; in steam mode the 3-band gain rides along. */
 		dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
@@ -1519,37 +1607,59 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 			/* Nothing to do and nothing to carry: the common case, and it costs
 			one comparison. */
 		} else {
+			/* A move caused by the direct mode interpolates its coefficients
+			per sample (okluzyon_kayan); the hand chain's own never does. */
+			if (steam || st->steam_son) st->okluzyon_kayan = true;
+			bool yeni = false;
 			if (!st->okluzyon_acik) {
 				/* First block of occlusion: start AT the target rather than
 				gliding down from silence-wide, which would be an envelope the
-				sound does not have. */
-				st->okluzyon_simdi = hedef;
+				sound does not have - unless the previous block was steam: then
+				the sound was audibly unfiltered, and the switch back to the
+				script's occlusion glides in from wide open like any change. */
+				st->okluzyon_simdi = st->steam_son ? (float)g_tga_rate * 0.45f : hedef;
 				/* Seeded from the first sample of this block so the filter
 				starts continuous with the waveform; zeroing it here measured
 				5.21 against the signal's own slope. */
 				st->okluzyon.tohumla(zincir->data[0][0]);
 				st->okluzyon_acik = true;
+				yeni = true;
 			} else if (hedef <= 0.0f) {
 				/* Leaving occlusion: glide back up and only then let go, so the
-				release is as smooth as the onset. */
+				release is as smooth as the onset. In steam mode with a script
+				cutoff still set the filter is NOT let go: it waits wide open,
+				so a switch back to hand glides down from where it is rather
+				than restarting a filter mid-waveform (a seeded restart
+				measured as a kink in 40b's toggle with script occlusion). */
 				const float serbest = (float)g_tga_rate * 0.45f;
 				st->okluzyon_simdi += (serbest - st->okluzyon_simdi)
 					* g_tga_occ_glide.load(std::memory_order_relaxed);
-				if (st->okluzyon_simdi >= serbest * 0.98f) st->okluzyon_acik = false;
+				if (st->okluzyon_simdi >= serbest * 0.98f
+					&& !(steam && st->space->occ_cutoff.load(std::memory_order_relaxed) > 0.0f))
+					st->okluzyon_acik = false;
 			} else {
 				st->okluzyon_simdi += (hedef - st->okluzyon_simdi)
 					* g_tga_occ_glide.load(std::memory_order_relaxed);
+				if (!steam && std::fabs(hedef - st->okluzyon_simdi) <= 0.01f * hedef) st->okluzyon_kayan = false;
 			}
 			if (st->okluzyon_acik) {
+				const tga_biquad eski = st->okluzyon;
 				st->okluzyon.kur(st->okluzyon_simdi,
 					g_tga_occ_q.load(std::memory_order_relaxed), (float)g_tga_rate);
 				float* kanal = zincir->data[0];
-				for (unsigned int i = 0; i < length; i++) {
-					kanal[i] = st->okluzyon.isle(kanal[i]);
+				if (st->okluzyon_kayan && !yeni) {
+					st->okluzyon.isle_kayarak(kanal, length, eski);
+				} else {
+					for (unsigned int i = 0; i < length; i++) {
+						kanal[i] = st->okluzyon.isle(kanal[i]);
+					}
 				}
+			} else {
+				st->okluzyon_kayan = false;
 			}
 		}
 	}
+	st->steam_son = steam;
 
 	/* The near-field blend is needed by BOTH paths, so it is computed once
 	here rather than inside the binaural parameters. */

@@ -82,6 +82,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_get_software_channels()", asFUNCTION(tga_get_software_channels), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_engine_init_offline(const string&in)", asFUNCTION(tga_engine_init_offline), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_render(int)", asFUNCTION(tga_render), asCALL_CDECL);
+	/* Blocks only, no simulator frame first: a device's mixer between frames. */
+	e->RegisterGlobalFunction("void tga_render_mix(int)", asFUNCTION(tga_render_mix), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_update()", asFUNCTION(tga_update), asCALL_CDECL);
 	/* Duraklatma fade uzunlugu (ms): olcumle secildi, bkz. tga_sound.h pause. */
 	e->RegisterGlobalFunction("void tga_set_pause_fade_ms(int)", asFUNCTION(tga_set_pause_fade_ms), asCALL_CDECL);

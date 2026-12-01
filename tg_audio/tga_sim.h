@@ -16,7 +16,9 @@
  *                      once per call from tga_render: scene commit, source
  *                      creation and retirement, simulator commit, the
  *                      nearest-N selection, the effect pool, publishing each
- *                      slot's position, DIRECT inputs and iplSimulatorRunDirect.
+ *                      slot's position; and the steam direct path's own
+ *                      simulator (inputs, iplSimulatorRunDirect, the prime
+ *                      at attach - THE STEAM DIRECT PATH below).
  *   reflection thread  tga_sim_thread_main(): reads the published slots and
  *                      the listener atomics, sets its own REFLECTIONS source
  *                      and shared inputs, then iplSimulatorRunReflections.
@@ -82,6 +84,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -141,6 +144,14 @@ struct tga_sim_entry {
 	IPLSource dsrc = nullptr;
 	bool dsrc_on = false;
 	bool d_ister = false;
+	/* The last direct simulation of this sound: the position it was made at
+	and the global stamp (listener pose, scene, settings) it was made under.
+	While both are unchanged its published values still hold and it is not
+	re-simulated (tga_dsim_update). d_simule: simulated this frame. */
+	bool d_gecerli = false;
+	bool d_simule = false;
+	float d_x = 0.0f, d_y = 0.0f, d_z = 0.0f;
+	uint64_t d_damga = 0;
 };
 
 /* ---- the reflection-effect pool ----
@@ -722,8 +733,12 @@ static void tga_refl_havuz_topla() {
 
 /* ---- registry (game thread) ---- */
 
+static void tga_dsim_hazirla(tga_space_snapshot* sp);
+
 /* Called when a sound's spatialiser is attached: the sound is positioned and
-has a live channel. Costs a push; no Steam Audio call. */
+has a live channel - still paused when play() is the caller. Costs a push,
+and in steam mode the one-ray prime of its direct values (tga_dsim_hazirla),
+so its first block is already occluded. */
 static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, FMOD_CHANNEL* ch, const tga_sound* ses) {
 	if (!sp || sp->sim_reg >= 0) return;
 	sp->sim_reg = (int)g_tga_sim_reg.size();
@@ -733,6 +748,7 @@ static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, FMOD_C
 	e.ses = ses;
 	if (ses) sp->bus.store(tga_sound_kok_bus(ses), std::memory_order_relaxed);
 	g_tga_sim_reg.push_back(std::move(e));
+	tga_dsim_hazirla(sp.get());
 }
 
 /* A routing change since the last frame: every registered sound re-reads
@@ -782,10 +798,28 @@ static void tga_sim_detach(const std::shared_ptr<tga_space_snapshot>& sp) {
 	g_tga_sim_reg.pop_back();
 }
 
+/* The source position the simulators get, game units: the sound's own,
+moved out of a scene box it sits inside (tga_scene_kutudan_cikar) toward the
+listener, so a box never occludes or swallows its own sound. 1 cm past the
+face, in metres. */
+static void tga_sim_kaynak_konum(const tga_space_snapshot* sp, float& x, float& y, float& z) {
+	x = sp->x.load(std::memory_order_relaxed);
+	y = sp->y.load(std::memory_order_relaxed);
+	z = sp->z.load(std::memory_order_relaxed);
+	if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
+	const float lx = g_tga_lx.load(std::memory_order_relaxed);
+	const float ly = g_tga_ly.load(std::memory_order_relaxed);
+	const float lz = g_tga_lz.load(std::memory_order_relaxed);
+	if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lz)) return;
+	tga_scene_kutudan_cikar(x, y, z, lx, ly, lz, 0.01f / tga_scene_get_scale());
+}
+
 static void tga_sim_publish(int slot, const tga_space_snapshot* sp) {
-	g_tga_slot_x[slot].store(sp->x.load(std::memory_order_relaxed), std::memory_order_relaxed);
-	g_tga_slot_y[slot].store(sp->y.load(std::memory_order_relaxed), std::memory_order_relaxed);
-	g_tga_slot_z[slot].store(sp->z.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	float x, y, z;
+	tga_sim_kaynak_konum(sp, x, y, z);
+	g_tga_slot_x[slot].store(x, std::memory_order_relaxed);
+	g_tga_slot_y[slot].store(y, std::memory_order_relaxed);
+	g_tga_slot_z[slot].store(z, std::memory_order_relaxed);
 }
 
 /* The nearest g_tga_sim_cap registered sounds get a slot, and every slot
@@ -888,7 +922,7 @@ static void tga_sim_fill_inputs(IPLSimulationInputs& in, bool on, float x, float
 	in.source.up = IPLVector3{0.0f, 0.0f, 1.0f};
 	in.source.ahead = IPLVector3{0.0f, 1.0f, 0.0f};
 	if (!on || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
-	in.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
+	in.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
 	in.source.origin = IPLVector3{x * k, y * k, z * k};
 }
 
@@ -1056,10 +1090,11 @@ static void tga_sim_build() {
 	if (hyb > dur) hyb = dur;
 	const int cap = g_tga_refl_sources.load(std::memory_order_relaxed);
 	IPLSimulationSettings ss{};
-	ss.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
+	/* Reflections only: the direct path has its own simulator (THE STEAM
+	DIRECT PATH below), so nothing runs RunDirect on this one. */
+	ss.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
 	ss.sceneType = IPL_SCENETYPE_DEFAULT;
 	ss.reflectionType = (IPLReflectionEffectType)type;
-	ss.maxNumOcclusionSamples = 16;
 	ss.maxNumRays = rays;
 	ss.numDiffuseSamples = 128;
 	ss.maxDuration = dur;
@@ -1174,7 +1209,7 @@ static bool tga_sim_sources_gated() {
 		IPLSource s = g_tga_sim_src[i].load(std::memory_order_relaxed);
 		if (g_tga_sim_owner[i] && !s) {
 			IPLSourceSettings srs{};
-			srs.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
+			srs.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
 			if (iplSourceCreate(g_tga_sim, &srs, &s) != IPL_STATUS_SUCCESS) continue;
 			iplSourceAdd(s, g_tga_sim);
 			g_tga_sim_src[i].store(s, std::memory_order_seq_cst);
@@ -1290,18 +1325,49 @@ static void tga_sim_update_refl(bool wait) {
  * simulator commit, and one unused for sound_reflection_idle_release seconds
  * is removed. A sound that is not sounding (ended, paused) or is out of range
  * keeps its source but is not simulated, so the frame costs what is audible.
+ * Only DIEGETIC sounds (tga_sim_diegetik: the diegetic bus, world, ambience,
+ * voice) are simulated at all; a positioned interface or music sound keeps
+ * the hand chain in either mode (tga_dsp.h, tga_steam_bu_ses).
  *
- * ALL ON THE GAME THREAD, in tga_sim_update: source assignment, commit,
- * inputs, iplSimulatorRunDirect and publishing each sound's occlusion and
- * transmission into its snapshot - in one update, so a new sound's values
- * exist from its first update. No gate is needed: nothing runs this
- * simulator anywhere else, scene commits happen on this thread too, and
- * tracing a committed scene from here while the reflection thread traces it
- * is what Steam Audio allows for RunDirect beside RunReflections. */
+ * NOTHING MOVED, NOTHING SIMULATED. Every audible diegetic sound is simulated
+ * every frame, with no budget, EXCEPT one for which nothing at all changed
+ * since its last simulation: its position, the listener's pose, the scene
+ * generation, the scale and the occlusion samples. Its published values are
+ * then still exact. The global part is one stamp (g_tga_dsim_damga) that
+ * rises whenever any of those changes; a skipped source has its inputs
+ * switched off for the frame, which Steam Audio's RunDirect passes over
+ * without a ray.
+ *
+ * THE PRIME. A sound played between two updates would otherwise meet its
+ * first blocks with no simulated values - a gunshot behind a wall would play
+ * its attack unoccluded. So tga_sim_attach, still on the game thread and with
+ * the channel still paused, simulates that one sound at once on a separate
+ * one-source simulator sharing the committed scene (one ray plus the
+ * transmission rays), and the DSP's first block adopts those values. The
+ * next update simulates it normally and the DSP glides to that.
+ *
+ * ALL ON THE GAME THREAD, in tga_sim_update (and the prime, in attach):
+ * source assignment, commit, inputs, iplSimulatorRunDirect and publishing
+ * each sound's occlusion and transmission into its snapshot. No gate is
+ * needed: nothing runs these simulators anywhere else, scene commits happen
+ * on this thread too, and tracing a committed scene from here while the
+ * reflection thread traces it is what Steam Audio allows for RunDirect beside
+ * RunReflections. */
 static std::atomic<bool> g_tga_steam_direct{false};
 static IPLSimulator g_tga_dsim = nullptr;
 static IPLScene g_tga_dsim_scene = nullptr;
 static uint64_t g_tga_dsim_scene_gen = 0;
+/* The stamp and what it was last computed from. */
+static uint64_t g_tga_dsim_damga = 1;
+static IPLCoordinateSpace3 g_tga_dsim_son_dinleyici{};
+static float g_tga_dsim_son_k = 0.0f;
+static int g_tga_dsim_son_ornek = 0;
+/* The prime: a one-source simulator, its source, and the scene it was last
+committed with. */
+static IPLSimulator g_tga_psim = nullptr;
+static IPLSource g_tga_psrc = nullptr;
+static IPLScene g_tga_psim_scene = nullptr;
+static uint64_t g_tga_psim_gen = 0;
 struct tga_dsim_bos {
 	IPLSource s;
 	std::chrono::steady_clock::time_point t;
@@ -1339,7 +1405,7 @@ scene. Off: released at once - the DSP never touches the simulator, it only
 reads the snapshot values, which are marked stale here. */
 static void tga_set_steam_direct(bool v) {
 	g_tga_steam_direct.store(v, std::memory_order_relaxed);
-	if (!v && g_tga_dsim) tga_dsim_teardown();
+	if (!v && (g_tga_dsim || g_tga_psim)) tga_dsim_teardown();
 }
 static bool tga_direct_sim_exists() { return g_tga_dsim != nullptr; }
 static int tga_direct_source_objects() { return g_tga_dsim_kaynak; }
@@ -1347,9 +1413,13 @@ static int tga_direct_sources_active() { return g_tga_dsim_aktif; }
 static unsigned int tga_direct_run_us() { return g_tga_dsim_us.load(std::memory_order_relaxed); }
 
 /* The sound leaves: its source goes back to the free list with its inputs
-off, and its snapshot no longer carries simulated values. */
+off. ITS SNAPSHOT KEEPS ITS VALUES. stop() detaches before its 10 ms fade,
+and the DSP keeps running through that fade: with the values cleared it would
+glide toward "unoccluded" and the fade of a sound behind a wall would tick
+through it. The next attach overwrites them (tga_dsim_hazirla) or clears
+them, so a replay never inherits the previous play's. */
 static void tga_dsim_kaynak_birak(tga_sim_entry& e) {
-	e.space->steam_ok.store(false, std::memory_order_release);
+	e.d_gecerli = false;
 	if (!e.dsrc) return;
 	if (e.dsrc_on && g_tga_dsim) {
 		IPLSimulationInputs in{};
@@ -1370,6 +1440,7 @@ static void tga_dsim_teardown() {
 		}
 		e.dsrc = nullptr;
 		e.dsrc_on = false;
+		e.d_gecerli = false;
 	}
 	for (size_t i = 0; i < g_tga_dsim_bos.size(); i++) {
 		if (g_tga_dsim) iplSourceRemove(g_tga_dsim_bos[i].s, g_tga_dsim);
@@ -1384,6 +1455,16 @@ static void tga_dsim_teardown() {
 	g_tga_dsim_scene_gen = 0;
 	g_tga_dsim_kaynak = 0;
 	g_tga_dsim_aktif = 0;
+	g_tga_dsim_damga++;
+	if (g_tga_psrc) {
+		if (g_tga_psim) iplSourceRemove(g_tga_psrc, g_tga_psim);
+		iplSourceRelease(&g_tga_psrc);
+	}
+	g_tga_psrc = nullptr;
+	if (g_tga_psim) iplSimulatorRelease(&g_tga_psim);
+	g_tga_psim = nullptr;
+	g_tga_psim_scene = nullptr;
+	g_tga_psim_gen = 0;
 }
 
 static void tga_dsim_build() {
@@ -1400,13 +1481,14 @@ static void tga_dsim_build() {
 	g_tga_dsim_scene_gen = 0;
 }
 
-static void tga_dsim_fill_inputs(IPLSimulationInputs& in, const tga_space_snapshot* sp, float k) {
+/* x, y, z: the source position in game units, already moved out of any box
+it sits in (tga_sim_kaynak_konum). */
+static void tga_dsim_fill_inputs(IPLSimulationInputs& in, float x, float y, float z, int ornek, float k) {
 	in = IPLSimulationInputs{};
 	in.flags = IPL_SIMULATIONFLAGS_DIRECT;
 	in.directFlags = IPLDirectSimulationFlags(IPL_DIRECTSIMULATIONFLAGS_OCCLUSION | IPL_DIRECTSIMULATIONFLAGS_TRANSMISSION);
 	in.distanceAttenuationModel.type = IPL_DISTANCEATTENUATIONTYPE_DEFAULT;
 	in.airAbsorptionModel.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
-	const int ornek = g_tga_dsim_ornek.load(std::memory_order_relaxed);
 	in.occlusionType = ornek > 1 ? IPL_OCCLUSIONTYPE_VOLUMETRIC : IPL_OCCLUSIONTYPE_RAYCAST;
 	in.occlusionRadius = TGA_DSIM_YARICAP;
 	in.numOcclusionSamples = ornek;
@@ -1414,53 +1496,136 @@ static void tga_dsim_fill_inputs(IPLSimulationInputs& in, const tga_space_snapsh
 	in.source.right = IPLVector3{1.0f, 0.0f, 0.0f};
 	in.source.up = IPLVector3{0.0f, 0.0f, 1.0f};
 	in.source.ahead = IPLVector3{0.0f, 1.0f, 0.0f};
-	in.source.origin = IPLVector3{sp->x.load(std::memory_order_relaxed) * k,
-		sp->y.load(std::memory_order_relaxed) * k, sp->z.load(std::memory_order_relaxed) * k};
+	in.source.origin = IPLVector3{x * k, y * k, z * k};
+}
+
+/* A source's outputs into its snapshot: values first, steam_ok last. */
+static void tga_dsim_yayinla(tga_space_snapshot* sp, IPLSource src) {
+	IPLSimulationOutputs o{};
+	iplSourceGetOutputs(src, IPL_SIMULATIONFLAGS_DIRECT, &o);
+	sp->steam_occ.store(std::isfinite(o.direct.occlusion) ? o.direct.occlusion : 1.0f, std::memory_order_relaxed);
+	sp->steam_tr0.store(std::isfinite(o.direct.transmission[0]) ? o.direct.transmission[0] : 1.0f, std::memory_order_relaxed);
+	sp->steam_tr1.store(std::isfinite(o.direct.transmission[1]) ? o.direct.transmission[1] : 1.0f, std::memory_order_relaxed);
+	sp->steam_tr2.store(std::isfinite(o.direct.transmission[2]) ? o.direct.transmission[2] : 1.0f, std::memory_order_relaxed);
+	sp->steam_ok.store(true, std::memory_order_release);
 }
 
 /* Defined in tga_dsp.h (included after this file). */
 static float tga_attenuation_for(float sx, float sy, float sz, float volume_step);
 
+/* THE PRIME (see the section comment): at attach, the sound's direct values
+from one ray on the one-source simulator, so its first block is right. With
+steam off, a non-diegetic bus, no committed scene or no finite position it
+writes nothing and clears steam_ok instead - the previous play's values never
+reach a replay. Game thread. */
+static void tga_dsim_hazirla(tga_space_snapshot* sp) {
+	sp->steam_ok.store(false, std::memory_order_release);
+	if (!g_tga_steam_direct.load(std::memory_order_relaxed)
+		|| !tga_sim_diegetik(sp->bus.load(std::memory_order_relaxed)) || !tga_phonon_ready()) return;
+	IPLScene sc = tga_scene_committed();
+	if (!sc) return;
+	const float k = tga_scene_get_scale();
+	float x, y, z;
+	tga_sim_kaynak_konum(sp, x, y, z);
+	if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
+	if (!g_tga_psim) {
+		IPLSimulationSettings ss{};
+		ss.flags = IPL_SIMULATIONFLAGS_DIRECT;
+		ss.sceneType = IPL_SCENETYPE_DEFAULT;
+		ss.maxNumOcclusionSamples = 1;
+		ss.samplingRate = tga_phonon_sample_rate();
+		ss.frameSize = tga_phonon_frame_size();
+		ss.numThreads = 1;
+		if (iplSimulatorCreate(g_tga_ipl, &ss, &g_tga_psim) != IPL_STATUS_SUCCESS) { g_tga_psim = nullptr; return; }
+		IPLSourceSettings srs{};
+		srs.flags = IPL_SIMULATIONFLAGS_DIRECT;
+		if (iplSourceCreate(g_tga_psim, &srs, &g_tga_psrc) != IPL_STATUS_SUCCESS) {
+			g_tga_psrc = nullptr;
+			iplSimulatorRelease(&g_tga_psim);
+			g_tga_psim = nullptr;
+			return;
+		}
+		iplSourceAdd(g_tga_psrc, g_tga_psim);
+		g_tga_psim_scene = nullptr;
+		g_tga_psim_gen = 0;
+	}
+	const uint64_t gen = tga_scene_generation();
+	if (sc != g_tga_psim_scene || gen != g_tga_psim_gen) {
+		if (sc != g_tga_psim_scene) iplSimulatorSetScene(g_tga_psim, sc);
+		g_tga_psim_scene = sc;
+		g_tga_psim_gen = gen;
+		iplSimulatorCommit(g_tga_psim);
+	}
+	IPLSimulationInputs in;
+	tga_dsim_fill_inputs(in, x, y, z, 1, k);
+	iplSourceSetInputs(g_tga_psrc, IPL_SIMULATIONFLAGS_DIRECT, &in);
+	IPLSimulationSharedInputs si{};
+	si.listener = tga_sim_listener_space(k);
+	iplSimulatorSetSharedInputs(g_tga_psim, IPL_SIMULATIONFLAGS_DIRECT, &si);
+	iplSimulatorRunDirect(g_tga_psim);
+	tga_dsim_yayinla(sp, g_tga_psrc);
+}
+
 static void tga_dsim_update(float k) {
 	if (!g_tga_steam_direct.load(std::memory_order_relaxed)) {
-		if (g_tga_dsim) tga_dsim_teardown();
+		if (g_tga_dsim || g_tga_psim) tga_dsim_teardown();
+		g_tga_dsim_aktif = 0;
+		g_tga_dsim_us.store(0, std::memory_order_relaxed);
 		return;
 	}
 	IPLScene sc = tga_scene_committed();
-	if (!sc) return;
+	if (!sc) {
+		g_tga_dsim_aktif = 0;
+		g_tga_dsim_us.store(0, std::memory_order_relaxed);
+		return;
+	}
 	const auto t0 = std::chrono::steady_clock::now();
 	if (!g_tga_dsim) {
 		tga_dsim_build();
 		if (!g_tga_dsim) return;
+		g_tga_dsim_damga++;
 	}
 	bool commit = false;
 	if (sc != g_tga_dsim_scene) {
 		iplSimulatorSetScene(g_tga_dsim, sc);
 		g_tga_dsim_scene = sc;
 		commit = true;
+		g_tga_dsim_damga++;
 	}
 	const uint64_t gen = tga_scene_generation();
 	if (gen != g_tga_dsim_scene_gen) {
 		g_tga_dsim_scene_gen = gen;
 		commit = true;
+		g_tga_dsim_damga++;
 	}
-	/* Who is simulated this frame: sounding, finite, in range. */
+	/* The rest of the stamp: the listener's pose, the scale, the samples. */
+	const IPLCoordinateSpace3 dinleyici = tga_sim_listener_space(k);
+	const int ornek = g_tga_dsim_ornek.load(std::memory_order_relaxed);
+	if (std::memcmp(&dinleyici, &g_tga_dsim_son_dinleyici, sizeof(dinleyici)) != 0
+		|| k != g_tga_dsim_son_k || ornek != g_tga_dsim_son_ornek) {
+		g_tga_dsim_son_dinleyici = dinleyici;
+		g_tga_dsim_son_k = k;
+		g_tga_dsim_son_ornek = ornek;
+		g_tga_dsim_damga++;
+	}
+	/* Who is simulated this frame: diegetic, sounding, finite, in range -
+	and of those, only a sound for which something changed. */
 	const size_t n = g_tga_sim_reg.size();
 	for (size_t i = 0; i < n; i++) {
 		tga_sim_entry& e = g_tga_sim_reg[i];
 		const tga_space_snapshot* sp = e.space.get();
+		const float x = sp->x.load(std::memory_order_relaxed);
+		const float y = sp->y.load(std::memory_order_relaxed);
+		const float z = sp->z.load(std::memory_order_relaxed);
 		FMOD_BOOL playing = 0, paused = 0;
-		bool ister = e.ch && FMOD_Channel_IsPlaying(e.ch, &playing) == FMOD_OK && playing
-			&& FMOD_Channel_GetPaused(e.ch, &paused) == FMOD_OK && !paused;
-		if (ister) {
-			const float x = sp->x.load(std::memory_order_relaxed);
-			const float y = sp->y.load(std::memory_order_relaxed);
-			const float z = sp->z.load(std::memory_order_relaxed);
-			ister = std::isfinite(x) && std::isfinite(y) && std::isfinite(z)
-				&& tga_attenuation_for(x, y, z, sp->volume_step.load(std::memory_order_relaxed)) > 0.0f;
-		}
+		bool ister = tga_sim_diegetik(sp->bus.load(std::memory_order_relaxed))
+			&& e.ch && FMOD_Channel_IsPlaying(e.ch, &playing) == FMOD_OK && playing
+			&& FMOD_Channel_GetPaused(e.ch, &paused) == FMOD_OK && !paused
+			&& std::isfinite(x) && std::isfinite(y) && std::isfinite(z)
+			&& tga_attenuation_for(x, y, z, sp->volume_step.load(std::memory_order_relaxed)) > 0.0f;
 		e.d_ister = ister;
 		if (ister && !e.dsrc) {
+			e.d_gecerli = false;
 			if (!g_tga_dsim_bos.empty()) {
 				e.dsrc = g_tga_dsim_bos.back().s;
 				g_tga_dsim_bos.pop_back();
@@ -1478,7 +1643,14 @@ static void tga_dsim_update(float k) {
 				}
 			}
 		}
-		if (!e.d_ister && e.dsrc && e.dsrc_on) {
+		e.d_simule = e.d_ister && e.dsrc && (!e.d_gecerli || e.d_damga != g_tga_dsim_damga
+			|| x != e.d_x || y != e.d_y || z != e.d_z);
+		if (e.d_simule) {
+			e.d_x = x;
+			e.d_y = y;
+			e.d_z = z;
+		} else if (e.dsrc && e.dsrc_on) {
+			/* Not this frame: RunDirect passes a source with no direct flags. */
 			IPLSimulationInputs off{};
 			iplSourceSetInputs(e.dsrc, IPL_SIMULATIONFLAGS_DIRECT, &off);
 			e.dsrc_on = false;
@@ -1508,8 +1680,10 @@ static void tga_dsim_update(float k) {
 	int aktif = 0;
 	for (size_t i = 0; i < n; i++) {
 		tga_sim_entry& e = g_tga_sim_reg[i];
-		if (!e.d_ister || !e.dsrc) continue;
-		tga_dsim_fill_inputs(in, e.space.get(), k);
+		if (!e.d_simule) continue;
+		float x, y, z;
+		tga_sim_kaynak_konum(e.space.get(), x, y, z);
+		tga_dsim_fill_inputs(in, x, y, z, ornek, k);
 		iplSourceSetInputs(e.dsrc, IPL_SIMULATIONFLAGS_DIRECT, &in);
 		e.dsrc_on = true;
 		aktif++;
@@ -1517,21 +1691,15 @@ static void tga_dsim_update(float k) {
 	g_tga_dsim_aktif = aktif;
 	if (aktif > 0) {
 		IPLSimulationSharedInputs si{};
-		si.listener = tga_sim_listener_space(k);
+		si.listener = dinleyici;
 		iplSimulatorSetSharedInputs(g_tga_dsim, IPL_SIMULATIONFLAGS_DIRECT, &si);
 		iplSimulatorRunDirect(g_tga_dsim);
-		IPLSimulationOutputs o{};
 		for (size_t i = 0; i < n; i++) {
 			tga_sim_entry& e = g_tga_sim_reg[i];
-			if (!e.dsrc_on) continue;
-			iplSourceGetOutputs(e.dsrc, IPL_SIMULATIONFLAGS_DIRECT, &o);
-			tga_space_snapshot* sp = e.space.get();
-			const float occ = std::isfinite(o.direct.occlusion) ? o.direct.occlusion : 1.0f;
-			sp->steam_occ.store(occ, std::memory_order_relaxed);
-			sp->steam_tr0.store(std::isfinite(o.direct.transmission[0]) ? o.direct.transmission[0] : 1.0f, std::memory_order_relaxed);
-			sp->steam_tr1.store(std::isfinite(o.direct.transmission[1]) ? o.direct.transmission[1] : 1.0f, std::memory_order_relaxed);
-			sp->steam_tr2.store(std::isfinite(o.direct.transmission[2]) ? o.direct.transmission[2] : 1.0f, std::memory_order_relaxed);
-			sp->steam_ok.store(true, std::memory_order_release);
+			if (!e.d_simule) continue;
+			tga_dsim_yayinla(e.space.get(), e.dsrc);
+			e.d_gecerli = true;
+			e.d_damga = g_tga_dsim_damga;
 		}
 	}
 	g_tga_dsim_us.store((unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
