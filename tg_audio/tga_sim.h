@@ -694,7 +694,7 @@ static bool tga_refl_giris_coz(int i, tga_refl_giris* e) {
 }
 
 /* Entries the world DSP has handed back become free; free ones unused for
-TGA_SIM_BOS_SURE are released. */
+g_tga_sim_bos_sure are released. */
 static void tga_refl_havuz_topla() {
 	const auto simdi = std::chrono::steady_clock::now();
 	bool cozuldu = false;
@@ -1159,7 +1159,9 @@ for at most the run in progress plus the 25 ms output fade. */
 static void tga_sim_rebuild() {
 	if (!g_tga_sim) return;
 	tga_sim_teardown(true);
-	tga_sim_build();
+	/* Alive only for a ring-out while reflections are off: nothing wants a new
+	simulator then. */
+	if (g_tga_reflections.load(std::memory_order_relaxed)) tga_sim_build();
 }
 
 /* Engine init: builds only when reflections are already wanted. */

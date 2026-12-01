@@ -291,6 +291,37 @@ sound_scene_reset();
 tga_engine_shutdown();
 }
 
+/* A SETTER REBUILD WITH REFLECTIONS OFF. The simulator is alive only because
+a tail is still ringing; a setting that changes then tears it down and must
+NOT build a new one - nothing wants reflections - while the tail fades. */
+void kapali_kurulum()
+{
+section("a rebuild with reflections off builds nothing");
+tga_engine_init_offline("out/39_kapali_kurulum.wav");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+int r0 = sound_reflection_rays;
+sound@ a = ton_cal(5, 6, -30);
+tga_render(20);
+check(hazir_bekle(a, 5000), "a covered by a run");
+tga_render(200);
+a.stop();
+sound_reflections = false;
+check(tga_sim_exists(), "the simulator lives on for the tail while reflections are off");
+sound_reflection_rays = (r0 == 512) ? 1024 : 512;
+check(!tga_sim_exists(), "the rebuild did not build a simulator again");
+check(tga_sim_source_objects() == 0 && tga_reflection_pool_size() == 0, "no source and no entry after it");
+tga_render(500);
+check(!tga_sim_exists(), "still none after the tail's time");
+sound_reflection_rays = r0;
+check(!tga_sim_exists(), "a second setter change with reflections off builds nothing either");
+a.close();
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
 /* THE POOL IS SIZED FROM THE CAP: cap + cap / 2 entries, and beyond that the
 oldest ring-out is evicted instead of a new effect being allocated. Cap 4:
 four loops hold the slots, and short tones nearer to the listener keep taking
@@ -601,6 +632,7 @@ sound_scene_reset();
 tga_engine_shutdown();
 
 yeniden_kurulum();
+kapali_kurulum();
 havuz_siniri();
 diegetik();
 calkalanma();

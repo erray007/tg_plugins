@@ -126,6 +126,28 @@ tga_render(50);
 check(sound_scene_box_count() == 1, "count 1 after removing extreme ids");
 s.close();
 
+section("absurd boxes");
+/* Huge finite coordinates must neither overflow the grid's cell product nor
+walk a cell loop of trillions: the box is accepted or refused, and either way
+the commit comes back fast. */
+sound@ ab = sound();
+ab.load(SES);
+ab.play_looped();
+float[] kocan = {1.0e13, 3.0e38};
+for (uint i = 0; i < kocan.length(); i++)
+{
+float e = kocan[i];
+timer tk;
+bool kabul = sound_scene_add_box(60 + i, -e, e, -e, e, -e, e, "brick");
+uint64 gk = tga_scene_generation();
+tga_render(50);
+check(tk.elapsed < 5000, "box of " + e + " committed fast (" + tk.elapsed + " ms, accepted " + kabul + ")");
+check(!kabul || tga_scene_generation() > gk, "box of " + e + " accepted and committed, or refused cleanly");
+sound_scene_remove_box(60 + i);
+}
+ab.close();
+tga_render(50);
+
 section("survives an engine restart");
 tga_engine_shutdown();
 check(sound_scene_box_count() == 1, "boxes kept across shutdown");

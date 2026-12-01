@@ -84,7 +84,14 @@ static std::vector<tga_scene_aabb> g_tga_scene_kutular;
 static std::unordered_map<long long, std::vector<int>> g_tga_scene_izgara;
 static std::vector<int> g_tga_scene_buyuk;
 
-static inline long long tga_scene_hucre(float v) { return (long long)std::floor(v / TGA_SCENE_HUCRE); }
+/* Clamped before the cast: a huge finite (or NaN) coordinate must not be an
+out-of-range float-to-integer conversion. */
+static inline long long tga_scene_hucre(float v) {
+	const float c = v / TGA_SCENE_HUCRE;
+	if (!(c > -1.0e12f)) return -1000000000000LL;
+	if (!(c < 1.0e12f)) return 1000000000000LL;
+	return (long long)std::floor(c);
+}
 static inline long long tga_scene_anahtar(long long ix, long long iy) {
 	return (ix << 32) ^ (iy & 0xffffffffLL);
 }
@@ -101,7 +108,10 @@ static void tga_scene_izgara_kur() {
 		g_tga_scene_kutular.push_back(tga_scene_aabb{b.minx, b.maxx, b.miny, b.maxy, b.minz, b.maxz});
 		const long long x0 = tga_scene_hucre(b.minx), x1 = tga_scene_hucre(b.maxx);
 		const long long y0 = tga_scene_hucre(b.miny), y1 = tga_scene_hucre(b.maxy);
-		if ((x1 - x0 + 1) * (y1 - y0 + 1) > TGA_SCENE_BUYUK) {
+		/* Each span against the limit first: the product of two huge spans would
+		overflow, and a cell loop over them would never end. */
+		const long long sx = x1 - x0 + 1, sy = y1 - y0 + 1;
+		if (sx > TGA_SCENE_BUYUK || sy > TGA_SCENE_BUYUK || sx * sy > TGA_SCENE_BUYUK) {
 			g_tga_scene_buyuk.push_back(i);
 			continue;
 		}
