@@ -39,6 +39,7 @@
 #endif
 #include "tga_phonon.h"
 #include "tga_space.h"
+#include "tga_sim.h"
 
 /* How many blocks took the pass-through branch.
  *
@@ -438,6 +439,28 @@ struct tga_biquad {
 		x2 = x1; x1 = x;
 		y2 = y1; y1 = y;
 		return y;
+	}
+
+	/* One block in place while the coefficients move linearly, sample by
+	sample, from eski's to this filter's own. Used only across a switch of the
+	direct mode (tga_dsp_state::okluzyon_kayan): a cutoff gliding down from
+	near Nyquist changes the coefficients most per block exactly there, and a
+	per-block step of them measured as a kink in 40b's toggle with script
+	occlusion. The hand chain never takes this path. */
+	void isle_kayarak(float* buf, unsigned int n, const tga_biquad& eski) {
+		if (n == 0) return;
+		const float inv = 1.0f / (float)n;
+		const float db0 = (b0 - eski.b0) * inv, db1 = (b1 - eski.b1) * inv, db2 = (b2 - eski.b2) * inv;
+		const float da1 = (a1 - eski.a1) * inv, da2 = (a2 - eski.a2) * inv;
+		float c0 = eski.b0, c1 = eski.b1, c2 = eski.b2, d1 = eski.a1, d2 = eski.a2;
+		for (unsigned int i = 0; i < n; i++) {
+			c0 += db0; c1 += db1; c2 += db2; d1 += da1; d2 += da2;
+			const float x = buf[i];
+			const float y = c0 * x + c1 * x1 + c2 * x2 - d1 * y1 - d2 * y2;
+			x2 = x1; x1 = x;
+			y2 = y1; y1 = y;
+			buf[i] = y;
+		}
 	}
 
 	/* Seeded from the signal, NOT zeroed.
@@ -886,9 +909,228 @@ struct tga_dsp_state {
 	per channel. */
 	tga_biquad okluzyon_r;
 
+	/* STEAM DIRECT PATH (tga_steam_adim): the 3-band gain being applied,
+	gliding per block toward the simulated one; whether the direct effect is
+	applying it at all (false = bypassed, the hand chain untouched); whether
+	simulated values have arrived since it started; blocks this DSP has
+	processed, so a sound's first blocks adopt their values instead of gliding
+	in from no occlusion. */
+	float steam_g[3] = {1.0f, 1.0f, 1.0f};
+	bool steam_acik = false;
+	bool steam_gecerli = false;
+	unsigned int bloklar = 0;
+	/* The script's occlusion gain across a mode switch (tga_el_okluzyon): the
+	gain in use while it glides, and whether it is gliding (false = the hand
+	chain reads occ_gain as it is). steam_son: the previous block's mode, so a
+	switch back to hand opens the script's lowpass from wide open rather than
+	at its target. */
+	float el_occ = 1.0f;
+	bool el_suzul = false;
+	bool steam_son = false;
+	/* The script's lowpass is moving because of the direct mode (held open
+	in steam, or gliding back to its cutoff after steam): its coefficients
+	are then interpolated per sample (tga_biquad::isle_kayarak) until the
+	glide has arrived. */
+	bool okluzyon_kayan = false;
+
 	tga_dsp_state() : binaural(nullptr), direct(nullptr),
 		mono_in{}, direct_out{}, stereo_out{}, frame(0), sessiz_blok(0) {}
 };
+
+/* ---- STEAM DIRECT PATH, the sound's half ----
+ *
+ * king_phonon_propagation = true (tga_sim.h, THE STEAM DIRECT PATH). The
+ * distance gain stays tg_audio's; the script's occlusion is ignored; Steam
+ * Audio's occlusion, transmission and air absorption become one 3-band gain,
+ *     g[b] = air[b] * (occ + (1 - occ) * transmission[b])
+ * - Steam Audio's own direct-effect formula - applied by the sound's
+ * iplDirectEffect as its air-absorption EQ (the effect normalises the bands
+ * and interpolates EQ and gain across the frame).
+ *
+ * SMOOTHED PER BLOCK. The applied gain glides toward the target by the
+ * occlusion glide (sound_occlusion_glide, 0.08 of the gap per block, ~130 ms),
+ * so a door closing or a toggle of the mode never steps. A sound's first
+ * block takes its values as they are instead - primed at attach, before the
+ * channel is unpaused (tga_sim.h, THE PRIME) - so a one-shot behind a wall
+ * starts behind it rather than gliding in. Should the prime have had nothing
+ * to give (no committed scene yet), the first values to arrive within
+ * TGA_STEAM_BASLANGIC blocks are still adopted as they are.
+ *
+ * BYPASSED IN HAND MODE. Once the mode is hand and the glide is back at 1 on
+ * every band, the effect is not applied at all and the chain is exactly the
+ * hand chain - bit-identical to the build before steam existed.
+ *
+ * AIR ABSORPTION is computed here from the distance (scaled to metres by
+ * sound_scene_scale) with Steam Audio's default model, which needs no
+ * simulator - so steam with no scene still has it, and only it.
+ * tga_air_absorption_error pins the coefficients against
+ * iplAirAbsorptionCalculate. */
+static const float TGA_HAVA_KATSAYI[3] = {0.0002f, 0.0017f, 0.0182f};
+static const unsigned int TGA_STEAM_BASLANGIC = 8;
+
+static inline void tga_hava_emilimi(float d, float* g) {
+	for (int b = 0; b < 3; b++) g[b] = expf(-TGA_HAVA_KATSAYI[b] * d);
+}
+
+static double tga_air_absorption_error() {
+	if (!g_tga_ipl) return 1.0;
+	IPLAirAbsorptionModel m{};
+	m.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
+	double en = 0.0;
+	const float mesafe[6] = {0.0f, 1.0f, 5.0f, 20.0f, 100.0f, 400.0f};
+	for (int i = 0; i < 6; i++) {
+		float ipl[3] = {0, 0, 0}, biz[3];
+		iplAirAbsorptionCalculate(g_tga_ipl, IPLVector3{0.0f, mesafe[i], 0.0f}, IPLVector3{0.0f, 0.0f, 0.0f}, &m, ipl);
+		tga_hava_emilimi(mesafe[i], biz);
+		for (int b = 0; b < 3; b++) {
+			const double f = std::fabs((double)ipl[b] - (double)biz[b]);
+			if (f > en) en = f;
+		}
+	}
+	return en;
+}
+
+/* One block of the steam state. Returns whether the effect applies a gain
+this block (g filled), and sets yeni when it starts applying it this block -
+the caller resets the effect's EQ state then, unless the effect also carries
+the distance gain (gain mode EFEKT), whose interpolation a reset would cut. */
+static inline bool tga_steam_adim(tga_dsp_state* st, bool steam, float* g, bool& yeni) {
+	yeni = false;
+	st->bloklar++;
+	float t[3] = {1.0f, 1.0f, 1.0f};
+	bool gecerli = false;
+	if (steam && st->space) {
+		const float dx = st->space->x.load(std::memory_order_relaxed) - g_tga_lx.load(std::memory_order_relaxed);
+		const float dy = st->space->y.load(std::memory_order_relaxed) - g_tga_ly.load(std::memory_order_relaxed);
+		const float dz = st->space->z.load(std::memory_order_relaxed) - g_tga_lz.load(std::memory_order_relaxed);
+		const float d = sqrtf(dx * dx + dy * dy + dz * dz) * g_tga_sim_scale.load(std::memory_order_relaxed);
+		if (std::isfinite(d)) tga_hava_emilimi(d, t);
+		if (st->space->steam_ok.load(std::memory_order_acquire)) {
+			float occ = st->space->steam_occ.load(std::memory_order_relaxed);
+			const float tr[3] = {st->space->steam_tr0.load(std::memory_order_relaxed),
+				st->space->steam_tr1.load(std::memory_order_relaxed),
+				st->space->steam_tr2.load(std::memory_order_relaxed)};
+			occ = occ < 0.0f ? 0.0f : (occ > 1.0f ? 1.0f : occ);
+			for (int b = 0; b < 3; b++) {
+				float v = tr[b] < 0.0f ? 0.0f : (tr[b] > 1.0f ? 1.0f : tr[b]);
+				t[b] *= occ + (1.0f - occ) * v;
+			}
+			gecerli = true;
+		}
+	}
+	const bool basta = st->bloklar <= TGA_STEAM_BASLANGIC;
+	if (!st->steam_acik) {
+		if (!steam) return false;
+		st->steam_acik = true;
+		st->steam_gecerli = gecerli;
+		yeni = true;
+		for (int b = 0; b < 3; b++) st->steam_g[b] = basta ? t[b] : 1.0f;
+	} else if (gecerli && !st->steam_gecerli && basta) {
+		/* The first simulated values for a sound that just started. */
+		st->steam_gecerli = true;
+		for (int b = 0; b < 3; b++) st->steam_g[b] = t[b];
+	} else {
+		if (gecerli) st->steam_gecerli = true;
+		const float k = g_tga_occ_glide.load(std::memory_order_relaxed);
+		bool bir = true;
+		for (int b = 0; b < 3; b++) {
+			st->steam_g[b] += (t[b] - st->steam_g[b]) * k;
+			if (std::fabs(st->steam_g[b] - 1.0f) > 1e-3f) bir = false;
+		}
+		if (!steam && bir) {
+			/* Back at 1 in hand mode: hand chain from the next sample on. */
+			st->steam_acik = false;
+			st->steam_gecerli = false;
+			for (int b = 0; b < 3; b++) st->steam_g[b] = 1.0f;
+			return false;
+		}
+	}
+	for (int b = 0; b < 3; b++) g[b] = st->steam_g[b];
+	return true;
+}
+
+/* Applies the steam gain in place (the direct effect may run in place). */
+static inline void tga_steam_uygula(tga_dsp_state* st, IPLAudioBuffer* buf, const float* g, bool yeni) {
+	if (yeni) iplDirectEffectReset(st->direct);
+	IPLDirectEffectParams dp{};
+	dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION;
+	for (int b = 0; b < 3; b++) dp.airAbsorption[b] = g[b];
+	iplDirectEffectApply(st->direct, &dp, buf, buf);
+}
+
+/* STEAM IS DIEGETIC, like reflections (tga_sim_diegetik): only a sound whose
+root bus is the diegetic bus or one of its children takes the steam path. A
+positioned interface or music sound keeps the hand chain - the script's own
+occlusion, if any - in either mode. The bus is read live, so a sound moved
+off a diegetic bus glides out of steam like a mode toggle. */
+static inline bool tga_steam_bu_ses(const tga_dsp_state* st) {
+	return g_tga_steam_direct.load(std::memory_order_relaxed) && st->space
+		&& tga_sim_diegetik(st->space->bus.load(std::memory_order_relaxed));
+}
+
+/* THE SCRIPT'S OCCLUSION GAIN for this block. Hand applies occ_gain, steam
+ignores it; across a switch the gain glides by the occlusion glide instead of
+stepping in one block. In hand mode with no switch in progress it is occ_gain
+itself, so the hand chain stays bit-identical. A sound's first block takes its
+mode's value as it is. Call after tga_steam_adim (bloklar counted). */
+static inline float tga_el_okluzyon(tga_dsp_state* st, bool steam) {
+	const float occ = st->space->occ_gain.load(std::memory_order_relaxed);
+	if (!steam && !st->el_suzul) return occ;
+	const float hedef = steam ? 1.0f : occ;
+	if (!st->el_suzul) {
+		st->el_suzul = true;
+		st->el_occ = st->bloklar <= 1 ? hedef : occ;
+	}
+	st->el_occ += (hedef - st->el_occ) * g_tga_occ_glide.load(std::memory_order_relaxed);
+	if (!steam && std::fabs(st->el_occ - occ) <= 1e-3f) {
+		st->el_suzul = false;
+		return occ;
+	}
+	return st->el_occ;
+}
+
+/* ---- REFLECTIONS, the sound's half: feeding its pool entry ----
+ *
+ * A sound that holds a reflection slot owns a pool entry (tga_sim.h). All its
+ * DSP does is push (L+R)/2 of its input - the average of the callback's
+ * channels, which for a mono file is exactly the mono chain's downmix - into
+ * the entry's ring, taken BEFORE distance and occlusion: the simulated
+ * reflections already carry the propagation loss of every path, and the dry
+ * path's distance curve is tg_audio's own. The entry is rendered by the
+ * world DSP (tga_refl_dunya), which is why the reflections outlive the sound:
+ * a one-shot that ends, or a stop(), takes the channel and this DSP away but
+ * not the entry, which rings out on its own.
+ *
+ * The sound's own output is never touched here, so with reflections off it is
+ * bit-identical to the build before reflections existed. sessiz: the source is
+ * out of range, and the world DSP ramps its input out. A full ring drops
+ * samples rather than blocking (it only fills if the world DSP stops). */
+static inline void tga_refl_besle(tga_dsp_state* st, const float* inbuffer, int inchannels,
+	unsigned int length, bool sessiz) {
+	if (!st->space || !inbuffer) return;
+	/* The index is read AFTER counting in, so a game thread that unhooked
+	this sound (index cleared, then tga_sim_quiesce_besle) either sees this
+	feed counted in and waits for it, or this feed sees the cleared index. */
+	if (!tga_sim_besle_enter()) return;
+	const int gi = st->space->refl_giris.load(std::memory_order_seq_cst);
+	if (gi < 0 || gi >= TGA_REFL_HAVUZ) { tga_sim_besle_leave(); return; }
+	tga_refl_giris* e = g_tga_havuz[gi].load(std::memory_order_seq_cst);
+	if (e && e->durum.load(std::memory_order_acquire) == 1 && !e->kesildi.load(std::memory_order_relaxed)) {
+		e->sessiz.store(sessiz, std::memory_order_relaxed);
+		const int ic = (inchannels > 0) ? inchannels : 1;
+		const float inv = 1.0f / (float)ic;
+		unsigned int w = e->yaz.load(std::memory_order_relaxed);
+		const unsigned int r = e->oku.load(std::memory_order_acquire);
+		for (unsigned int i = 0; i < length && w - r < TGA_REFL_HALKA; i++, w++) {
+			const float* s = inbuffer + (size_t)i * ic;
+			float acc = 0.0f;
+			for (int c = 0; c < ic; c++) acc += s[c];
+			e->halka[w & (TGA_REFL_HALKA - 1)] = acc * inv;
+		}
+		e->yaz.store(w, std::memory_order_release);
+	}
+	tga_sim_besle_leave();
+}
 
 static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
 	{
@@ -976,9 +1218,15 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 	was created for two channels; the flat modes multiply each channel with
 	the same gain, and RAMPA ramps both from one shared start point so the
 	image cannot tilt mid-block. */
+	/* STEAM: the script's occlusion (gain and cutoff) is ignored and Steam
+	Audio's 3-band gain applies after the distance, same as the mono chain. */
+	const bool steam = tga_steam_bu_ses(st);
+	float sg[3];
+	bool syeni = false;
+	const bool sa = tga_steam_adim(st, steam, sg, syeni);
 	const float att = tga_attenuation_for(sx, sy, sz,
 		st->space ? st->space->volume_step.load(std::memory_order_relaxed) : 1.0f)
-		* (st->space ? st->space->occ_gain.load(std::memory_order_relaxed) : 1.0f);
+		* (st->space ? tga_el_okluzyon(st, steam) : 1.0f);
 	const int kmod = g_tga_gain_mode.load(std::memory_order_relaxed);
 	float* zl = st->direct_out.data[0];
 	float* zr = st->direct_out.data[1];
@@ -986,6 +1234,10 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 		IPLDirectEffectParams dp{};
 		dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
 		dp.distanceAttenuation = att;
+		if (sa) {
+			dp.flags = IPLDirectEffectFlags(dp.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION);
+			for (int b = 0; b < 3; b++) dp.airAbsorption[b] = sg[b];
+		}
 		iplDirectEffectApply(st->direct, &dp, &st->mono_in, &st->direct_out);
 	} else if (kmod == TGA_KAZANC_DUZ) {
 		for (unsigned int i = 0; i < length; i++) {
@@ -1006,38 +1258,59 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 		}
 		st->son_att = att;
 	}
+	if (sa && kmod != TGA_KAZANC_EFEKT) tga_steam_uygula(st, &st->direct_out, sg, syeni);
 
 	/* OCCLUSION: the mono chain's glide, computed once, driving two filters
 	with identical coefficients. Each filter is seeded from its own channel's
-	first sample, for the reason tga_biquad::tohumla gives. */
+	first sample, for the reason tga_biquad::tohumla gives. In steam mode the
+	target is "none", so a filter still open glides out and lets go; back in
+	hand mode it glides in from wide open. */
 	if (st->space) {
-		const float hedef = st->space->occ_cutoff.load(std::memory_order_relaxed);
+		const float hedef = steam ? 0.0f : st->space->occ_cutoff.load(std::memory_order_relaxed);
 		if (!(hedef <= 0.0f && !st->okluzyon_acik)) {
+			if (steam || st->steam_son) st->okluzyon_kayan = true;
+			bool yeni = false;
 			if (!st->okluzyon_acik) {
-				st->okluzyon_simdi = hedef;
+				st->okluzyon_simdi = st->steam_son ? (float)g_tga_rate * 0.45f : hedef;
 				st->okluzyon.tohumla(zl[0]);
 				st->okluzyon_r.tohumla(zr[0]);
 				st->okluzyon_acik = true;
+				yeni = true;
 			} else if (hedef <= 0.0f) {
 				const float serbest = (float)g_tga_rate * 0.45f;
 				st->okluzyon_simdi += (serbest - st->okluzyon_simdi)
 					* g_tga_occ_glide.load(std::memory_order_relaxed);
-				if (st->okluzyon_simdi >= serbest * 0.98f) st->okluzyon_acik = false;
+				/* Held wide open in steam mode while a script cutoff is set,
+				as in the mono chain. */
+				if (st->okluzyon_simdi >= serbest * 0.98f
+					&& !(steam && st->space->occ_cutoff.load(std::memory_order_relaxed) > 0.0f))
+					st->okluzyon_acik = false;
 			} else {
 				st->okluzyon_simdi += (hedef - st->okluzyon_simdi)
 					* g_tga_occ_glide.load(std::memory_order_relaxed);
+				if (!steam && std::fabs(hedef - st->okluzyon_simdi) <= 0.01f * hedef) st->okluzyon_kayan = false;
 			}
 			if (st->okluzyon_acik) {
 				const float q = g_tga_occ_q.load(std::memory_order_relaxed);
+				const tga_biquad eski = st->okluzyon;
 				st->okluzyon.kur(st->okluzyon_simdi, q, (float)g_tga_rate);
 				st->okluzyon_r.kur(st->okluzyon_simdi, q, (float)g_tga_rate);
-				for (unsigned int i = 0; i < length; i++) {
-					zl[i] = st->okluzyon.isle(zl[i]);
-					zr[i] = st->okluzyon_r.isle(zr[i]);
+				if (st->okluzyon_kayan && !yeni) {
+					/* Both filters share their coefficients, so L's old ones are R's. */
+					st->okluzyon.isle_kayarak(zl, length, eski);
+					st->okluzyon_r.isle_kayarak(zr, length, eski);
+				} else {
+					for (unsigned int i = 0; i < length; i++) {
+						zl[i] = st->okluzyon.isle(zl[i]);
+						zr[i] = st->okluzyon_r.isle(zr[i]);
+					}
 				}
+			} else {
+				st->okluzyon_kayan = false;
 			}
 		}
 	}
+	st->steam_son = steam;
 
 	const float karisim = tga_blend_for(sx, sy, sz,
 		st->space ? st->space->pan_step.load(std::memory_order_relaxed) : 1.0f);
@@ -1086,6 +1359,9 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 	}
 	return FMOD_OK;
 }
+
+static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
+	float* outbuffer, unsigned int length, int inchannels);
 
 static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	float* inbuffer, float* outbuffer, unsigned int length,
@@ -1161,7 +1437,11 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	The effects are reset on the way OUT, not on the way back in: a binaural
 	effect holds the tail of whatever it last processed, and a skipped stretch
 	would otherwise emit that stale tail the moment the source became audible
-	again. 08b_out_of_range pins exactly that transition. */
+	again. 08b_out_of_range pins exactly that transition.
+
+	REFLECTIONS still get the block (tga_refl_besle, marked out of range): the
+	world DSP needs a continuous input to ramp out of and ring out from. */
+	bool sessiz = false;
 	if (st->space && st->space->positioned.load(std::memory_order_relaxed)) {
 		const float att = tga_attenuation_for(
 			st->space->x.load(std::memory_order_relaxed),
@@ -1191,6 +1471,7 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 			After the wait the convolution is skipped and the output is the
 			same digital silence the chain was producing anyway - at a ninth of
 			the cost, measured. */
+			sessiz = true;
 			if (st->sessiz_blok < tga_lutuf_blok()) {
 				st->sessiz_blok++;
 			} else {
@@ -1199,22 +1480,29 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 					outbuffer[i * 2 + 1] = 0.0f;
 				}
 				g_tga_skipped.fetch_add(1, std::memory_order_relaxed);
+				tga_refl_besle(st, inbuffer, inchannels, length, true);
 				return FMOD_OK;
 			}
 		} else {
 			st->sessiz_blok = 0;
 		}
 	}
+	tga_refl_besle(st, inbuffer, inchannels, length, sessiz);
 
-	/* Stereo source files leave here for their own chain; everything below
-	this line is the mono chain, unchanged. The flag comes from the file, not
-	from inchannels - that is 2 for mono files too (see tga_dsp_init_desc) -
-	and a stereo state must never reach the code below, whose buffers it
-	built with two channels. */
+	/* Stereo source files take their own chain, mono files the mono chain.
+	The flag comes from the file, not from inchannels - that is 2 for mono
+	files too (see tga_dsp_init_desc) - and a stereo state must never reach the
+	mono chain, whose buffers it built with two channels. */
 	if (st->stereo) {
 		return tga_dsp_stereo_isle(st, inbuffer, outbuffer, length, inchannels);
 	}
+	return tga_dsp_mono_isle(st, inbuffer, outbuffer, length, inchannels);
+}
 
+/* The mono chain, moved out of tga_dsp_read_cb unchanged. Same guarantees as
+tga_dsp_stereo_isle. */
+static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
+	float* outbuffer, unsigned int length, int inchannels) {
 	/* Downmix to mono. */
 	const float inv = (inchannels > 0) ? (1.0f / (float)inchannels) : 1.0f;
 	for (unsigned int i = 0; i < length; i++) {
@@ -1248,21 +1536,30 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	gain can interpolate it across the frame. 08_distance measures that
 	rather than trusting it. */
 	IPLAudioBuffer* zincir = &st->mono_in;
+	/* STEAM (tga_steam_adim): the script's occlusion is ignored, Steam
+	Audio's 3-band gain applies after the distance. */
+	const bool steam = tga_steam_bu_ses(st);
 	if (st->direct && st->space && st->direct_out.data) {
+		float sg[3];
+		bool syeni = false;
+		const bool sa = tga_steam_adim(st, steam, sg, syeni);
 		const float att = tga_attenuation_for(
 			st->space->x.load(std::memory_order_relaxed),
 			st->space->y.load(std::memory_order_relaxed),
 			st->space->z.load(std::memory_order_relaxed),
 			st->space->volume_step.load(std::memory_order_relaxed))
-			* st->space->occ_gain.load(std::memory_order_relaxed);
+			* tga_el_okluzyon(st, steam);
 		IPLDirectEffectParams dp{};
-		/* Only distance in this phase. Occlusion, air absorption and
-		transmission arrive with the geometry layer. */
+		/* Distance always; in steam mode the 3-band gain rides along. */
 		dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYDISTANCEATTENUATION;
 		dp.distanceAttenuation = att;
 		st->direct_out.numSamples = (int)length;
 		const int kmod = g_tga_gain_mode.load(std::memory_order_relaxed);
 		if (kmod == TGA_KAZANC_EFEKT) {
+			if (sa) {
+				dp.flags = IPLDirectEffectFlags(dp.flags | IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION);
+				for (int b = 0; b < 3; b++) dp.airAbsorption[b] = sg[b];
+			}
 			iplDirectEffectApply(st->direct, &dp, &st->mono_in, &st->direct_out);
 		} else if (kmod == TGA_KAZANC_DUZ) {
 			/* Flat, no interpolation: legacy's method, and the one that
@@ -1289,6 +1586,7 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 			}
 			st->son_att = att;
 		}
+		if (sa && kmod != TGA_KAZANC_EFEKT) tga_steam_uygula(st, &st->direct_out, sg, syeni);
 		zincir = &st->direct_out;
 	}
 
@@ -1303,42 +1601,65 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 	nothing moves, so the sweep froze and then crept on with every step the
 	player took. */
 	if (st->space && zincir->data && zincir->data[0]) {
-		const float hedef = st->space->occ_cutoff.load(std::memory_order_relaxed);
+		/* Steam mode: no script cutoff; an open filter glides out. */
+		const float hedef = steam ? 0.0f : st->space->occ_cutoff.load(std::memory_order_relaxed);
 		if (hedef <= 0.0f && !st->okluzyon_acik) {
 			/* Nothing to do and nothing to carry: the common case, and it costs
 			one comparison. */
 		} else {
+			/* A move caused by the direct mode interpolates its coefficients
+			per sample (okluzyon_kayan); the hand chain's own never does. */
+			if (steam || st->steam_son) st->okluzyon_kayan = true;
+			bool yeni = false;
 			if (!st->okluzyon_acik) {
 				/* First block of occlusion: start AT the target rather than
 				gliding down from silence-wide, which would be an envelope the
-				sound does not have. */
-				st->okluzyon_simdi = hedef;
+				sound does not have - unless the previous block was steam: then
+				the sound was audibly unfiltered, and the switch back to the
+				script's occlusion glides in from wide open like any change. */
+				st->okluzyon_simdi = st->steam_son ? (float)g_tga_rate * 0.45f : hedef;
 				/* Seeded from the first sample of this block so the filter
 				starts continuous with the waveform; zeroing it here measured
 				5.21 against the signal's own slope. */
 				st->okluzyon.tohumla(zincir->data[0][0]);
 				st->okluzyon_acik = true;
+				yeni = true;
 			} else if (hedef <= 0.0f) {
 				/* Leaving occlusion: glide back up and only then let go, so the
-				release is as smooth as the onset. */
+				release is as smooth as the onset. In steam mode with a script
+				cutoff still set the filter is NOT let go: it waits wide open,
+				so a switch back to hand glides down from where it is rather
+				than restarting a filter mid-waveform (a seeded restart
+				measured as a kink in 40b's toggle with script occlusion). */
 				const float serbest = (float)g_tga_rate * 0.45f;
 				st->okluzyon_simdi += (serbest - st->okluzyon_simdi)
 					* g_tga_occ_glide.load(std::memory_order_relaxed);
-				if (st->okluzyon_simdi >= serbest * 0.98f) st->okluzyon_acik = false;
+				if (st->okluzyon_simdi >= serbest * 0.98f
+					&& !(steam && st->space->occ_cutoff.load(std::memory_order_relaxed) > 0.0f))
+					st->okluzyon_acik = false;
 			} else {
 				st->okluzyon_simdi += (hedef - st->okluzyon_simdi)
 					* g_tga_occ_glide.load(std::memory_order_relaxed);
+				if (!steam && std::fabs(hedef - st->okluzyon_simdi) <= 0.01f * hedef) st->okluzyon_kayan = false;
 			}
 			if (st->okluzyon_acik) {
+				const tga_biquad eski = st->okluzyon;
 				st->okluzyon.kur(st->okluzyon_simdi,
 					g_tga_occ_q.load(std::memory_order_relaxed), (float)g_tga_rate);
 				float* kanal = zincir->data[0];
-				for (unsigned int i = 0; i < length; i++) {
-					kanal[i] = st->okluzyon.isle(kanal[i]);
+				if (st->okluzyon_kayan && !yeni) {
+					st->okluzyon.isle_kayarak(kanal, length, eski);
+				} else {
+					for (unsigned int i = 0; i < length; i++) {
+						kanal[i] = st->okluzyon.isle(kanal[i]);
+					}
 				}
+			} else {
+				st->okluzyon_kayan = false;
 			}
 		}
 	}
+	st->steam_son = steam;
 
 	/* The near-field blend is needed by BOTH paths, so it is computed once
 	here rather than inside the binaural parameters. */
@@ -1469,6 +1790,352 @@ static unsigned int tga_kismi_son() { return g_tga_kismi_son.load(std::memory_or
 static unsigned int tga_kismi_onceki() { return g_tga_kismi_onceki.load(std::memory_order_relaxed); }
 static int tga_son_kare() { return g_tga_son_kare.load(std::memory_order_relaxed); }
 
+/* ---- REFLECTIONS, the world's half: every entry, one decode ----
+ *
+ * Runs inside the medium DSP on the diegetic bus, so after every sound's DSP
+ * has pushed its block (FMOD pulls the children first) and before the
+ * medium filter - water muffles the reflections too.
+ *
+ * ONE DECODE FOR EVERYTHING. Each active pool entry's effect turns its input
+ * into an order-2 field in world coordinates; the fields are summed (directly,
+ * or by Steam Audio's reflection mixer for convolution) and decoded ONCE with
+ * the listener's frame - binaural, or panning on the HRTF-off path. Decoding
+ * is linear, so this equals a decode per sound at 1/N the cost.
+ *
+ * A FRAME FIFO, ONE FRAME OF LATENCY. Steam Audio works in whole frames and
+ * FMOD splits blocks (480 + 32 measured), so the output is read from the
+ * previous frame's result at the same position: every block length works,
+ * and the reflected path is one frame (~10.7 ms) late - inaudible against
+ * reflections that are themselves delayed by their path.
+ *
+ * RAMPS. An entry's input ramps over 25 ms whenever it starts or stops being
+ * fed (switched on or off, slot gained or lost, out of range, sound ended).
+ * The script gain ramps across each frame, and a teardown asks for a 25 ms
+ * fade of the whole output first (tga_sim_teardown).
+ *
+ * NO FRESH SIMULATION. An entry whose sound has let go, or whose slot's
+ * outputs belong to an earlier assignment, rings out with the LAST parameters
+ * it had. Not iplReflectionEffectGetTail: MEASURED in the first version, mixed
+ * with Apply it left a step at every frame boundary of the ring-out. For
+ * convolution and hybrid the parameters point at the slot source's IR, which
+ * stays put while the slot is free (an unowned source is not simulated) and
+ * is kept alive TGA_SIM_BOS_SURE after; when ANOTHER sound takes the slot its
+ * runs rewrite that IR, so such an entry fades out over 25 ms instead.
+ * Parametric parameters are plain numbers and ring out regardless.
+ *
+ * IDLE. With no active entry and every tail done, this returns false without
+ * touching the output - which is what keeps the output with reflections off
+ * bit-identical to the build before them. With no simulator that costs a
+ * counted enter (two seq_cst read-modify-writes and a load); with one, the
+ * epoch and pool-count loads on top. Nothing per sound. */
+static std::atomic<unsigned long long> g_tga_refl_blok{0};
+static double tga_reflection_blocks() { return (double)g_tga_refl_blok.load(std::memory_order_relaxed); }
+/* What the reflection frames cost on the mixer thread, measured where they
+run: total nanoseconds and frames since the last reset. */
+static std::atomic<unsigned long long> g_tga_refl_ns{0};
+static std::atomic<unsigned long long> g_tga_refl_kareler{0};
+static double tga_reflection_frame_us() {
+	const unsigned long long n = g_tga_refl_kareler.load(std::memory_order_relaxed);
+	return n ? (double)g_tga_refl_ns.load(std::memory_order_relaxed) / 1000.0 / (double)n : 0.0;
+}
+static void tga_reflection_cost_reset() {
+	g_tga_refl_ns.store(0, std::memory_order_relaxed);
+	g_tga_refl_kareler.store(0, std::memory_order_relaxed);
+}
+
+static const unsigned int TGA_REFL_BLOK_MAX = 8192;
+struct tga_refl_dunya_durum {
+	unsigned int devir = ~0u;
+	int pos = 0;
+	bool aktif = false;
+	int bitis = 0;
+	float cikis = 0.0f;
+	float sondur = 1.0f;
+	bool mixer_kuyruk = false;
+	int mixer_bos = 0;
+	float wl[TGA_REFL_BLOK_MAX];
+	float wr[TGA_REFL_BLOK_MAX];
+};
+static tga_refl_dunya_durum g_tga_refl_dunya;
+
+/* One frame: every active entry, the mixer, the decode, the gains. */
+static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
+	const int frame = tga_phonon_frame_size();
+	const int rate = tga_phonon_sample_rate();
+	const float rampa = 1.0f / (0.025f * (float)rate);
+	const int tip = g_tga_sim_built_type.load(std::memory_order_relaxed);
+	const bool ir_tipi = tip != IPL_REFLECTIONEFFECTTYPE_PARAMETRIC;
+	const int ir_tam = (int)ceilf(g_tga_sim_built_duration.load(std::memory_order_relaxed) * (float)rate);
+	for (int c = 0; c < 9; c++) {
+		float* t = g_tga_refl_toplam.data[c];
+		for (int k = 0; k < frame; k++) t[k] = 0.0f;
+	}
+	g_tga_refl_toplam.numSamples = frame;
+	bool mixer_yazildi = false;
+	int aktif = 0;
+	for (int gi = 0; gi < TGA_REFL_HAVUZ; gi++) {
+		tga_refl_giris* e = g_tga_havuz[gi].load(std::memory_order_seq_cst);
+		if (!e || e->durum.load(std::memory_order_acquire) != 1) continue;
+		aktif++;
+		/* The block the sound pushed. Short at the START: silence first, so
+		the signal begins continuously. Short later (the sound ended or
+		starved): the samples first and silence after - the other way round
+		would shift what is left in time. Long (the world DSP missed frames):
+		skip to the newest frame, so the latency stays bounded. */
+		const unsigned int w = e->yaz.load(std::memory_order_acquire);
+		unsigned int r = e->oku.load(std::memory_order_relaxed);
+		unsigned int var = w - r;
+		if (var > (unsigned int)frame * 2) { r = w - (unsigned int)frame; var = (unsigned int)frame; }
+		const unsigned int n = var < (unsigned int)frame ? var : (unsigned int)frame;
+		const unsigned int bos = (unsigned int)frame - n;
+		float* in = e->in.data[0];
+		const unsigned int bas = e->basladi ? 0u : bos;
+		for (unsigned int k = 0; k < (unsigned int)frame; k++) in[k] = 0.0f;
+		for (unsigned int k = 0; k < n; k++) in[bas + k] = e->halka[(r + k) & (TGA_REFL_HALKA - 1)];
+		if (n > 0) e->basladi = true;
+		e->oku.store(r + n, std::memory_order_release);
+		e->in.numSamples = frame;
+		e->amb.numSamples = frame;
+
+		const bool sahipsiz = e->sahipsiz.load(std::memory_order_acquire);
+		tga_space_snapshot* sp = e->sp.load(std::memory_order_relaxed);
+		IPLReflectionEffectParams p{};
+		bool taze = false;
+		int slot = -1;
+		if (!sahipsiz && sp) {
+			slot = sp->refl_slot.load(std::memory_order_relaxed);
+			taze = tga_sim_slot_params(slot, p);
+		}
+		float solma_hedef = 1.0f;
+		if (taze) {
+			e->son = p;
+			e->son_var = true;
+			e->son_slot = slot;
+			e->son_nesil = g_tga_src_nesil[slot].load(std::memory_order_seq_cst);
+		} else {
+			if (!e->son_var) {
+				/* Never simulated: nothing to render, and nothing to ring out. */
+				if (sahipsiz) e->durum.store(2, std::memory_order_release);
+				continue;
+			}
+			if (ir_tipi) {
+				if (g_tga_src_nesil[e->son_slot].load(std::memory_order_seq_cst) != e->son_nesil) {
+					e->durum.store(2, std::memory_order_release);
+					continue;
+				}
+				if (g_tga_slot_on[e->son_slot].load(std::memory_order_relaxed) && (sahipsiz || slot != e->son_slot))
+					solma_hedef = 0.0f;
+			}
+			p = e->son;
+		}
+		/* Evicted to make room (tga_refl_havuz_tahliye): fade out and go. */
+		if (e->atil.load(std::memory_order_acquire)) solma_hedef = 0.0f;
+		const float hedef = (taze && !sahipsiz && !e->sessiz.load(std::memory_order_relaxed)) ? 1.0f : 0.0f;
+		/* Out of range and rung out, but still the sound's: nothing to do
+		until it comes back. */
+		if (!sahipsiz && hedef <= 0.0f && e->kazanc <= 0.0f && e->bitis >= 2) continue;
+		const bool mix = g_tga_refl_mixer && solma_hedef >= 1.0f && e->solma >= 1.0f;
+		/* The sound's bus volume x duck, ramped across the frame from what the
+		last frame used. Applied to the entry's output; through the mixer the
+		output is not visible here, so there it scales the input instead (a
+		change then reaches the tail only as new input arrives). */
+		const float bus_hedef = tga_refl_bus_kazanci(sp ? sp->bus.load(std::memory_order_relaxed) : 1);
+		const float bus_bas = (e->bus_g < 0.0f) ? bus_hedef : e->bus_g;
+		const float bus_adim = (bus_hedef - bus_bas) / (float)frame;
+		e->bus_g = bus_hedef;
+		float g = e->kazanc;
+		float bg = bus_bas;
+		for (int k = 0; k < frame; k++) {
+			if (g < hedef) { g += rampa; if (g > hedef) g = hedef; }
+			else if (g > hedef) { g -= rampa; if (g < hedef) g = hedef; }
+			bg += bus_adim;
+			in[k] *= mix ? g * bg : g;
+		}
+		e->kazanc = g;
+		/* Ramped out: the sound may stop feeding (the game thread unhooks it). */
+		if (sahipsiz && g <= 0.0f) e->kesildi.store(true, std::memory_order_release);
+		/* A parametric reverb carries no direction, so it runs as one channel
+		(the omni W of the field) - measured about 10% cheaper on the mixer
+		than nine channels of the same reverb. */
+		const int kanal = (tip == IPL_REFLECTIONEFFECTTYPE_PARAMETRIC) ? 1 : 9;
+		p.type = (IPLReflectionEffectType)tip;
+		p.numChannels = kanal;
+		if (tip == IPL_REFLECTIONEFFECTTYPE_CONVOLUTION) p.irSize = (ir_tam > 0 && ir_tam < e->ir_boy) ? ir_tam : e->ir_boy;
+		else if (tip == IPL_REFLECTIONEFFECTTYPE_HYBRID) p.irSize = e->ir_boy;
+		IPLAudioBuffer cikan = e->amb;
+		cikan.numChannels = kanal;
+		const IPLAudioEffectState s = iplReflectionEffectApply(e->fx, &p, &e->in, &cikan, mix ? g_tga_refl_mixer : nullptr);
+		g_tga_refl_blok.fetch_add(1, std::memory_order_relaxed);
+		float tepe = 1.0f;
+		if (mix) {
+			mixer_yazildi = true;
+		} else {
+			float f0 = e->solma, f = f0;
+			tepe = 0.0f;
+			for (int c = 0; c < kanal; c++) {
+				const float* a = e->amb.data[c];
+				float* t = g_tga_refl_toplam.data[c];
+				f = f0;
+				float b = bus_bas;
+				for (int k = 0; k < frame; k++) {
+					if (f < solma_hedef) { f += rampa; if (f > solma_hedef) f = solma_hedef; }
+					else if (f > solma_hedef) { f -= rampa; if (f < solma_hedef) f = solma_hedef; }
+					b += bus_adim;
+					t[k] += a[k] * f * b;
+					const float m = a[k] < 0.0f ? -a[k] : a[k];
+					if (m > tepe) tepe = m;
+				}
+			}
+			e->solma = f;
+		}
+		/* RUNG OUT, with no input, when any of these says so for two frames:
+		the effect reports TAILCOMPLETE; its output is below -100 dBFS (under
+		the last bit of a 16-bit output) - the parametric and hybrid effects
+		were MEASURED reporting a tail long after that; or, for convolution,
+		the silence has lasted a whole IR plus a frame, after which a
+		convolution has nothing left by definition - through the mixer the
+		effect was MEASURED never reporting TAILCOMPLETE and its output is not
+		visible here. */
+		if (hedef <= 0.0f && e->kazanc <= 0.0f) e->sessiz_ornek += frame;
+		else e->sessiz_ornek = 0;
+		const bool ir_bitti = tip == IPL_REFLECTIONEFFECTTYPE_CONVOLUTION && e->sessiz_ornek >= e->ir_boy + frame;
+		if (solma_hedef <= 0.0f && e->solma <= 0.0f) e->bitis = 2;
+		else if (hedef <= 0.0f && e->kazanc <= 0.0f
+			&& (s == IPL_AUDIOEFFECTSTATE_TAILCOMPLETE || tepe < 1e-5f || ir_bitti)) e->bitis++;
+		else e->bitis = 0;
+		if (sahipsiz && e->bitis >= 2) {
+			iplReflectionEffectReset(e->fx);
+			e->durum.store(2, std::memory_order_release);
+		}
+	}
+	if (g_tga_refl_mixer && (mixer_yazildi || d.mixer_kuyruk)) {
+		IPLReflectionEffectParams mp{};
+		mp.type = IPL_REFLECTIONEFFECTTYPE_CONVOLUTION;
+		mp.numChannels = 9;
+		mp.irSize = ir_tam;
+		g_tga_refl_karisim.numSamples = frame;
+		const IPLAudioEffectState s = iplReflectionMixerApply(g_tga_refl_mixer, &mp, &g_tga_refl_karisim);
+		for (int c = 0; c < 9; c++) {
+			const float* a = g_tga_refl_karisim.data[c];
+			float* t = g_tga_refl_toplam.data[c];
+			for (int k = 0; k < frame; k++) t[k] += a[k];
+		}
+		/* The mixer only holds what its effects wrote; once none has written
+		for two frames it is empty, whatever it reports (it was MEASURED
+		reporting a tail indefinitely, which kept the simulator alive). */
+		if (mixer_yazildi) d.mixer_bos = 0;
+		else d.mixer_bos++;
+		d.mixer_kuyruk = (s == IPL_AUDIOEFFECTSTATE_TAILREMAINING) && d.mixer_bos < 2;
+	}
+
+	/* One decode with the listener's frame. The HRTF-off path pans and
+	carries the flat path's make-up gain, keeping the dry/reflected balance.
+	The per-sound HRTF flag cannot reach a shared field: the global one
+	decides. */
+	const bool duz = !g_tga_hrtf_acik.load(std::memory_order_relaxed);
+	IPLAmbisonicsDecodeEffectParams dp{};
+	dp.order = 2;
+	dp.hrtf = g_tga_hrtf;
+	float rx, ry, rz, ax, ay, az;
+	tga_listener_frame(g_tga_lrot.load(std::memory_order_relaxed), rx, ry, rz, ax, ay, az);
+	dp.orientation.right = IPLVector3{rx, ry, rz};
+	dp.orientation.up = IPLVector3{0.0f, 0.0f, 1.0f};
+	dp.orientation.ahead = IPLVector3{ax, ay, az};
+	dp.orientation.origin = IPLVector3{0.0f, 0.0f, 0.0f};
+	dp.binaural = duz ? IPL_FALSE : IPL_TRUE;
+	g_tga_refl_cikis.numSamples = frame;
+	const IPLAudioEffectState s2 = iplAmbisonicsDecodeEffectApply(g_tga_refl_dec, &dp, &g_tga_refl_toplam, &g_tga_refl_cikis);
+
+	const float hedef_cikis = g_tga_reflection_gain.load(std::memory_order_relaxed) * (duz ? TGA_DUZ_KAZANC : 1.0f);
+	const float adim = (hedef_cikis - d.cikis) / (float)frame;
+	const float sondur_hedef = g_tga_refl_sondur.load(std::memory_order_acquire) ? 0.0f : 1.0f;
+	float g = d.cikis, f = d.sondur;
+	float* l = g_tga_refl_cikis.data[0];
+	float* r = g_tga_refl_cikis.data[1];
+	float tepe = 0.0f;
+	for (int k = 0; k < frame; k++) {
+		g += adim;
+		if (f < sondur_hedef) { f += rampa; if (f > sondur_hedef) f = sondur_hedef; }
+		else if (f > sondur_hedef) { f -= rampa; if (f < sondur_hedef) f = sondur_hedef; }
+		l[k] *= g * f;
+		r[k] *= g * f;
+		const float m = (l[k] < 0.0f ? -l[k] : l[k]) + (r[k] < 0.0f ? -r[k] : r[k]);
+		if (m > tepe) tepe = m;
+	}
+	d.cikis = hedef_cikis;
+	d.sondur = f;
+	if (sondur_hedef <= 0.0f && f <= 0.0f) g_tga_refl_sondu.store(true, std::memory_order_release);
+	/* Idle once no entry is left and the decoded output is done: the decode
+	effect's own tail report, or - as with the entries - output below
+	-100 dBFS, since a binaural decode fed silence was MEASURED never
+	reporting TAILCOMPLETE, which kept the simulator alive after reflections
+	were switched off. */
+	if (aktif == 0 && !d.mixer_kuyruk && (s2 == IPL_AUDIOEFFECTSTATE_TAILCOMPLETE || tepe < 1e-5f)) d.bitis++;
+	else d.bitis = 0;
+}
+
+/* Mixer thread, from the medium DSP. Fills d.wl / d.wr with this block's
+reflections and returns true, or returns false (nothing to add) without
+touching anything. */
+static bool tga_refl_dunya(unsigned int length) {
+	tga_refl_dunya_durum& d = g_tga_refl_dunya;
+	if (length == 0 || length > TGA_REFL_BLOK_MAX) return false;
+	if (!tga_sim_enter()) { d.aktif = false; return false; }
+	const unsigned int ep = g_tga_sim_epoch.load(std::memory_order_relaxed);
+	if (d.devir != ep) { d.devir = ep; d.aktif = false; }
+	const int frame = tga_phonon_frame_size();
+	if (!d.aktif) {
+		if (g_tga_havuz_aktif.load(std::memory_order_relaxed) == 0 || frame <= 0) {
+			tga_sim_leave();
+			return false;
+		}
+		for (int k = 0; k < frame; k++) {
+			g_tga_refl_cikis.data[0][k] = 0.0f;
+			g_tga_refl_cikis.data[1][k] = 0.0f;
+		}
+		iplAmbisonicsDecodeEffectReset(g_tga_refl_dec);
+		if (g_tga_refl_mixer) iplReflectionMixerReset(g_tga_refl_mixer);
+		d.pos = 0;
+		d.bitis = 0;
+		d.mixer_kuyruk = false;
+		d.sondur = 1.0f;
+		d.cikis = g_tga_reflection_gain.load(std::memory_order_relaxed)
+			* (g_tga_hrtf_acik.load(std::memory_order_relaxed) ? 1.0f : TGA_DUZ_KAZANC);
+		d.aktif = true;
+		g_tga_refl_dunya_aktif.store(true, std::memory_order_release);
+	}
+	unsigned int i = 0;
+	while (i < length) {
+		unsigned int n = (unsigned int)(frame - d.pos);
+		if (n > length - i) n = length - i;
+		const float* ol = g_tga_refl_cikis.data[0] + d.pos;
+		const float* orr = g_tga_refl_cikis.data[1] + d.pos;
+		for (unsigned int j = 0; j < n; j++) {
+			d.wl[i + j] = ol[j];
+			d.wr[i + j] = orr[j];
+		}
+		d.pos += (int)n;
+		i += n;
+		if (d.pos >= frame) {
+			const auto t0 = std::chrono::steady_clock::now();
+			tga_refl_dunya_kare(d);
+			g_tga_refl_ns.fetch_add((unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
+			g_tga_refl_kareler.fetch_add(1, std::memory_order_relaxed);
+			d.pos = 0;
+			if (d.bitis >= 2) {
+				/* Rung out: what the frame just made is silence too. */
+				for (unsigned int j = i; j < length; j++) { d.wl[j] = 0.0f; d.wr[j] = 0.0f; }
+				d.aktif = false;
+				g_tga_refl_dunya_aktif.store(false, std::memory_order_release);
+				break;
+			}
+		}
+	}
+	tga_sim_leave();
+	return true;
+}
+
 /* THE MEDIUM FILTER. It hangs off the DIEGETIC bus - see the bus tree below
  * for why that is one level above `world`.
  *
@@ -1502,10 +2169,43 @@ static tga_ortam_durum g_tga_ortam_durum;
 static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 	float* in, float* out, unsigned int length,
 	int inchannels, int* outchannels) {
-	(void)dsp_state;
-	const int kanal = inchannels;
+	/* REFLECTIONS KEEP THIS DSP ALIVE. FMOD stops calling a DSP once its
+	inputs go idle and its cooldown has passed - MEASURED: a one-shot that
+	ended took the whole world group idle with it and its reflections never
+	rang out. So while reflections are active the cooldown is infinite, and it
+	goes back to the descriptor's own default the moment they are idle; while
+	the inputs are idle the input reads as silence. Without reflections nothing
+	here changes. The default is read from the descriptor rather than written
+	as a number: FMOD 2.04 documents it as 0 ("the default cooldown being 0,
+	so it will automatically go idle if the DSP's inputs are idle", DSP Plugin
+	API Guide, migrating from 2.03), and if the descriptor ever sets one this
+	keeps it. */
+	static bool s_uzun = false;
+	static unsigned int s_nesil = 0;
+	if (s_nesil != g_tga_generation) { s_nesil = g_tga_generation; s_uzun = false; }
+	const int kanal = (in && inchannels > 0) ? inchannels : *outchannels;
+	if (!out || kanal <= 0) return FMOD_OK;
 	*outchannels = kanal;
-	if (!in || !out || kanal <= 0) return FMOD_OK;
+	/* The reflections join the world mix here, before the filter. Nothing to
+	add leaves both paths below exactly as they were. */
+	const bool yansima = kanal >= 2 && tga_refl_dunya(length);
+	const float* wl = g_tga_refl_dunya.wl;
+	const float* wr = g_tga_refl_dunya.wr;
+	const bool uzun = yansima || g_tga_havuz_aktif.load(std::memory_order_relaxed) > 0;
+	if (dsp_state && uzun != s_uzun) {
+		s_uzun = uzun;
+		FMOD_DSP_SETCOOLDOWN(dsp_state, uzun ? FMOD_DSP_COOLDOWN_INFINITE : g_tga_ortam_desc.defaultcooldown);
+	}
+	if (!in) {
+		for (unsigned int i = 0; i < length * (unsigned int)kanal; i++) out[i] = 0.0f;
+		if (yansima) {
+			for (unsigned int i = 0; i < length; i++) {
+				out[i * (unsigned int)kanal + 0] = wl[i];
+				out[i * (unsigned int)kanal + 1] = wr[i];
+			}
+		}
+		return FMOD_OK;
+	}
 
 	tga_ortam_durum* st = &g_tga_ortam_durum;
 	const float hedef = g_tga_medium_cutoff.load(std::memory_order_relaxed);
@@ -1535,6 +2235,12 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 	if (hedef <= 0.0f && st->simdi >= serbest * 0.98f) {
 		st->acik = false;
 		for (unsigned int i = 0; i < length * (unsigned int)kanal; i++) out[i] = in[i];
+		if (yansima) {
+			for (unsigned int i = 0; i < length; i++) {
+				out[i * (unsigned int)kanal + 0] += wl[i];
+				out[i * (unsigned int)kanal + 1] += wr[i];
+			}
+		}
 		return FMOD_OK;
 	}
 
@@ -1542,16 +2248,21 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 	if (!st->acik) {
 		/* Seeded from the first sample so the filter starts continuous with the
 		waveform; zeroing measured 5.21 against the signal's own slope. */
-		st->sol.tohumla(in[0]);
-		st->sag.tohumla(kanal > 1 ? in[1] : in[0]);
+		st->sol.tohumla(in[0] + (yansima ? wl[0] : 0.0f));
+		st->sag.tohumla((kanal > 1 ? in[1] : in[0]) + (yansima ? wr[0] : 0.0f));
 		st->acik = true;
 	}
 	st->sol.kur(st->simdi, q, (float)g_tga_rate);
 	if (kanal > 1) st->sag.kur(st->simdi, q, (float)g_tga_rate);
 	for (unsigned int i = 0; i < length; i++) {
 		const unsigned int b = i * (unsigned int)kanal;
-		out[b] = st->sol.isle(in[b]);
-		if (kanal > 1) out[b + 1] = st->sag.isle(in[b + 1]);
+		if (yansima) {
+			out[b] = st->sol.isle(in[b] + wl[i]);
+			out[b + 1] = st->sag.isle(in[b + 1] + wr[i]);
+		} else {
+			out[b] = st->sol.isle(in[b]);
+			if (kanal > 1) out[b + 1] = st->sag.isle(in[b + 1]);
+		}
 		for (int c = 2; c < kanal; c++) out[b + c] = in[b + c];
 	}
 	return FMOD_OK;
@@ -1697,11 +2408,24 @@ static FMOD_CHANNELGROUP* tga_bus_group(int i);
 static void tga_bus_uygula(int i) {
 	if (i < 0 || i >= TGA_BUS_SAYI) return;
 	tga_bus& b = g_tga_bus[i];
+	/* The same volume x duck, published for the reflections of this bus's
+	sounds (tga_sim.h, g_tga_refl_bus_kazanc), whether or not a group exists
+	yet. */
+	const float kazanc = (b.oyuncu / 100.0f) * (tga_bus_duck_simdi(i) / 100.0f);
+	if (i < TGA_REFL_BUS_MAX) g_tga_refl_bus_kazanc[i].store(kazanc, std::memory_order_relaxed);
 	if (!b.grup) return;
+	/* A GROUP FROM A DEAD ENGINE IS NOT TOUCHED. FMOD frees the groups with the
+	system, and b.grup is only cleared lazily by tga_bus_group on the next
+	engine's first use - so sound_bus_reset() or a bus write between a shutdown
+	and the next init handed FMOD a freed group. Found when the simulator's
+	allocations moved the heap under it: 33_bus segfaulted between a shutdown
+	and the next init, every run, and passed with the simulator disabled. The
+	stored values still change; tga_bus_group applies them to the new group. */
+	if (!g_tga_system || g_tga_bus_nesil != g_tga_generation) return;
 	/* FMOD smooths a volume write across the block it lands in, so stepping
 	the ramp once per update is already click-free; the ramp exists so that no
 	caller has to write the fade loop by hand the way night.nvgt does. */
-	FMOD_ChannelGroup_SetVolume(b.grup, (b.oyuncu / 100.0f) * (tga_bus_duck_simdi(i) / 100.0f));
+	FMOD_ChannelGroup_SetVolume(b.grup, kazanc);
 }
 
 /* MASTER EQ: UC BANT, dB.

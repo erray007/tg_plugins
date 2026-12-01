@@ -443,6 +443,7 @@ struct tga_sound {
 		if (m) tga_mikser_uye_ekle(m, this);
 		if (mikser) mikser->release();
 		mikser = m;
+		tga_yol_degisti();
 		/* A sound that is already playing moves, so set_mixer works before
 		and after play(). Detaching (null) puts it back on its own bus. */
 		if (channel && !olu()) {
@@ -473,6 +474,7 @@ struct tga_sound {
 			fx.clear();
 			/* Sarkan ses artik okunamaz, yani halkayi okuyacak kimse de yok. */
 			if (akis) { delete akis; akis = nullptr; }
+			tga_sim_detach(space);
 			channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true;
 		}
 		/* NO DRAIN HERE EITHER, and this was the expensive one.
@@ -516,6 +518,7 @@ struct tga_sound {
 		varken) zaten pending'e verirken siliyor. */
 		if (snd) { tga_akis_sil(snd); FMOD_Sound_Release(snd); snd = nullptr; }
 		if (dsp) { tga_live_dsp_remove(dsp); FMOD_DSP_Release(dsp); dsp = nullptr; }
+		tga_sim_detach(space);
 		path.clear();
 		/* A held seek belongs to the file that is going away: its timeline is
 		the OLD one, and carrying it onto the next load would start an
@@ -760,8 +763,11 @@ struct tga_sound {
 	static const int STOP_ESKI = 4;
 
 	bool stop() {
-		if (olu()) { channel = nullptr; dsp = nullptr; return false; }
+		if (olu()) { tga_sim_detach(space); channel = nullptr; dsp = nullptr; return false; }
 		if (!channel) return false;
+		/* The spatialiser leaves with the channel, and so does the
+		reflection slot. */
+		tga_sim_detach(space);
 		unsigned long long parentclock = 0;
 		/* Non-zero once a fade is pending, so the drain knows to stop the
 		channel rather than release it while it is still sounding. */
@@ -1242,6 +1248,43 @@ struct tga_sound {
 			return;
 		}
 		tga_live_dsp_add(dsp, channel);
+		/* A candidate for a reflection slot from now until the spatialiser
+		leaves the channel. Its reflections follow its bus - the root mixer's
+		bus for a sound inside a mixer (tga_sound_kok_bus), re-read by the
+		registry whenever a route changes. */
+		tga_sim_attach(space, channel, this);
+	}
+
+	/* Diagnostics of the steam direct path: the simulated occlusion (0..1)
+	and a band's transmission, or -1 when the sound has no simulated values. */
+	double direct_occlusion() const {
+		if (!space || !space->steam_ok.load(std::memory_order_acquire)) return -1.0;
+		return space->steam_occ.load(std::memory_order_relaxed);
+	}
+	double direct_transmission(int band) const {
+		if (!space || !space->steam_ok.load(std::memory_order_acquire)) return -1.0;
+		if (band == 0) return space->steam_tr0.load(std::memory_order_relaxed);
+		if (band == 1) return space->steam_tr1.load(std::memory_order_relaxed);
+		if (band == 2) return space->steam_tr2.load(std::memory_order_relaxed);
+		return -1.0;
+	}
+
+	/* The bus this sound finally plays into: its own, or its root mixer's. */
+	int kok_bus() const {
+		if (!mikser) return bus;
+		const tga_mixer* m = mikser;
+		while (m->ust_mikser) m = m->ust_mikser;
+		return m->bus;
+	}
+
+	/* Diagnostic: whether this sound holds one of the 64 reflection slots. */
+	bool reflecting() const {
+		return space && space->refl_slot.load(std::memory_order_relaxed) >= 0;
+	}
+	/* Diagnostic: it holds a slot and a reflection run has covered the slot's
+	current assignment, so its reflections are its own. */
+	bool reflection_ready() const {
+		return space && tga_sim_slot_ready(space.get());
 	}
 
 	/* Kaydirma varken ARA DEGER okunuyor; gerekcesi mikserdeki ikiziyle
@@ -1341,6 +1384,9 @@ struct tga_sound {
 		tga_kaydirma_kayit_sil(this);
 	}
 };
+
+/* Declared in tga_sim.h, which needs the route but cannot see tga_sound. */
+static int tga_sound_kok_bus(const tga_sound* s) { return s ? s->kok_bus() : 1; }
 
 static std::vector<tga_sound*> g_tga_kay_sesler;
 

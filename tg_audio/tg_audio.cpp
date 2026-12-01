@@ -20,6 +20,8 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_capture.h"
 #include "tga_env.h"
 #include "tga_render.h"
+#include "tga_scene.h"
+#include "tga_sim.h"
 #include "tga_space.h"
 #include "tga_dsp.h"
 #include "tga_kaydirma.h"
@@ -80,6 +82,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_get_software_channels()", asFUNCTION(tga_get_software_channels), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_engine_init_offline(const string&in)", asFUNCTION(tga_engine_init_offline), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_render(int)", asFUNCTION(tga_render), asCALL_CDECL);
+	/* Blocks only, no simulator frame first: a device's mixer between frames. */
+	e->RegisterGlobalFunction("void tga_render_mix(int)", asFUNCTION(tga_render_mix), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_update()", asFUNCTION(tga_update), asCALL_CDECL);
 	/* Duraklatma fade uzunlugu (ms): olcumle secildi, bkz. tga_sound.h pause. */
 	e->RegisterGlobalFunction("void tga_set_pause_fade_ms(int)", asFUNCTION(tga_set_pause_fade_ms), asCALL_CDECL);
@@ -93,6 +97,62 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_phonon_sample_rate()", asFUNCTION(tga_phonon_sample_rate), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_hrtf_rms(bool)", asFUNCTION(tga_set_hrtf_rms), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_get_hrtf_rms()", asFUNCTION(tga_get_hrtf_rms), asCALL_CDECL);
+	/* The Steam Audio scene, see tga_scene.h. tga_scene_generation is the
+	diagnostic a test reads to prove a commit happened. */
+	e->RegisterGlobalFunction("bool sound_scene_add_acoustic(const string &in, float, float, float, float, float, float, float)", asFUNCTION(tga_scene_add_acoustic), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_scene_add_box(int, float, float, float, float, float, float, const string &in)", asFUNCTION(tga_scene_add_box), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_scene_remove_box(int)", asFUNCTION(tga_scene_remove_box), asCALL_CDECL);
+	e->RegisterGlobalFunction("void sound_scene_reset()", asFUNCTION(tga_scene_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("int sound_scene_box_count()", asFUNCTION(tga_scene_box_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_scene_scale(float) property", asFUNCTION(tga_scene_set_scale), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_scene_scale() property", asFUNCTION(tga_scene_get_scale), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint64 tga_scene_generation()", asFUNCTION(tga_scene_generation), asCALL_CDECL);
+	/* The simulator, see tga_sim.h. sound_reflections stays false until the
+	user approves by ear; the gain is read by the reflection mix. */
+	e->RegisterGlobalFunction("bool get_sound_reflections() property", asFUNCTION(tga_get_reflections), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflections(bool) property", asFUNCTION(tga_set_reflections), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_reflection_gain() property", asFUNCTION(tga_get_reflection_gain), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_gain(float) property", asFUNCTION(tga_set_reflection_gain), asCALL_CDECL);
+	e->RegisterGlobalFunction("int sound_reflection_source_count()", asFUNCTION(tga_reflection_source_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool sound_listener_frame_check(float)", asFUNCTION(tga_listener_frame_check), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint64 tga_sim_reflection_runs()", asFUNCTION(tga_sim_reflection_runs), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_sim_reflection_run_us()", asFUNCTION(tga_sim_reflection_run_us), asCALL_CDECL);
+	/* The reflection settings (tga_sim.h). Everything but bounces rebuilds
+	the simulator; bounces is per run. type: 0 convolution, 1 parametric,
+	2 hybrid. */
+	e->RegisterGlobalFunction("int get_sound_reflection_type() property", asFUNCTION(tga_get_reflection_type), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_type(int) property", asFUNCTION(tga_set_reflection_type), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_reflection_hybrid_time() property", asFUNCTION(tga_get_reflection_hybrid_time), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_hybrid_time(float) property", asFUNCTION(tga_set_reflection_hybrid_time), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool get_sound_reflection_mixer() property", asFUNCTION(tga_get_reflection_mixer), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_mixer(bool) property", asFUNCTION(tga_set_reflection_mixer), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_sim_source_objects()", asFUNCTION(tga_sim_source_objects), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_frame_us()", asFUNCTION(tga_reflection_frame_us), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_reflection_cost_reset()", asFUNCTION(tga_reflection_cost_reset), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_reflection_pool_size()", asFUNCTION(tga_reflection_pool_size), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_reflection_pool_active()", asFUNCTION(tga_reflection_pool_active), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_sound_reflection_rays() property", asFUNCTION(tga_get_reflection_rays), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_rays(int) property", asFUNCTION(tga_set_reflection_rays), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_sound_reflection_bounces() property", asFUNCTION(tga_get_reflection_bounces), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_bounces(int) property", asFUNCTION(tga_set_reflection_bounces), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_reflection_duration() property", asFUNCTION(tga_get_reflection_duration), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_duration(float) property", asFUNCTION(tga_set_reflection_duration), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_sound_reflection_sources() property", asFUNCTION(tga_get_reflection_sources), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_sources(int) property", asFUNCTION(tga_set_reflection_sources), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_sim_exists()", asFUNCTION(tga_sim_exists), asCALL_CDECL);
+	/* The steam direct path (tga_sim.h); king_phonon_propagation switches it. */
+	e->RegisterGlobalFunction("bool tga_direct_sim_exists()", asFUNCTION(tga_direct_sim_exists), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_direct_source_objects()", asFUNCTION(tga_direct_source_objects), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_direct_sources_active()", asFUNCTION(tga_direct_sources_active), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_direct_run_us()", asFUNCTION(tga_direct_run_us), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_air_absorption_error()", asFUNCTION(tga_air_absorption_error), asCALL_CDECL);
+	e->RegisterGlobalFunction("int get_sound_occlusion_samples() property", asFUNCTION(tga_get_occlusion_samples), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_occlusion_samples(int) property", asFUNCTION(tga_set_occlusion_samples), asCALL_CDECL);
+	/* Seconds an unused source or pool entry is kept before release (5). */
+	e->RegisterGlobalFunction("float get_sound_reflection_idle_release() property", asFUNCTION(tga_get_reflection_idle_release), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_idle_release(float) property", asFUNCTION(tga_set_reflection_idle_release), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_private_mb()", asFUNCTION(tga_private_mb), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_blocks()", asFUNCTION(tga_reflection_blocks), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_passthrough_count()", asFUNCTION(tga_passthrough_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_passthrough_reset()", asFUNCTION(tga_passthrough_reset), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_pt_durum()", asFUNCTION(tga_pt_durum), asCALL_CDECL);
@@ -192,6 +252,12 @@ plugin_main(nvgt_plugin_shared* shared) {
 	kendi notu). Oyun tarafindaki gerekce dusuk saglik sesi -- dongusel bir
 	sesin gercekten dongude oldugunu betikten olcmenin baska yolu yoktu. */
 	e->RegisterObjectMethod("sound", "bool get_looping() const property", asMETHOD(tga_sound, looping), asCALL_THISCALL);
+	/* Whether this sound holds one of the 64 reflection slots (tga_sim.h). */
+	e->RegisterObjectMethod("sound", "bool get_reflecting() const property", asMETHOD(tga_sound, reflecting), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "bool get_reflection_ready() const property", asMETHOD(tga_sound, reflection_ready), asCALL_THISCALL);
+	/* The steam direct path's simulated values for this sound, -1 for none. */
+	e->RegisterObjectMethod("sound", "double get_direct_occlusion() const property", asMETHOD(tga_sound, direct_occlusion), asCALL_THISCALL);
+	e->RegisterObjectMethod("sound", "double direct_transmission(int) const", asMETHOD(tga_sound, direct_transmission), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_length() const property", asMETHOD(tga_sound, length), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "double get_position() const property", asMETHOD(tga_sound, position), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "void set_volume(double) property", asMETHOD(tga_sound, set_volume), asCALL_THISCALL);

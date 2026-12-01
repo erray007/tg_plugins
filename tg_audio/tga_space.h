@@ -65,6 +65,30 @@ struct tga_space_snapshot {
 	writes this on every spawn (sound_pool.nvgt set_hrtf(king_global_hrtf)),
 	so one sound must not be able to undo the player's global choice. */
 	std::atomic<bool> hrtf{true};
+	/* REFLECTION SLOT, 0..63, or -1 for none. Written by the game thread's
+	selection (tga_sim.h), read by the mixer thread to find this sound's
+	IPLSource. An index is all that crosses threads; the mixer thread reaches
+	the source only inside tga_sim_enter/leave. */
+	std::atomic<int> refl_slot{-1};
+	/* REFLECTION ENTRY, an index into the effect pool (tga_sim.h), or -1. The
+	sound's DSP pushes its input into that entry's ring; the entry itself is
+	rendered and rung out by the world DSP, so it outlives the sound. */
+	std::atomic<int> refl_giris{-1};
+	/* The bus the sound plays into (its root mixer's bus for a mixer sound),
+	so its reflections follow that bus's volume and duck. 1 = world. */
+	std::atomic<int> bus{1};
+	/* STEAM DIRECT PATH (tga_sim.h): the direct simulation's occlusion and
+	3-band transmission for this sound, written by the game thread after each
+	direct run, values first and steam_ok last (release). steam_ok false means
+	no simulated values yet (or none any more): the DSP then applies air
+	absorption only. */
+	std::atomic<float> steam_occ{1.0f};
+	std::atomic<float> steam_tr0{1.0f};
+	std::atomic<float> steam_tr1{1.0f};
+	std::atomic<float> steam_tr2{1.0f};
+	std::atomic<bool> steam_ok{false};
+	/* Index in the simulator's registry, or -1. GAME THREAD ONLY. */
+	int sim_reg = -1;
 };
 
 static std::atomic<float> g_tga_lx{0.0f};

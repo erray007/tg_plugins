@@ -158,6 +158,8 @@ static void tga_sound_set_bus_id(tga_sound* s, int bus) {
 	if (!s || bus < 0 || bus >= TGA_BUS_SAYI) return;
 	if (s->bus == bus) return;
 	s->bus = bus;
+	/* Its reflections follow it (tga_sim.h). */
+	tga_yol_degisti();
 	/* With a mixer attached the mixer owns the channel's group: moving the
 	channel here would tear the sound out of it. The request is still
 	recorded, because detaching the mixer returns the sound to this bus. */
@@ -316,7 +318,6 @@ static std::string tga_env_debug() {
 static bool g_tgu_hrtf_valve = false;
 static bool g_tgu_occlusion_resonant = false;
 
-static bool g_tgu_phonon_propagation = false;
 static float g_tgu_near_radius = 0.0f;
 static float g_tgu_raw_peak = 0.0f;
 static float g_tgu_in_peak = 0.0f;
@@ -336,8 +337,12 @@ static void tgu_set_occlusion_resonant(bool v) { g_tgu_occlusion_resonant = v; }
  * distance and a continuous one, which is audible. */
 static bool tgu_get_distance_quantize() { return tga_get_distance_quantize(); }
 static void tgu_set_distance_quantize(bool v) { tga_set_distance_quantize(v); }
-static bool tgu_get_phonon_propagation() { return g_tgu_phonon_propagation; }
-static void tgu_set_phonon_propagation(bool v) { g_tgu_phonon_propagation = v; }
+/* WIRED THROUGH: the dry path's direct model. false is `hand` (tg_audio's
+distance curve and the script's occlusion), true is `steam` (the same
+distance curve, Steam Audio's occlusion, transmission and air absorption
+instead of the script's occlusion). tga_sim.h, THE STEAM DIRECT PATH. */
+static bool tgu_get_phonon_propagation() { return tga_get_steam_direct(); }
+static void tgu_set_phonon_propagation(bool v) { tga_set_steam_direct(v); }
 static float tgu_get_near_radius() { return g_tgu_near_radius; }
 static void tgu_set_near_radius(float v) { g_tgu_near_radius = v; }
 static float tgu_get_raw_peak() { return g_tgu_raw_peak; }

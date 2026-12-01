@@ -406,6 +406,9 @@ struct tga_mixer {
 		bus'in yerine geciyor) ve "yazdim ama olmadi" halini uretirdi. */
 		ust_mikser = nullptr;
 		if (grup) ebeveyne_bagla();
+		/* Every sound under this mixer moved: their reflections follow
+		(tga_sim.h). */
+		tga_yol_degisti();
 		return true;
 	}
 	std::string get_bus_ad() const {
@@ -440,6 +443,7 @@ struct tga_mixer {
 		if (ust && !ust->grup_al()) return false;
 		ust_mikser = ust;
 		ebeveyne_bagla();
+		tga_yol_degisti();
 		return true;
 	}
 	/* Ebeveyn tarafindan: cocugu bu mikserin altina al / altindan cikar.
@@ -452,6 +456,7 @@ struct tga_mixer {
 		if (!cocuk || cocuk->ust_mikser != this) return false;
 		cocuk->ust_mikser = nullptr;
 		cocuk->ebeveyne_bagla();
+		tga_yol_degisti();
 		return true;
 	}
 

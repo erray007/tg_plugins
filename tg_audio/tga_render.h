@@ -16,6 +16,8 @@
 #pragma once
 #include <string>
 #include "tga_engine.h"
+#include "tga_scene.h"
+#include "tga_sim.h"
 
 /* Held in a static so the pointer handed to FMOD_System_Init stays valid for
 the duration of the call. */
@@ -52,15 +54,27 @@ static void tga_update() {
 	saatinden aliyorlar, ama birinin onlari ADIMLAMASI gerekiyor -- yoksa
 	deger yalniz soran biri oldugunda degisir ve fade duyulmaz. */
 	tga_kaydirma_update();
+	/* Scene edits made this frame become one Steam Audio commit, then the
+	simulator's frame: selection, inputs, direct simulation. Never waits on a
+	reflection run; see tga_sim.h. */
+	tga_sim_update(false);
 }
 
-static void tga_render(int ms) {
+/* sim false is tga_render_mix: the blocks are mixed with no simulator frame
+before them, as on a device, where the mixer runs on between two game frames
+and a sound played mid-frame meets its first blocks before the next
+tga_update. That is the window a sound's onset must already be right in. */
+static void tga_render_bloklar(int ms, bool sim) {
 	if (!g_tga_system || ms <= 0 || g_tga_block <= 0 || g_tga_rate <= 0) return;
 	/* One update() advances the mixer by one block. The loop count is derived
 	from the real block size and rate rather than assumed. */
 	const double blok_ms = 1000.0 * (double)g_tga_block / (double)g_tga_rate;
 	int adim = (int)((double)ms / blok_ms + 0.5);
 	if (adim < 1) adim = 1;
+	/* Once per call, as tga_update does once per frame: edits made before the
+	render are committed before its first block. Offline, it waits for a
+	reflection run in progress, so the commit lands deterministically. */
+	if (sim) tga_sim_update(true);
 	for (int i = 0; i < adim; i++) {
 		/* BEFORE the block is mixed, so the gain this step computed applies to
 		the samples it was computed for. This loop does not go through
@@ -81,3 +95,6 @@ static void tga_render(int ms) {
 	good. A capture that cannot reproduce it is broken as an instrument. */
 	tga_capture_drain();
 }
+
+static void tga_render(int ms) { tga_render_bloklar(ms, true); }
+static void tga_render_mix(int ms) { tga_render_bloklar(ms, false); }
