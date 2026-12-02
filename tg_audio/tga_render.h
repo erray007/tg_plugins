@@ -54,9 +54,10 @@ static void tga_update() {
 	saatinden aliyorlar, ama birinin onlari ADIMLAMASI gerekiyor -- yoksa
 	deger yalniz soran biri oldugunda degisir ve fade duyulmaz. */
 	tga_kaydirma_update();
-	/* Scene edits made this frame become one Steam Audio commit, then the
-	simulator's frame: selection, inputs, direct simulation. Never waits on a
-	reflection run; see tga_sim.h. */
+	/* Scene edits made this frame start one scene build on the worker and a
+	finished one is adopted (tga_scene.h), then the simulator's frame:
+	selection, inputs, direct simulation. Never waits on a reflection run or a
+	scene build; see tga_sim.h. */
 	tga_sim_update(false);
 }
 
