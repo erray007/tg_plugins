@@ -1,43 +1,36 @@
-# tg eklentileri (NVGT)
+# tg plugins (NVGT)
 
-tg'nin kullandığı NVGT C++ eklentilerinin kaynağı ve derleme bağımlılıkları.
-Klasörler `nvgt/plugin/` içine atılıp derlenir.
+Source of the NVGT C++ plugins tg uses. Each folder is copied into
+`nvgt/plugin/` and built with NVGT's own scons.
 
-## İçerik
+## Contents
 
-| Klasör | Ne |
+| Folder | What |
 |---|---|
-| `king_audio_engine/` | Ses motoru kaynağı: FMOD + Steam Audio (HRTF) + Opus. Opus kaynaktan statik derleniyor, FMOD header'ları `fmod/` içinde bundled. |
-| `map_system/` | Harita/karo sistemi eklentisi (`map_system.cpp` + `_SConscript`). |
-| `king_audio/` | king_audio_engine'in yardım paketi: EN/TR kılavuzlar (md + html), `demo/`, `tests/`, `licenses/` ve derlenmiş `lib/` (fmod.dll, phonon.dll, king_audio_engine.dll). |
-| `deps/lib/` | Derleme için link kütüphaneleri: `fmod_vc.lib`, `phonon.lib`. |
-| `deps/dll/` | `fmodstudio.dll` (diğer çalışma zamanı DLL'leri `king_audio/lib/` içinde). |
+| `tg_audio/` | The audio engine: FMOD for mixing, Steam Audio for HRTF, occlusion and reflections, Opus for voice chat. Tests in `tg_audio/tests/`. |
+| `map_system/` | The map/tile system plugin (`map_system.cpp` + `_SConscript`). |
+| `fmod/` | The minimum FMOD Core set tg_audio builds against: headers in `inc/`, libraries per platform in `lib/`. See `fmod/SURUM.txt`. |
+| `.github/workflows/` | CI: tg_audio + map_system for Windows, Android and macOS, map_system alone for Linux. |
 
-`king_audio/sound_pool.nvgt` tg'de kullanılan güncel sürümle eşitlendi.
+## Build
 
-## Derleme
+1. Get the NVGT source (https://nvgt.dev).
+2. Copy `tg_audio/` and `map_system/` into `nvgt/plugin/`.
+3. tg_audio finds FMOD in this repo's `fmod/` (as `../tg_plugins/fmod` next to
+   the NVGT tree, or `../fmod` next to the plugin). Steam Audio (phonon) and
+   Opus come from NVGT's own dependency set.
+4. Run `scons`.
 
-1. NVGT kaynağını kur (https://nvgt.dev)
-2. `king_audio_engine/` ve `map_system/` klasörlerini `nvgt/plugin/` içine kopyala
-3. `_SConscript` şunları NVGT ağacında arıyor:
-   - `FMOD Studio API Windows/api/core/lib/x64/` → `fmod_vc.lib` (`deps/lib/` içinde var)
-   - `phonon` lib → `nvgt/lib/` (`deps/lib/` içinde var)
-   - `ASAddon/plugin/scriptarray.cpp` ve `src/nvgt_plugin.h` → NVGT'nin kendi ağacı
-4. `scons` ile derle
+## Installing the DLLs
 
-## DLL dağıtımı — ATLAMA
+A freshly built DLL goes to **every** place that loads it, or the old one keeps
+running and the error ("Unable to load map_system", a missing bus) points
+nowhere:
 
-Derlenen DLL **tüm** konumlara kopyalanmalı, yoksa "derlenmiyor" ya da
-"Unable to load map_system" hatası alınır:
+- `C:\nvgt\lib\`: `.nvgt` scripts load plugins from here.
+- `tg/client/lib/`: a compiled `.exe` loads them from the lib folder next to it.
 
-- `C:\nvgt\lib\` — `.nvgt` betikleri eklentiyi buradan arar
-- `tg/client/lib/` — derlenmiş `.exe` **yanındaki** lib'den arar
+## Licenses
 
-İkisi farklı yollar olduğu için biri güncellenip diğeri atlanınca hata
-kaynağı görünmez olur.
-
-## Lisans
-
-FMOD ve Steam Audio ikilileri kendi lisanslarına tabidir; ayrıntılar
-`king_audio/licenses/` ve `king_audio/LICENSE.md` içinde. Bu depo bu yüzden
-private tutuluyor.
+FMOD and Steam Audio binaries are under their own licenses. Steam Audio is
+Apache 2.0, Opus is BSD 3-Clause, FMOD is under the FMOD EULA.

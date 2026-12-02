@@ -1,13 +1,12 @@
 # map_system eklentisini LINUX icin derler ve indirilebilir artifact yapar.
 #
-# NEDEN BU DEPODA: nvgt fork'u (erray007/nvgt) PUBLIC ve GitHub fork'lari
-# private'a cevirmiyor, yani map_system.cpp oraya konulsa kaynak herkese acik
-# olurdu. Bu depo private ve kaynak zaten burada duruyor.
+# WHY IN THIS REPO: the plugin sources live here, next to tg_audio, rather
+# than in the nvgt fork (erray007/nvgt).
 #
 # NEDEN SADECE map_system: Linux'ta hicbir dis kutuphaneye baglanmiyor
 # (_SConscript'teki user32 yalniz win32'de), yani FMOD/Steam Audio gerekmiyor.
-# tg_audio ayri bir is olur: onun Linux FMOD + Steam Audio kutuphaneleri lazim
-# ve deps/ icindekiler Windows (.lib).
+# tg_audio would be a separate job: it needs Linux FMOD and Steam Audio
+# libraries, and fmod/lib carries none for Linux.
 #
 # !!! lindev.zip KULLANILMIYOR, VE BU BIR DUZELTME !!! Ilk surum
 # https://nvgt.dev/lindev.zip indiriyordu ve is DUSTU: "SSL certificate
