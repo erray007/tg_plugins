@@ -114,6 +114,7 @@ def main():
               "39_yansima": ["yansima_kontrol.py"],
               "40_stereo_kaynak": ["stereo_kontrol.py"],
               "40b_steam_dogrudan": ["steam_kontrol.py"],
+              "43_sahne_yaricap": ["yaricap_kontrol.py"],
               "28_harita_okluzyon": [],
               "18_legacy_mesafe": [],
               "19_yakin_alan": []}

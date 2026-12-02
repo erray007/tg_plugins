@@ -107,6 +107,17 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("void set_sound_scene_scale(float) property", asFUNCTION(tga_scene_set_scale), asCALL_CDECL);
 	e->RegisterGlobalFunction("float get_sound_scene_scale() property", asFUNCTION(tga_scene_get_scale), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint64 tga_scene_generation()", asFUNCTION(tga_scene_generation), asCALL_CDECL);
+	/* Radius culling and chunk meshes (tga_scene.h): the cube's half-size and
+	the chunk side in game units (0: no culling, one mesh per box), and what the
+	adopted generation holds. */
+	e->RegisterGlobalFunction("void set_sound_scene_radius(float) property", asFUNCTION(tga_scene_set_radius), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_scene_radius() property", asFUNCTION(tga_scene_get_radius), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_scene_chunk(float) property", asFUNCTION(tga_scene_set_chunk), asCALL_CDECL);
+	e->RegisterGlobalFunction("float get_sound_scene_chunk() property", asFUNCTION(tga_scene_get_chunk), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_scene_mesh_count()", asFUNCTION(tga_scene_mesh_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_scene_culled_box_count()", asFUNCTION(tga_scene_culled_box_count), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint64 tga_scene_chunks_built()", asFUNCTION(tga_scene_chunks_built), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint64 tga_scene_recentres()", asFUNCTION(tga_scene_recentres), asCALL_CDECL);
 	/* Scene builds run off the game thread in real time: the generation the
 	reflection simulator traces, whether an edit is not adopted yet, how many
 	generations are alive and the last build's duration. */

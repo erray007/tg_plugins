@@ -1,13 +1,33 @@
 /* The Steam Audio scene: axis-aligned boxes with acoustic materials.
  *
  * This is the geometry reflections and Steam Audio occlusion are traced
- * against. The game describes its map as boxes addressed by an int id; each
- * box becomes its OWN IPLStaticMesh, so a door that opens or closes rebuilds
- * one mesh and the rest of the scene is never rebuilt. Ids are any int:
- * darkness_and_dead object ids run to about 1e9 for static objects with
- * dynamic ids above that, and -5 is as valid as 5.
+ * against. The game describes its map as boxes addressed by an int id. Ids are
+ * any int: darkness_and_dead object ids run to about 1e9 for static objects
+ * with dynamic ids above that, and -5 is as valid as 5.
  *
- * MEASURED (tg's real maps, a real-time engine, master muted), with every
+ * ONLY THE GEOMETRY AROUND THE LISTENER, IN A FEW MESHES. MEASURED (tg's real
+ * maps, every map loaded, 5006 boxes, 16 reflecting sounds, offline): with
+ * every box its own IPLStaticMesh in one DEFAULT scene a reflection run took
+ * 21-28 s - Steam Audio's default scene tests every mesh against every ray -
+ * so reflections moved once every ~20 s on a big map. So the scene the
+ * simulators trace now holds only the boxes intersecting the cube of half-size
+ * sound_scene_radius (game units, 60; 0 = every box) around the listener, and
+ * those boxes are merged into one mesh per CHUNK: a square of
+ * sound_scene_chunk game units in x and y (full z) that a box belongs to by
+ * its centre, with per-triangle materials (0 = one mesh per box, the old
+ * layout, kept for comparison). The numbers after the change are in
+ * RADIUS AND CHUNKS below the builder. The store still keeps every box; only
+ * what the builder puts into a generation is culled. A sound outside the
+ * radius is simply not occluded or reflected by geometry outside it - distance
+ * attenuation has made it faint by then.
+ *
+ * The listener is followed with hysteresis: the game thread hands the builder
+ * a new centre only once the listener is more than a quarter of the radius
+ * away from the last one, and the builder rebuilds only the chunks whose
+ * members changed. A door that opens or closes rebuilds its own chunk; a chunk
+ * whose members and geometry are unchanged keeps its mesh across generations.
+ *
+ * SCENE UPDATES OFF THE GAME THREAD. MEASURED (tg's real maps, a real-time engine, master muted), with every
  * edit committed on the game thread inside tga_update: the first fill of the
  * main map (2715 boxes) 12-14 ms in one frame, a door toggle at 5429 boxes
  * 8-13 ms (it grew with the box count: the commit, the lookup grid and the
@@ -24,13 +44,15 @@
  *    to the new context.
  *
  * 2. THE BUILDER (the worker thread in real time, tga_isci in tga_sim.h; the
- *    game thread itself offline, see below). It takes the queue in one swap,
- *    applies it to its own mirror of the boxes, builds a mesh for every box
- *    that changed (scale and acoustic changes mark the boxes they touch), and
- *    if anything changed puts EVERY live mesh into a NEW IPLScene, commits it
- *    and publishes it as a GENERATION with its lookup grid. A reset is lazy: a
- *    box that comes back identical keeps its mesh, so reloading the same map
- *    builds nothing. Meshes are created against a private factory scene that
+ *    game thread itself offline, see below). It takes the queue in one swap
+ *    with the centre the game thread asks for, applies it to its own mirror of
+ *    the boxes, works out each chunk's members inside the radius, rebuilds the
+ *    mesh of every chunk whose members or their geometry changed (scale and
+ *    acoustic changes mark the chunks they touch), and if anything changed puts
+ *    EVERY live chunk mesh into a NEW IPLScene, commits it and publishes it as
+ *    a GENERATION with its lookup grid. A reset is lazy: a box that comes back
+ *    identical keeps its chunk mesh, so reloading the same map builds nothing.
+ *    Meshes are created against a private factory scene that
  *    no simulator ever sees, so nothing a simulator traces is touched while it
  *    is built.
  *
@@ -56,8 +78,9 @@
  * restart.
  *
  * SCALE is applied by the builder, when vertices are built. Changing it
- * rebuilds every box. Redefining an acoustic rebuilds the boxes that use that
- * name, which also covers a box that named an acoustic before it was defined:
+ * rebuilds every chunk. Redefining an acoustic rebuilds the chunks holding a
+ * box that uses that name, which also covers a box that named an acoustic
+ * before it was defined:
  * it is built as generic first and picks the real values up once the name
  * arrives.
  *
@@ -69,6 +92,7 @@
 
 #pragma once
 #include <phonon.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -145,6 +169,35 @@ static const size_t TGA_SCENE_KOVA = 16384;
 static std::vector<tga_scene_kutu_haritasi> g_tga_scene_cop;
 /* An edit is queued that no build has taken yet. */
 static std::atomic<bool> g_tga_scene_kirli{false};
+/* The store's box count, readable without the mutex: the game thread asks
+for a re-centre only while there is geometry to cull. */
+static std::atomic<int> g_tga_scene_kutu_n{0};
+
+/* ---- radius and chunks (script properties, game thread) ---- */
+
+/* Half-size of the cube around the listener whose boxes go into the scene,
+game units; 0 = every box. */
+static std::atomic<float> g_tga_scene_yaricap{60.0f};
+/* Chunk side in x and y, game units; 0 = one mesh per box. */
+static std::atomic<float> g_tga_scene_parca_boy{16.0f};
+
+/* What a build is asked to cull to: the centre, the radius and the chunk
+side. The game thread fills one per build (tga_scene_adim, tga_sim.h), so the
+worker never reads the listener itself and an offline build is deterministic. */
+struct tga_scene_istek {
+	float x = 0, y = 0, z = 0;
+	float r = 0;
+	float parca = 0;
+};
+static bool tga_scene_istek_esit(const tga_scene_istek& a, const tga_scene_istek& b) {
+	return a.x == b.x && a.y == b.y && a.z == b.z && a.r == b.r && a.parca == b.parca;
+}
+/* Game thread: the request the culling follows (moved only past the
+hysteresis), and the one handed to the last build started. */
+static tga_scene_istek g_tga_scene_istek;
+static bool g_tga_scene_istek_var = false;
+static tga_scene_istek g_tga_scene_gonderilen;
+static bool g_tga_scene_gonderilen_var = false;
 
 /* Caller holds the store mutex. Replaces the queue by the store's whole
 state: a reset, the scale, every acoustic and every box. */
@@ -237,8 +290,8 @@ static void tga_scene_oyun_bitir() {
 
 /* Clamped before the cast: a huge finite (or NaN) coordinate must not be an
 out-of-range float-to-integer conversion. */
-static inline long long tga_scene_hucre(float v) {
-	const float c = v / TGA_SCENE_HUCRE;
+static inline long long tga_scene_hucre(float v, float boy = TGA_SCENE_HUCRE) {
+	const float c = v / boy;
 	if (!(c > -1.0e12f)) return -1000000000000LL;
 	if (!(c < 1.0e12f)) return 1000000000000LL;
 	return (long long)std::floor(c);
@@ -341,23 +394,44 @@ static const IPLTriangle g_tga_scene_box_tris[12] = {
 
 static bool tga_scene_unit(float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; }
 
-/* The builder's mirror of one box: its definition, the mesh built from it
-(the mirror's own reference) and the batch bookkeeping. kuruldu: a build was
-tried for the current definition - a box Steam Audio refuses keeps a null mesh
-and is not retried until it is edited again, so one bad box cannot turn every
-batch into a rebuild. */
+/* The builder's mirror of one box: its definition, the chunk it belongs to
+and the batch bookkeeping. yerlesik: in its chunk's list. yeni_tanim: its
+geometry changed since its chunk's mesh was last built, so the chunk rebuilds
+even when its member list comes out the same. */
 struct tga_scene_ayna_kutu {
 	tga_scene_tanim t;
-	IPLStaticMesh mesh = nullptr;
+	long long parca = 0;
 	bool var = true;
-	bool kuruldu = false;
-	bool yeniden = true;
+	bool yerlesik = false;
+	bool degisti = true;
+	bool yeni_tanim = true;
 	bool dokundu = false;
+};
+/* One chunk: every mirror box whose centre lies in it (kutular, any order),
+their bounds, the ones inside the current cube (uyeler, sorted: the member
+list a mesh was built from) and the mirror's references to that mesh.
+Normally one mesh; if Steam Audio refuses the merged one, one per member box
+it accepts, so one bad box cannot make a hole of its whole chunk. A chunk whose
+build was tried keeps its result until its members or their geometry change. */
+struct tga_scene_parca {
+	std::vector<int> kutular;
+	std::vector<int> uyeler;
+	tga_scene_aabb sinir{0, 0, 0, 0, 0, 0};
+	std::vector<IPLStaticMesh> meshes;
+	bool kirli = true;
+	bool zorla = true;
+	bool listede = false;
 };
 static std::mutex g_tga_scene_kur_m;
 static std::unordered_map<int, tga_scene_ayna_kutu> g_tga_scene_ayna;
+static std::unordered_map<long long, tga_scene_parca> g_tga_scene_parcalar;
+/* Chunks touched by this build, each once (listede). */
+static std::vector<long long> g_tga_scene_kirli_parca;
 static std::unordered_map<std::string, IPLMaterial> g_tga_scene_ayna_akustik;
 static float g_tga_scene_ayna_olcek = 1.0f;
+/* The request the mirror's memberships were last worked out for. */
+static tga_scene_istek g_tga_scene_kur_istek;
+static bool g_tga_scene_kur_istek_var = false;
 /* Meshes are created against this scene, which is never committed and never
 handed to a simulator. */
 static IPLScene g_tga_scene_fabrika = nullptr;
@@ -368,49 +442,176 @@ static uint64_t g_tga_scene_no = 0;
 /* A built change that could not be published (no scene could be made): the
 next build publishes even with an empty queue. */
 static bool g_tga_scene_yayinla = false;
+/* Diagnostics, monotonic: chunk meshes built, and builds that worked the
+memberships out again for a new centre, radius or chunk side. */
+static std::atomic<uint64_t> g_tga_scene_parca_kurulan{0};
+static std::atomic<uint64_t> g_tga_scene_merkez_n{0};
+/* The merged mesh's arrays, reused build after build (kur_m). */
+static std::vector<IPLVector3> g_tga_scene_v;
+static std::vector<IPLTriangle> g_tga_scene_tri;
+static std::vector<IPLint32> g_tga_scene_mi;
+static std::vector<IPLMaterial> g_tga_scene_mat;
+static std::vector<const std::string*> g_tga_scene_mat_ad;
+static std::vector<int> g_tga_scene_uye_tmp;
 
-/* Builds one box's mesh at the mirror's scale, or nullptr when it has no area
-or Steam Audio refuses it. A face whose two spanning axes are not both
-positive has zero area and is left out: a flat floor (minz == maxz) keeps its
-two coincident, opposite faces - a proper two-sided plane - and drops the four
-degenerate side faces rather than handing the ray tracer zero-area triangles.
-iplStaticMeshCreate copies everything, so the arrays are locals. Caller holds
-kur_m. */
-static IPLStaticMesh tga_scene_build(const tga_scene_tanim& b) {
+/* Appends one box to the merged mesh's arrays at the mirror's scale: its 8
+corners and the triangles of every face with area, all with the box's own
+material. A face whose two spanning axes are not both positive has zero area
+and is left out: a flat floor (minz == maxz) keeps its two coincident,
+opposite faces - a proper two-sided plane - and drops the four degenerate side
+faces rather than handing the ray tracer zero-area triangles. A box with no
+face adds nothing. Caller holds kur_m. */
+static void tga_scene_kutu_ekle(const tga_scene_tanim& b) {
 	const float k = g_tga_scene_ayna_olcek;
 	const float x0 = b.minx * k, x1 = b.maxx * k;
 	const float y0 = b.miny * k, y1 = b.maxy * k;
 	const float z0 = b.minz * k, z1 = b.maxz * k;
 	const bool dx = x1 > x0, dy = y1 > y0, dz = z1 > z0;
 	const bool face[6] = {dx && dy, dx && dy, dx && dz, dx && dz, dy && dz, dy && dz};
-	IPLTriangle tris[12];
-	IPLint32 mats[12];
-	int n = 0;
-	for (int f = 0; f < 6; f++) {
-		if (!face[f]) continue;
-		tris[n] = g_tga_scene_box_tris[f * 2];
-		mats[n++] = 0;
-		tris[n] = g_tga_scene_box_tris[f * 2 + 1];
-		mats[n++] = 0;
+	if (!face[0] && !face[2] && !face[4]) return;
+	/* The chunk's materials are few: a linear search by name. */
+	IPLint32 mi = -1;
+	for (size_t i = 0; i < g_tga_scene_mat_ad.size(); i++)
+		if (*g_tga_scene_mat_ad[i] == b.acoustic) { mi = (IPLint32)i; break; }
+	if (mi < 0) {
+		auto it = g_tga_scene_ayna_akustik.find(b.acoustic);
+		mi = (IPLint32)g_tga_scene_mat.size();
+		g_tga_scene_mat.push_back(it != g_tga_scene_ayna_akustik.end() ? it->second : g_tga_scene_generic);
+		g_tga_scene_mat_ad.push_back(&b.acoustic);
 	}
-	if (n == 0) return nullptr;
-	IPLVector3 verts[8] = {
+	const IPLint32 v0 = (IPLint32)g_tga_scene_v.size();
+	const IPLVector3 verts[8] = {
 		{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
 		{x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
 	};
-	auto it = g_tga_scene_ayna_akustik.find(b.acoustic);
-	IPLMaterial m = it != g_tga_scene_ayna_akustik.end() ? it->second : g_tga_scene_generic;
-	IPLStaticMeshSettings ms{};
-	ms.numVertices = 8;
-	ms.numTriangles = n;
-	ms.numMaterials = 1;
-	ms.vertices = verts;
-	ms.triangles = tris;
-	ms.materialIndices = mats;
-	ms.materials = &m;
+	g_tga_scene_v.insert(g_tga_scene_v.end(), verts, verts + 8);
+	for (int f = 0; f < 12; f++) {
+		if (!face[f / 2]) continue;
+		const IPLTriangle& t = g_tga_scene_box_tris[f];
+		g_tga_scene_tri.push_back(IPLTriangle{{v0 + t.indices[0], v0 + t.indices[1], v0 + t.indices[2]}});
+		g_tga_scene_mi.push_back(mi);
+	}
+}
+
+/* Builds a mesh from what tga_scene_kutu_ekle collected, or nullptr when it is
+empty or Steam Audio refuses it. iplStaticMeshCreate copies everything. The
+arrays are left empty for the next mesh. Caller holds kur_m. */
+static IPLStaticMesh tga_scene_mesh_yap() {
 	IPLStaticMesh mesh = nullptr;
-	if (iplStaticMeshCreate(g_tga_scene_fabrika, &ms, &mesh) != IPL_STATUS_SUCCESS) return nullptr;
+	if (!g_tga_scene_tri.empty() && g_tga_scene_fabrika) {
+		IPLStaticMeshSettings ms{};
+		ms.numVertices = (IPLint32)g_tga_scene_v.size();
+		ms.numTriangles = (IPLint32)g_tga_scene_tri.size();
+		ms.numMaterials = (IPLint32)g_tga_scene_mat.size();
+		ms.vertices = g_tga_scene_v.data();
+		ms.triangles = g_tga_scene_tri.data();
+		ms.materialIndices = g_tga_scene_mi.data();
+		ms.materials = g_tga_scene_mat.data();
+		if (iplStaticMeshCreate(g_tga_scene_fabrika, &ms, &mesh) != IPL_STATUS_SUCCESS) mesh = nullptr;
+	}
+	g_tga_scene_v.clear();
+	g_tga_scene_tri.clear();
+	g_tga_scene_mi.clear();
+	g_tga_scene_mat.clear();
+	g_tga_scene_mat_ad.clear();
 	return mesh;
+}
+
+static void tga_scene_parca_birak(tga_scene_parca& p) {
+	for (size_t i = 0; i < p.meshes.size(); i++) iplStaticMeshRelease(&p.meshes[i]);
+	p.meshes.clear();
+}
+
+/* The chunk's mesh from its members: one merged mesh, or - when Steam Audio
+refuses that - one mesh per member it accepts. Caller holds kur_m. */
+static void tga_scene_parca_insa(tga_scene_parca& p) {
+	tga_scene_parca_birak(p);
+	if (p.uyeler.empty()) return;
+	for (size_t i = 0; i < p.uyeler.size(); i++) tga_scene_kutu_ekle(g_tga_scene_ayna[p.uyeler[i]].t);
+	const bool bos = g_tga_scene_tri.empty();
+	IPLStaticMesh m = tga_scene_mesh_yap();
+	g_tga_scene_parca_kurulan.fetch_add(1, std::memory_order_relaxed);
+	if (m) { p.meshes.push_back(m); return; }
+	if (bos || p.uyeler.size() == 1) return;
+	for (size_t i = 0; i < p.uyeler.size(); i++) {
+		tga_scene_kutu_ekle(g_tga_scene_ayna[p.uyeler[i]].t);
+		IPLStaticMesh t = tga_scene_mesh_yap();
+		if (t) p.meshes.push_back(t);
+	}
+}
+
+/* Whether box b intersects the cube of half-size q.r around q's centre
+(touching counts). */
+static inline bool tga_scene_kupte(const tga_scene_aabb& b, const tga_scene_istek& q) {
+	return b.x1 >= q.x - q.r && b.x0 <= q.x + q.r && b.y1 >= q.y - q.r && b.y0 <= q.y + q.r
+		&& b.z1 >= q.z - q.r && b.z0 <= q.z + q.r;
+}
+static inline tga_scene_aabb tga_scene_kutu_aabb(const tga_scene_tanim& t) {
+	return tga_scene_aabb{t.minx, t.maxx, t.miny, t.maxy, t.minz, t.maxz};
+}
+
+/* The chunk a box belongs to: the chunk holding its centre, or, with a chunk
+side of 0, a chunk of its own (keyed by its id; the map is cleared whenever
+the side changes, so the two kinds of key never meet). */
+static long long tga_scene_parca_anahtar(int id, const tga_scene_tanim& t, float boy) {
+	if (!(boy > 0.0f)) return (long long)id;
+	/* Halved first: the sum of two huge coordinates would overflow. */
+	return tga_scene_anahtar(tga_scene_hucre(t.minx * 0.5f + t.maxx * 0.5f, boy),
+		tga_scene_hucre(t.miny * 0.5f + t.maxy * 0.5f, boy));
+}
+
+/* Marks chunk `key` for this build's pass. Caller holds kur_m. */
+static tga_scene_parca& tga_scene_parca_isaretle(long long key, bool zorla) {
+	tga_scene_parca& p = g_tga_scene_parcalar[key];
+	p.kirli = true;
+	if (zorla) p.zorla = true;
+	if (!p.listede) {
+		p.listede = true;
+		g_tga_scene_kirli_parca.push_back(key);
+	}
+	return p;
+}
+
+/* Box `id` leaves its chunk's list. Caller holds kur_m. */
+static void tga_scene_parcadan_cikar(int id, tga_scene_ayna_kutu& b) {
+	if (!b.yerlesik) return;
+	b.yerlesik = false;
+	tga_scene_parca& p = tga_scene_parca_isaretle(b.parca, false);
+	for (size_t i = 0; i < p.kutular.size(); i++) {
+		if (p.kutular[i] != id) continue;
+		p.kutular[i] = p.kutular.back();
+		p.kutular.pop_back();
+		break;
+	}
+}
+
+/* Box `id` joins the chunk of its current definition. Caller holds kur_m. */
+static void tga_scene_parcaya_koy(int id, tga_scene_ayna_kutu& b, float boy) {
+	b.parca = tga_scene_parca_anahtar(id, b.t, boy);
+	b.yerlesik = true;
+	b.degisti = false;
+	tga_scene_parca_isaretle(b.parca, false).kutular.push_back(id);
+}
+
+/* Works the chunk's members out for request q into `out`, sorted. Bounds
+first: a chunk wholly outside the cube costs one test, one wholly inside it
+none per box. Caller holds kur_m. */
+static void tga_scene_parca_uyeler(const tga_scene_parca& p, const tga_scene_istek& q, std::vector<int>& out) {
+	out.clear();
+	if (p.kutular.empty()) return;
+	if (q.r > 0.0f) {
+		if (!tga_scene_kupte(p.sinir, q)) return;
+		const bool hepsi = p.sinir.x0 >= q.x - q.r && p.sinir.x1 <= q.x + q.r && p.sinir.y0 >= q.y - q.r
+			&& p.sinir.y1 <= q.y + q.r && p.sinir.z0 >= q.z - q.r && p.sinir.z1 <= q.z + q.r;
+		if (!hepsi) {
+			for (size_t i = 0; i < p.kutular.size(); i++)
+				if (tga_scene_kupte(tga_scene_kutu_aabb(g_tga_scene_ayna[p.kutular[i]].t), q)) out.push_back(p.kutular[i]);
+			std::sort(out.begin(), out.end());
+			return;
+		}
+	}
+	out = p.kutular;
+	std::sort(out.begin(), out.end());
 }
 
 /* Caller holds kur_m. The scene first, then the generation's mesh references:
@@ -435,11 +636,13 @@ static void tga_scene_dokun(int id, tga_scene_ayna_kutu& b) {
 	g_tga_scene_dokunulan.push_back(id);
 }
 
-/* One build: takes the queue, applies it to the mirror, rebuilds what
-changed and, when anything did, publishes a new generation. Runs on the worker
-in real time and inline offline; needs a live context (the worker is joined
-before the context goes, tga_phonon_shutdown). */
-static void tga_scene_insa() {
+/* One build: takes the queue, applies it to the mirror, works out the
+members of every chunk that may have changed for request q, rebuilds the
+chunks whose members or their geometry changed and, when anything did,
+publishes a new generation. Runs on the worker in real time and inline
+offline; needs a live context (the worker is joined before the context goes,
+tga_phonon_shutdown). */
+static void tga_scene_insa(const tga_scene_istek& q) {
 	std::lock_guard<std::mutex> kl(g_tga_scene_kur_m);
 	if (!tga_phonon_ready()) return;
 	const auto t0 = std::chrono::steady_clock::now();
@@ -458,16 +661,33 @@ static void tga_scene_insa() {
 		ss.type = IPL_SCENETYPE_DEFAULT;
 		if (iplSceneCreate(g_tga_ipl, &ss, &g_tga_scene_fabrika) != IPL_STATUS_SUCCESS) g_tga_scene_fabrika = nullptr;
 	}
-	bool tum = false, olcek = false;
+	/* A new chunk side re-sorts every box into new chunks; a new centre or
+	radius works every chunk's members out again. */
+	const bool parcala = !g_tga_scene_kur_istek_var || q.parca != g_tga_scene_kur_istek.parca;
+	const bool merkez = parcala || q.r != g_tga_scene_kur_istek.r
+		|| (q.r > 0.0f && (q.x != g_tga_scene_kur_istek.x || q.y != g_tga_scene_kur_istek.y || q.z != g_tga_scene_kur_istek.z));
+	if (parcala) {
+		for (auto& kv : g_tga_scene_parcalar) tga_scene_parca_birak(kv.second);
+		g_tga_scene_parcalar.clear();
+		g_tga_scene_kirli_parca.clear();
+		for (auto& kv : g_tga_scene_ayna) kv.second.yerlesik = false;
+		/* Every chunk mesh just went: the next generation must be published
+		even if it comes out empty. */
+		if (!g_tga_scene_ayna.empty()) g_tga_scene_yayinla = true;
+	}
+	if (merkez && g_tga_scene_kur_istek_var) g_tga_scene_merkez_n.fetch_add(1, std::memory_order_relaxed);
+	g_tga_scene_kur_istek = q;
+	g_tga_scene_kur_istek_var = true;
+	bool tum = parcala, olcek = false;
 	g_tga_scene_degisen_akustik.clear();
 	for (size_t i = 0; i < ops.size(); i++) {
 		tga_scene_islem& op = ops[i];
 		if (op.tur == TGA_SCENE_EKLE) {
 			auto ins = g_tga_scene_ayna.try_emplace(op.id);
 			tga_scene_ayna_kutu& b = ins.first->second;
-			if (ins.second || !b.kuruldu || !tga_scene_tanim_esit(b.t, op.t)) {
+			if (ins.second || !tga_scene_tanim_esit(b.t, op.t)) {
 				b.t = std::move(op.t);
-				b.yeniden = true;
+				b.degisti = true;
 			}
 			b.var = true;
 			tga_scene_dokun(op.id, b);
@@ -485,49 +705,102 @@ static void tga_scene_insa() {
 			if (it != g_tga_scene_ayna_akustik.end() && tga_scene_malzeme_esit(it->second, op.m)) continue;
 			g_tga_scene_ayna_akustik[op.t.acoustic] = op.m;
 			g_tga_scene_degisen_akustik.push_back(op.t.acoustic);
-			tum = true;
 		} else if (op.tur == TGA_SCENE_OLCEK) {
 			if (op.k == g_tga_scene_ayna_olcek) continue;
 			g_tga_scene_ayna_olcek = op.k;
 			olcek = true;
-			tum = true;
 		}
 	}
 	ops.clear();
-	bool degisti = g_tga_scene_yayinla;
-	auto coz = [&](tga_scene_ayna_kutu& b) -> bool {
+	/* The mirror: a box that is gone leaves its chunk, a new or changed one
+	moves into the chunk of its definition (its old and new chunk are both
+	marked), an unchanged one stays where it is. */
+	auto coz = [&](int id, tga_scene_ayna_kutu& b) -> bool {
 		b.dokundu = false;
 		if (!b.var) {
-			if (b.mesh) {
-				iplStaticMeshRelease(&b.mesh);
-				b.mesh = nullptr;
-				degisti = true;
-			}
+			tga_scene_parcadan_cikar(id, b);
 			return false;
 		}
-		bool yap = b.yeniden || !b.kuruldu || olcek;
-		for (size_t i = 0; !yap && i < g_tga_scene_degisen_akustik.size(); i++)
-			if (b.t.acoustic == g_tga_scene_degisen_akustik[i]) yap = true;
-		if (!yap) return true;
-		if (b.mesh) iplStaticMeshRelease(&b.mesh);
-		b.mesh = g_tga_scene_fabrika ? tga_scene_build(b.t) : nullptr;
-		b.kuruldu = true;
-		b.yeniden = false;
-		degisti = true;
+		if (b.degisti || !b.yerlesik) {
+			if (b.degisti) b.yeni_tanim = true;
+			tga_scene_parcadan_cikar(id, b);
+			tga_scene_parcaya_koy(id, b, q.parca);
+		}
 		return true;
 	};
 	if (tum) {
 		for (auto it = g_tga_scene_ayna.begin(); it != g_tga_scene_ayna.end();) {
-			if (coz(it->second)) ++it;
+			if (coz(it->first, it->second)) ++it;
 			else it = g_tga_scene_ayna.erase(it);
 		}
 	} else {
 		for (size_t i = 0; i < g_tga_scene_dokunulan.size(); i++) {
 			auto it = g_tga_scene_ayna.find(g_tga_scene_dokunulan[i]);
-			if (it != g_tga_scene_ayna.end() && !coz(it->second)) g_tga_scene_ayna.erase(it);
+			if (it != g_tga_scene_ayna.end() && !coz(it->first, it->second)) g_tga_scene_ayna.erase(it);
 		}
 	}
 	g_tga_scene_dokunulan.clear();
+	/* A new scale rebuilds every chunk, a redefined acoustic every chunk
+	holding a box that names it. */
+	if (olcek) {
+		for (auto& kv : g_tga_scene_parcalar) tga_scene_parca_isaretle(kv.first, true);
+	} else if (!g_tga_scene_degisen_akustik.empty()) {
+		for (const auto& kv : g_tga_scene_ayna) {
+			if (!kv.second.yerlesik) continue;
+			for (size_t i = 0; i < g_tga_scene_degisen_akustik.size(); i++) {
+				if (kv.second.t.acoustic != g_tga_scene_degisen_akustik[i]) continue;
+				tga_scene_parca_isaretle(kv.second.parca, true);
+				break;
+			}
+		}
+	}
+	/* The chunks: members for q, and a new mesh where the members, their
+	geometry or their materials changed. A new centre visits every chunk (a
+	bounds test each for most); otherwise only the marked ones. */
+	bool degisti = g_tga_scene_yayinla;
+	std::vector<int>& yeni = g_tga_scene_uye_tmp;
+	auto isle = [&](tga_scene_parca& p) {
+		if (p.kirli) {
+			/* Bounds of every box in the chunk, members or not. */
+			for (size_t i = 0; i < p.kutular.size(); i++) {
+				const tga_scene_aabb a = tga_scene_kutu_aabb(g_tga_scene_ayna[p.kutular[i]].t);
+				if (i == 0) { p.sinir = a; continue; }
+				p.sinir.x0 = std::fmin(p.sinir.x0, a.x0); p.sinir.x1 = std::fmax(p.sinir.x1, a.x1);
+				p.sinir.y0 = std::fmin(p.sinir.y0, a.y0); p.sinir.y1 = std::fmax(p.sinir.y1, a.y1);
+				p.sinir.z0 = std::fmin(p.sinir.z0, a.z0); p.sinir.z1 = std::fmax(p.sinir.z1, a.z1);
+			}
+		}
+		tga_scene_parca_uyeler(p, q, yeni);
+		bool yap = p.zorla || yeni != p.uyeler;
+		/* Same members: rebuilt only when one of them changed shape. */
+		for (size_t i = 0; !yap && p.kirli && i < yeni.size(); i++)
+			if (g_tga_scene_ayna[yeni[i]].yeni_tanim) yap = true;
+		if (p.kirli)
+			for (size_t i = 0; i < p.kutular.size(); i++) g_tga_scene_ayna[p.kutular[i]].yeni_tanim = false;
+		p.kirli = false;
+		p.zorla = false;
+		p.listede = false;
+		if (!yap) return;
+		p.uyeler.swap(yeni);
+		const bool vardi = !p.meshes.empty();
+		tga_scene_parca_insa(p);
+		if (vardi || !p.meshes.empty()) degisti = true;
+	};
+	if (merkez) {
+		for (auto it = g_tga_scene_parcalar.begin(); it != g_tga_scene_parcalar.end();) {
+			isle(it->second);
+			if (it->second.kutular.empty()) it = g_tga_scene_parcalar.erase(it);
+			else ++it;
+		}
+	} else {
+		for (size_t i = 0; i < g_tga_scene_kirli_parca.size(); i++) {
+			auto it = g_tga_scene_parcalar.find(g_tga_scene_kirli_parca[i]);
+			if (it == g_tga_scene_parcalar.end()) continue;
+			isle(it->second);
+			if (it->second.kutular.empty()) g_tga_scene_parcalar.erase(it);
+		}
+	}
+	g_tga_scene_kirli_parca.clear();
 	if (!degisti) return;
 	tga_scene_nesil* n = new (std::nothrow) tga_scene_nesil();
 	IPLSceneSettings ss{};
@@ -543,14 +816,18 @@ static void tga_scene_insa() {
 	g_tga_scene_yayinla = false;
 	g_tga_scene_canli.fetch_add(1, std::memory_order_relaxed);
 	n->k = g_tga_scene_ayna_olcek;
-	n->meshes.reserve(g_tga_scene_ayna.size());
-	n->kutular.reserve(g_tga_scene_ayna.size());
-	for (const auto& kv : g_tga_scene_ayna) {
-		IPLStaticMesh m = kv.second.mesh;
-		if (!m) continue;
-		iplStaticMeshAdd(m, n->scene);
-		n->meshes.push_back(iplStaticMeshRetain(m));
-		tga_scene_izgara_ekle(*n, kv.second.t);
+	/* Every chunk mesh, and the members of every chunk that has one for the
+	inside-box lookup: exactly the boxes the simulators trace. (A member Steam
+	Audio refused in a per-box fallback stays in the lookup; moving a source
+	out of a box that is missing is harmless.) */
+	for (const auto& kv : g_tga_scene_parcalar) {
+		const tga_scene_parca& p = kv.second;
+		if (p.meshes.empty()) continue;
+		for (size_t i = 0; i < p.meshes.size(); i++) {
+			iplStaticMeshAdd(p.meshes[i], n->scene);
+			n->meshes.push_back(iplStaticMeshRetain(p.meshes[i]));
+		}
+		for (size_t i = 0; i < p.uyeler.size(); i++) tga_scene_izgara_ekle(*n, g_tga_scene_ayna[p.uyeler[i]].t);
 	}
 	iplSceneCommit(n->scene);
 	n->no = ++g_tga_scene_no;
@@ -560,6 +837,29 @@ static void tga_scene_insa() {
 	g_tga_scene_kur_us.store((unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
 }
+
+/* ---- RADIUS AND CHUNKS, MEASURED ----
+ *
+ * tg's real maps (main + 7 public maps, 5429 boxes), 16 looping reflecting
+ * sounds 3-9 units around the listener, steam direct on, default hybrid
+ * reflections, this machine:
+ *                          reflection run   direct path/frame   door build
+ *   before (no culling,    1.1-1.3 s        5-11 ms             6-9 ms
+ *     one mesh per box)
+ *   radius 0, chunk 16     365-440 ms       1.5-2.3 ms          5-9 ms
+ *   radius 60, chunk 0     100-137 ms       0.1-0.28 ms         0.3-0.4 ms
+ *   radius 60, chunk 8     95-125 ms        0.03-0.11 ms        0.26-0.5 ms
+ *   radius 60, chunk 16    88-132 ms        0.03-0.18 ms        0.24-0.28 ms
+ *   radius 60, chunk 32    88-124 ms        0.02-0.45 ms        0.20-0.24 ms
+ * (offline and real time, master muted, agree.) At radius 60 the cube holds
+ * ~145 boxes in 37 chunks of 16; a re-centre after walking 20 units builds
+ * ~5 chunks in 0.35 ms on the worker; the game thread's scene work stays at
+ * 0.01-0.04 ms a frame. 8, 16 and 32 trace alike here; 16 is the default: a
+ * door rebuilds a smaller chunk than at 32 in a dense town, with half the
+ * meshes of 8. What remains of a run at radius 60 is the simulation itself,
+ * not the scene. Larger radii, chunk 16: 90 -> 125 ms, 120 -> 128 ms, 180 ->
+ * 150 ms, 240 -> 175 ms, 360 -> 190-235 ms, 500 -> 215-237 ms, so a radius
+ * up to ~300 stays well inside 250 ms a run on these maps. */
 
 /* ---- C++ interface (game thread) ---- */
 
@@ -601,14 +901,17 @@ static void tga_scene_release_phonon() {
 	g_tga_scene_cur = nullptr;
 	for (size_t i = 0; i < g_tga_scene_emekli.size(); i++) tga_scene_nesil_sil_kilitli(g_tga_scene_emekli[i]);
 	g_tga_scene_emekli.clear();
-	for (auto& kv : g_tga_scene_ayna)
-		if (kv.second.mesh) iplStaticMeshRelease(&kv.second.mesh);
+	for (auto& kv : g_tga_scene_parcalar) tga_scene_parca_birak(kv.second);
+	g_tga_scene_parcalar.clear();
+	g_tga_scene_kirli_parca.clear();
+	g_tga_scene_kur_istek_var = false;
 	g_tga_scene_ayna.clear();
 	g_tga_scene_ayna_akustik.clear();
 	g_tga_scene_ayna_olcek = 1.0f;
 	g_tga_scene_kur_islem.clear();
 	g_tga_scene_dokunulan.clear();
 	g_tga_scene_yayinla = false;
+	g_tga_scene_gonderilen_var = false;
 	g_tga_scene_yolda.store(false, std::memory_order_release);
 	if (g_tga_scene_fabrika) iplSceneRelease(&g_tga_scene_fabrika);
 	g_tga_scene_fabrika = nullptr;
@@ -659,6 +962,7 @@ static bool tga_scene_add_box(int id, float minx, float maxx, float miny, float 
 	if (g_tga_scene_boxes.empty() && g_tga_scene_boxes.bucket_count() < TGA_SCENE_KOVA) g_tga_scene_boxes.reserve(TGA_SCENE_KOVA);
 	auto ins = g_tga_scene_boxes.try_emplace(id);
 	tga_scene_tanim& b = ins.first->second;
+	if (ins.second) g_tga_scene_kutu_n.store((int)g_tga_scene_boxes.size(), std::memory_order_relaxed);
 	if (!ins.second && b.minx == minx && b.maxx == maxx && b.miny == miny && b.maxy == maxy
 		&& b.minz == minz && b.maxz == maxz && b.acoustic == acoustic) return true;
 	b.minx = minx; b.maxx = maxx;
@@ -678,6 +982,7 @@ static bool tga_scene_remove_box(int id) {
 	auto it = g_tga_scene_boxes.find(id);
 	if (it == g_tga_scene_boxes.end()) return false;
 	g_tga_scene_boxes.erase(it);
+	g_tga_scene_kutu_n.store((int)g_tga_scene_boxes.size(), std::memory_order_relaxed);
 	tga_scene_islem op;
 	op.tur = TGA_SCENE_SIL;
 	op.id = id;
@@ -700,6 +1005,7 @@ static void tga_scene_reset() {
 		g_tga_scene_boxes.clear();
 	}
 	g_tga_scene_boxes.reserve(n > TGA_SCENE_KOVA ? n : TGA_SCENE_KOVA);
+	g_tga_scene_kutu_n.store(0, std::memory_order_relaxed);
 	tga_scene_islem op;
 	op.tur = TGA_SCENE_SIFIRLA;
 	tga_scene_islem_ekle(std::move(op));
@@ -724,3 +1030,25 @@ static void tga_scene_set_scale(float k) {
 	op.k = k;
 	tga_scene_islem_ekle(std::move(op));
 }
+
+/* sound_scene_radius and sound_scene_chunk, game units. Negative or
+non-finite is ignored and the property reads back unchanged; 0 turns the
+culling off (radius) or gives every box its own mesh (chunk). The next update
+hands the builder the new values (tga_scene_adim). */
+static float tga_scene_get_radius() { return g_tga_scene_yaricap.load(std::memory_order_relaxed); }
+static void tga_scene_set_radius(float r) {
+	if (!std::isfinite(r) || r < 0.0f) return;
+	g_tga_scene_yaricap.store(r, std::memory_order_relaxed);
+}
+static float tga_scene_get_chunk() { return g_tga_scene_parca_boy.load(std::memory_order_relaxed); }
+static void tga_scene_set_chunk(float c) {
+	if (!std::isfinite(c) || c < 0.0f) return;
+	g_tga_scene_parca_boy.store(c, std::memory_order_relaxed);
+}
+
+/* Diagnostics (game thread): the adopted generation's meshes and boxes, the
+chunk meshes built so far and the builds that re-centred. */
+static int tga_scene_mesh_count() { return g_tga_scene_cur ? (int)g_tga_scene_cur->meshes.size() : 0; }
+static int tga_scene_culled_box_count() { return g_tga_scene_cur ? (int)g_tga_scene_cur->kutular.size() : 0; }
+static uint64_t tga_scene_chunks_built() { return g_tga_scene_parca_kurulan.load(std::memory_order_relaxed); }
+static uint64_t tga_scene_recentres() { return g_tga_scene_merkez_n.load(std::memory_order_relaxed); }
