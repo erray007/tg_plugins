@@ -107,6 +107,15 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("void set_sound_scene_scale(float) property", asFUNCTION(tga_scene_set_scale), asCALL_CDECL);
 	e->RegisterGlobalFunction("float get_sound_scene_scale() property", asFUNCTION(tga_scene_get_scale), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint64 tga_scene_generation()", asFUNCTION(tga_scene_generation), asCALL_CDECL);
+	/* Scene builds run off the game thread in real time: the generation the
+	reflection simulator traces, whether an edit is not adopted yet, how many
+	generations are alive and the last build's duration. */
+	e->RegisterGlobalFunction("uint64 tga_scene_reflection_generation()", asFUNCTION(tga_scene_reflection_generation), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_scene_pending()", asFUNCTION(tga_scene_bekliyor), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_scene_generations_alive()", asFUNCTION(tga_scene_generations_alive), asCALL_CDECL);
+	e->RegisterGlobalFunction("uint tga_scene_build_us()", asFUNCTION(tga_scene_build_us), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_scene_step_us_max()", asFUNCTION(tga_scene_step_us_max), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_scene_step_us_reset()", asFUNCTION(tga_scene_step_us_reset), asCALL_CDECL);
 	/* The simulator, see tga_sim.h. sound_reflections stays false until the
 	user approves by ear; the gain is read by the reflection mix. */
 	e->RegisterGlobalFunction("bool get_sound_reflections() property", asFUNCTION(tga_get_reflections), asCALL_CDECL);

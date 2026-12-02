@@ -28,12 +28,14 @@
  *                      once for the listener.
  * Steam Audio forbids iplSimulatorCommit and iplSimulatorSetScene while ANY
  * simulation runs, and the scene's meshes are traced inside a run. So every
- * structural change - mesh add/remove/release, iplSceneCommit, SetScene,
- * iplSourceAdd/Remove, iplSimulatorCommit - happens on the game thread while
- * it holds g_tga_sim_gate, and the reflection thread holds the same gate for
- * the whole of each run. Scene EDITS touch no Steam Audio object (tga_scene.h
- * retires meshes and leaves the work to the commit), so an edit made while a
- * run is in progress is simply committed by a later update.
+ * structural change to the reflection simulator - SetScene, iplSourceAdd/
+ * Remove, iplSimulatorCommit - happens on the game thread while it holds
+ * g_tga_sim_gate, and the reflection thread holds the same gate for the whole
+ * of each run. The scene itself is never edited under a simulator at all:
+ * edits are queued, the worker builds and commits a NEW scene generation, and
+ * the game thread adopts it (tga_scene.h; tga_scene_adim below). The direct
+ * simulators switch to it at adoption, the reflection simulator at its next
+ * gated update; a generation is freed only once neither uses it.
  *
  * REFLECTION INPUTS NEVER WAIT FOR THE GATE. Positions and owners are
  * published per slot through atomics every frame, and the reflection thread
@@ -303,8 +305,9 @@ static std::atomic<uint64_t> g_tga_sim_runs{0};
 static std::atomic<unsigned int> g_tga_sim_run_us{0};
 static unsigned int tga_sim_reflection_run_us() { return g_tga_sim_run_us.load(std::memory_order_relaxed); }
 static std::thread g_tga_sim_thread;
-static IPLScene g_tga_sim_scene = nullptr;
-static uint64_t g_tga_sim_scene_gen = 0;
+/* The scene generation the reflection simulator was last committed with
+(game thread, under the gate); the reflection thread traces only this one. */
+static tga_scene_nesil* g_tga_sim_nesil = nullptr;
 static bool g_tga_sim_needs_commit = false;
 static std::atomic<float> g_tga_sim_scale{1.0f};
 
@@ -1183,7 +1186,7 @@ static void tga_sim_kaynak_konum(const tga_space_snapshot* sp, float& x, float& 
 	const float ly = g_tga_ly.load(std::memory_order_relaxed);
 	const float lz = g_tga_lz.load(std::memory_order_relaxed);
 	if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lz)) return;
-	tga_scene_kutudan_cikar(x, y, z, lx, ly, lz, 0.01f / tga_scene_get_scale());
+	tga_scene_kutudan_cikar(x, y, z, lx, ly, lz, 0.01f / tga_scene_olcek());
 }
 
 static void tga_sim_publish(int slot, const tga_space_snapshot* sp) {
@@ -1498,8 +1501,8 @@ static void tga_sim_bayrak_sifirla() {
 	g_tga_sim_ready.store(false, std::memory_order_release);
 	g_tga_sim_hold.store(false, std::memory_order_release);
 	g_tga_sim_cap.store(0, std::memory_order_relaxed);
-	g_tga_sim_scene = nullptr;
-	g_tga_sim_scene_gen = 0;
+	tga_scene_birakildi(g_tga_sim_nesil, g_tga_scene_cur);
+	g_tga_sim_nesil = nullptr;
 	g_tga_sim_needs_commit = false;
 	g_tga_butce_n_pub.store(-1, std::memory_order_relaxed);
 }
@@ -1660,8 +1663,8 @@ static void tga_sim_kurulum_kur(tga_sim_kurulum& k) {
 	}
 	c = tga_sim_cop{};
 	g_tga_kurulan_nesil = k.ayar_nesil;
-	g_tga_sim_scene = nullptr;
-	g_tga_sim_scene_gen = 0;
+	tga_scene_birakildi(g_tga_sim_nesil, g_tga_scene_cur);
+	g_tga_sim_nesil = nullptr;
 	g_tga_sim_needs_commit = true;
 	g_tga_sim_ready.store(false, std::memory_order_release);
 	g_tga_sim_hold.store(false, std::memory_order_release);
@@ -1896,7 +1899,6 @@ static bool tga_sim_yk_adim() {
 			if (!g_tga_reflections.load(std::memory_order_relaxed) || !tga_phonon_ready()
 				|| n == g_tga_basarisiz_nesil) return false;
 			tga_sim_yk_kur_baslat((int)g_tga_sim_reg.size());
-			tga_scene_commit_if_dirty();
 			return true;
 		}
 		const bool degisti = g_tga_ayar_nesil.load(std::memory_order_relaxed) != g_tga_kurulan_nesil;
@@ -1940,11 +1942,9 @@ static bool tga_sim_yk_adim() {
 		tga_sim_bayrak_sifirla();
 		g_tga_yk_evre = 0;
 		if (g_tga_reflections.load(std::memory_order_relaxed)) tga_sim_yk_kur_baslat(tutan);
-		tga_scene_commit_if_dirty();
 		return true;
 	}
-	/* 3: building. Nothing simulates, so the scene commits freely. */
-	tga_scene_commit_if_dirty();
+	/* 3: building. */
 	tga_sim_kurulum* k = g_tga_yk_hazir.exchange(nullptr, std::memory_order_acq_rel);
 	if (!k) return true;
 	g_tga_yk_evre = 0;
@@ -1962,12 +1962,7 @@ static void tga_sim_update_refl(bool wait) {
 		if (tga_sim_yk_adim()) return;
 		tga_refl_butce_guncelle();
 	}
-	if (!g_tga_sim) {
-		/* Nothing simulates reflections, so the scene can commit freely (the
-		direct simulator runs on this thread only). */
-		tga_scene_commit_if_dirty();
-		return;
-	}
+	if (!g_tga_sim) return;
 	const bool wanted = tga_sim_wanted();
 	tga_sim_select(wanted);
 	tga_refl_havuz_topla();
@@ -1976,7 +1971,6 @@ static void tga_sim_update_refl(bool wait) {
 	if (!wanted && g_tga_havuz_aktif.load(std::memory_order_relaxed) == 0
 		&& !g_tga_refl_dunya_aktif.load(std::memory_order_acquire)) {
 		tga_sim_teardown(true);
-		tga_scene_commit_if_dirty();
 		return;
 	}
 	const int cap = g_tga_sim_cap.load(std::memory_order_relaxed);
@@ -1990,19 +1984,21 @@ static void tga_sim_update_refl(bool wait) {
 		const bool was_held = g_tga_sim_hold.exchange(false, std::memory_order_acq_rel);
 		bool commit = g_tga_sim_needs_commit;
 		if (tga_sim_sources_gated()) commit = true;
-		tga_scene_commit_if_dirty();
-		IPLScene sc = tga_scene_current();
-		const uint64_t gen = tga_scene_generation();
-		if (sc && (sc != g_tga_sim_scene || gen != g_tga_sim_scene_gen)) {
-			if (sc != g_tga_sim_scene) iplSimulatorSetScene(g_tga_sim, sc);
-			g_tga_sim_scene = sc;
-			g_tga_sim_scene_gen = gen;
+		/* The adopted generation, already committed by the builder: switching
+		to it is a SetScene, never a scene edit. */
+		tga_scene_nesil* eski = nullptr;
+		const auto ts = std::chrono::steady_clock::now();
+		if (g_tga_scene_cur && g_tga_scene_cur != g_tga_sim_nesil) {
+			iplSimulatorSetScene(g_tga_sim, g_tga_scene_cur->scene);
+			eski = g_tga_sim_nesil;
+			g_tga_sim_nesil = g_tga_scene_cur;
+			g_tga_sim_scale.store(g_tga_sim_nesil->k, std::memory_order_relaxed);
 			commit = true;
 		}
 		/* ONE simulator commit per update, whatever changed. Sources added
 		before it join the committed set with it. */
 		bool now_ready = false;
-		if (commit && g_tga_sim_scene) {
+		if (commit && g_tga_sim_nesil) {
 			iplSimulatorCommit(g_tga_sim);
 			g_tga_sim_needs_commit = false;
 			now_ready = !g_tga_sim_ready.exchange(true, std::memory_order_acq_rel);
@@ -2010,13 +2006,16 @@ static void tga_sim_update_refl(bool wait) {
 				if (g_tga_src_bekle[i]) { g_tga_src_ekli[i] = true; g_tga_src_bekle[i] = false; }
 			}
 			tga_sim_birak_serbest();
+			/* The previous generation: no run can trace it after this commit. */
+			if (eski || now_ready) tga_scene_oyun_us(ts);
+			tga_scene_birakildi(eski, g_tga_scene_cur);
 		} else if (commit) {
 			g_tga_sim_needs_commit = true;
 		}
 		gate.unlock();
 		if (was_held || now_ready) tga_sim_wake();
 	} else {
-		bool bekleyen = g_tga_sim_needs_commit || tga_scene_pending();
+		bool bekleyen = g_tga_sim_needs_commit || g_tga_scene_cur != g_tga_sim_nesil;
 		for (int i = 0; i < cap && !bekleyen; i++)
 			if (g_tga_sim_owner[i] && !g_tga_sim_src[i].load(std::memory_order_relaxed)) bekleyen = true;
 		if (bekleyen) g_tga_sim_hold.store(true, std::memory_order_release);
@@ -2249,7 +2248,7 @@ static void tga_dsim_hazirla(tga_space_snapshot* sp) {
 		|| !tga_sim_diegetik(sp->bus.load(std::memory_order_relaxed)) || !tga_phonon_ready()) return;
 	IPLScene sc = tga_scene_committed();
 	if (!sc) return;
-	const float k = tga_scene_get_scale();
+	const float k = tga_scene_olcek();
 	float x, y, z;
 	tga_sim_kaynak_konum(sp, x, y, z);
 	if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
@@ -2431,18 +2430,80 @@ static void tga_dsim_update(float k) {
 		std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
 }
 
+/* Game thread, at adoption: the steam direct simulator and the prime move to
+the new generation at once. Both run only on this thread, so neither is inside
+a run; after this nothing but the reflection simulator can still hold the
+previous generation. */
+static void tga_dsim_sahne(const tga_scene_nesil* n) {
+	if (g_tga_dsim && g_tga_dsim_scene != n->scene) {
+		iplSimulatorSetScene(g_tga_dsim, n->scene);
+		iplSimulatorCommit(g_tga_dsim);
+		for (size_t i = 0; i < g_tga_dsim_birak.size(); i++) iplSourceRelease(&g_tga_dsim_birak[i]);
+		g_tga_dsim_birak.clear();
+		g_tga_dsim_scene = n->scene;
+		g_tga_dsim_scene_gen = n->no;
+		g_tga_dsim_damga++;
+	}
+	if (g_tga_psim && g_tga_psim_scene != n->scene) {
+		iplSimulatorSetScene(g_tga_psim, n->scene);
+		iplSimulatorCommit(g_tga_psim);
+		g_tga_psim_scene = n->scene;
+		g_tga_psim_gen = n->no;
+	}
+}
+
+/* THE SCENE STEP (game thread), first in every tga_sim_update. Queued edits
+start a build - on the worker in real time (one at a time; edits made during
+it start the next), inline offline - and a published generation is adopted
+with one exchange. Retired generations are freed on the worker in real time.
+No scene work here is proportional to the scene's size. */
+static void tga_scene_adim() {
+	const auto t0 = std::chrono::steady_clock::now();
+	struct olc { std::chrono::steady_clock::time_point t; ~olc() { tga_scene_oyun_us(t); } } o{t0};
+	const bool async = tga_sim_async();
+	if (tga_phonon_ready() && g_tga_scene_kirli.load(std::memory_order_acquire)) {
+		if (!async) tga_scene_insa();
+		else if (!g_tga_scene_yolda.exchange(true, std::memory_order_acq_rel))
+			tga_isci_ekle([] {
+				tga_scene_insa();
+				g_tga_scene_yolda.store(false, std::memory_order_release);
+			});
+	}
+	tga_scene_nesil* n = g_tga_scene_hazir.exchange(nullptr, std::memory_order_acq_rel);
+	if (n) {
+		tga_scene_nesil* eski = g_tga_scene_cur;
+		g_tga_scene_cur = n;
+		g_tga_scene_gen.store(n->no, std::memory_order_release);
+		tga_dsim_sahne(n);
+		tga_scene_birakildi(eski, g_tga_sim_nesil);
+	}
+	if (g_tga_scene_emekli.empty()) return;
+	if (async) {
+		std::vector<tga_scene_nesil*> v;
+		v.swap(g_tga_scene_emekli);
+		tga_isci_ekle([v] { for (size_t i = 0; i < v.size(); i++) tga_scene_nesil_sil(v[i]); });
+	} else {
+		for (size_t i = 0; i < g_tga_scene_emekli.size(); i++) tga_scene_nesil_sil(g_tga_scene_emekli[i]);
+		g_tga_scene_emekli.clear();
+	}
+}
+
+/* Diagnostic: the generation the reflection simulator traces (0: none). */
+static uint64_t tga_scene_reflection_generation() { return g_tga_sim_nesil ? g_tga_sim_nesil->no : 0; }
+
 /* Once per frame from tga_update, once per call from tga_render: routes,
-then reflections (scene commit included), then the steam direct path on the
-committed scene. */
+the scene step, then reflections, then the steam direct path on the adopted
+generation. */
 static void tga_sim_update(bool wait) {
 	tga_sim_yol_yenile();
-	const float k = tga_scene_get_scale();
-	g_tga_sim_scale.store(k, std::memory_order_relaxed);
 	const auto t0 = std::chrono::steady_clock::now();
+	tga_scene_adim();
+	const float k = tga_scene_olcek();
 	tga_sim_update_refl(wait);
 	const unsigned int us = (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - t0).count();
 	if (us > g_tga_refl_guncel_us_max.load(std::memory_order_relaxed)) g_tga_refl_guncel_us_max.store(us, std::memory_order_relaxed);
+	tga_scene_oyun_bitir();
 	tga_dsim_update(k);
 }
 
