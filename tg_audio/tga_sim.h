@@ -1139,9 +1139,11 @@ static void tga_sim_yol_yenile() {
 
 /* REFLECTIONS ARE DIEGETIC. They are mixed and returned by the world DSP on
 the diegetic bus, so only a sound whose root bus is the diegetic bus or one
-of its children (world 1, ambience 2, voice 3 - tga_dsp.h's bus tree) may
-hold an entry. A positioned interface or music sound never reflects. */
-static inline bool tga_sim_diegetik(int bus) { return bus >= 0 && bus <= 3; }
+of its children (world 1, ambience 2, voice 3, radio 4 - tga_dsp.h's bus
+tree, where every diegetic child comes before the first master child) may hold
+an entry. A positioned interface or music sound never reflects; music a thing in
+the world plays goes on radio. */
+static inline bool tga_sim_diegetik(int bus) { return bus >= 0 && bus <= 4; }
 
 static void tga_sim_free_slot(tga_sim_entry& e) {
 	if (e.slot < 0) return;
@@ -2050,7 +2052,7 @@ static void tga_sim_update_refl(bool wait) {
  * is removed. A sound that is not sounding (ended, paused) or is out of range
  * keeps its source but is not simulated, so the frame costs what is audible.
  * Only DIEGETIC sounds (tga_sim_diegetik: the diegetic bus, world, ambience,
- * voice) are simulated at all; a positioned interface or music sound keeps
+ * voice, radio) are simulated at all; a positioned interface or music sound keeps
  * the hand chain in either mode (tga_dsp.h, tga_steam_bu_ses).
  *
  * NOTHING MOVED, NOTHING SIMULATED. Every audible diegetic sound is simulated

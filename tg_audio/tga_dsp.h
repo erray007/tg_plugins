@@ -2333,8 +2333,11 @@ static FMOD_RESULT F_CALL tga_ortam_process_cb(FMOD_DSP_STATE* dsp_state,
  *     |  +- world            steps, guns, objects, NPCs, doors
  *     |  +- ambience         ambience loops, night, rain, wind
  *     |  +- voice            voice chat
+ *     |  +- radio            music a thing in the world plays (a player's
+ *     |                      music player): walls, water and reflections
+ *     |                      reach it like any world sound
  *     +- state               sleep breathing, heartbeat - inside the head
- *     +- music               musicpool
+ *     +- music               musicpool, map and background music
  *     +- ui                  menus, play_dry, notifications
  *
  * DIEGETIC IS A PARENT BECAUSE OF WHERE THE FILTER SITS. Ambience has to be
@@ -2342,7 +2345,11 @@ static FMOD_RESULT F_CALL tga_ortam_process_cb(FMOD_DSP_STATE* dsp_state,
  * to duck separately from the world. While the filter lived on the world group
  * those two were the same knob: ducking the group that carries the filter
  * ducks ambience with it. One level up and both fall out. Music must NOT be
- * filtered, so it hangs off master instead.
+ * filtered, so it hangs off master instead. Music that comes OUT OF the world
+ * is the exception, and it gets its own bus (radio) under diegetic rather
+ * than a flag on music, so the split is one routing decision the game makes
+ * per sound and every diegetic rule (medium, Steam occlusion, reflections)
+ * follows from the tree.
  *
  * VOICE IS DIEGETIC TOO (user's call, 2026-10-09): underwater and behind a
  * wall, speech does not get through in real life either. It was briefly a
@@ -2373,6 +2380,7 @@ enum tga_bus_id {
 	TGA_BUS_WORLD,
 	TGA_BUS_AMBIENCE,
 	TGA_BUS_VOICE,
+	TGA_BUS_RADIO,
 	TGA_BUS_STATE,
 	TGA_BUS_MUSIC,
 	TGA_BUS_UI,
@@ -2395,6 +2403,7 @@ static tga_bus g_tga_bus[TGA_BUS_SAYI] = {
 	{"world",    TGA_BUS_DIEGETIC, nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
 	{"ambience", TGA_BUS_DIEGETIC, nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
 	{"voice",    TGA_BUS_DIEGETIC, nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
+	{"radio",    TGA_BUS_DIEGETIC, nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
 	{"state",    -1,               nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
 	{"music",    -1,               nullptr, 100.0f, 100.0f, 100.0f, 0, 0},
 	{"ui",       -1,               nullptr, 100.0f, 100.0f, 100.0f, 0, 0},

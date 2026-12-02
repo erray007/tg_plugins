@@ -410,6 +410,10 @@ check(ou < 0 && om < 0, "a positioned ui or music sound gets no simulated values
 double oa = render("out/40b_ortam_duvar.wav", TON, 0, 5, true, 1, false, "ambience");
 double ov = render("out/40b_ses_duvar.wav", TON, 0, 5, true, 1, false, "voice");
 check(oa >= 0 && oa < 0.5 && ov >= 0 && ov < 0.5, "ambience and voice sounds are occluded (" + oa + ", " + ov + ")");
+/* Music a thing in the world plays goes on radio, a diegetic child, and is
+occluded like any world sound while the music bus is not. */
+double orad = render("out/40b_radyo_duvar.wav", TON, 0, 5, true, 1, false, "radio");
+check(orad >= 0 && orad < 0.5, "a radio sound is occluded (" + orad + ")");
 
 section("a source inside a box is not occluded by that box");
 double ki = render("out/40b_kapi_ic.wav", TON, 0, 3, true, 4);

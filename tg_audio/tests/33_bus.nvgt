@@ -78,6 +78,7 @@ check(sound_bus_exists("voice"), "voice var");
 check(sound_bus_exists("state"), "state var");
 check(sound_bus_exists("music"), "music var");
 check(sound_bus_exists("ui"), "ui var");
+check(sound_bus_exists("radio"), "radio var");
 /* An unknown name must be refused rather than silently creating a bus nobody
 routes to: a typo in the game would then "work" and be inaudible. */
 check(!sound_bus_exists("yok_boyle_bir_bus"), "bilinmeyen ad YOK");
