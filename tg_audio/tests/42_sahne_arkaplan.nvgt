@@ -277,6 +277,10 @@ sound_reflections = false;
 int kk = 0;
 while (kk < 2000 && tga_sim_exists()) { tga_update(); wait(2); kk++; }
 check(!tga_sim_exists(), "reflections off for the 5000-box part");
+/* The 5000 boxes lie 1000 units away: with the radius culling on they would
+never reach a generation (43_sahne_yaricap pins that). Off here, so this part
+still builds and publishes a 5006-box scene. */
+sound_scene_radius = 0;
 g0 = tga_scene_generation();
 kutular_ekle(100000);
 kutular_kontrol("5000 adds");
@@ -319,6 +323,7 @@ for (int i = 0; i < 20; i++) { tga_update(); wait(5); }
 check(tga_scene_generations_alive() == 1, "only the adopted generation is alive (" + tga_scene_generations_alive() + ")");
 s.close();
 king_phonon_propagation = false;
+sound_scene_radius = 60;
 tga_engine_shutdown();
 check(tga_scene_generations_alive() == 0, "the engine shutdown freed every generation (" + tga_scene_generations_alive() + ")");
 

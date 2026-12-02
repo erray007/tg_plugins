@@ -2457,17 +2457,63 @@ start a build - on the worker in real time (one at a time; edits made during
 it start the next), inline offline - and a published generation is adopted
 with one exchange. Retired generations are freed on the worker in real time.
 No scene work here is proportional to the scene's size. */
+/* The culling request follows the listener with hysteresis: a new centre
+only once the listener is more than a quarter of the radius from the last one
+on any axis, so a walking player re-centres every few steps and a player
+standing still never. A new radius or chunk side is taken at once. A
+non-finite listener keeps the last centre. A few float comparisons. */
+static void tga_scene_istek_guncelle() {
+	const float r = g_tga_scene_yaricap.load(std::memory_order_relaxed);
+	const float c = g_tga_scene_parca_boy.load(std::memory_order_relaxed);
+	const float lx = g_tga_lx.load(std::memory_order_relaxed);
+	const float ly = g_tga_ly.load(std::memory_order_relaxed);
+	const float lz = g_tga_lz.load(std::memory_order_relaxed);
+	const bool sonlu = std::isfinite(lx) && std::isfinite(ly) && std::isfinite(lz);
+	tga_scene_istek& q = g_tga_scene_istek;
+	if (!g_tga_scene_istek_var || q.r != r || q.parca != c) {
+		q.r = r;
+		q.parca = c;
+		if (sonlu || !g_tga_scene_istek_var) {
+			q.x = sonlu ? lx : 0.0f;
+			q.y = sonlu ? ly : 0.0f;
+			q.z = sonlu ? lz : 0.0f;
+		}
+		g_tga_scene_istek_var = true;
+		return;
+	}
+	if (!(r > 0.0f) || !sonlu) return;
+	const float h = r * 0.25f;
+	if (std::fabs(lx - q.x) > h || std::fabs(ly - q.y) > h || std::fabs(lz - q.z) > h) {
+		q.x = lx;
+		q.y = ly;
+		q.z = lz;
+	}
+}
+
 static void tga_scene_adim() {
 	const auto t0 = std::chrono::steady_clock::now();
 	struct olc { std::chrono::steady_clock::time_point t; ~olc() { tga_scene_oyun_us(t); } } o{t0};
 	const bool async = tga_sim_async();
-	if (tga_phonon_ready() && g_tga_scene_kirli.load(std::memory_order_acquire)) {
-		if (!async) tga_scene_insa();
-		else if (!g_tga_scene_yolda.exchange(true, std::memory_order_acq_rel))
-			tga_isci_ekle([] {
-				tga_scene_insa();
-				g_tga_scene_yolda.store(false, std::memory_order_release);
-			});
+	/* A build starts for queued edits, or for a new request while there are
+	boxes to cull. One at a time in real time: a request made during a build
+	waits for the next update, and the build takes the latest. */
+	if (tga_phonon_ready() && (!async || !g_tga_scene_yolda.load(std::memory_order_acquire))) {
+		tga_scene_istek_guncelle();
+		const bool yeni_istek = !g_tga_scene_gonderilen_var || !tga_scene_istek_esit(g_tga_scene_istek, g_tga_scene_gonderilen);
+		if (g_tga_scene_kirli.load(std::memory_order_acquire)
+			|| (yeni_istek && g_tga_scene_kutu_n.load(std::memory_order_relaxed) > 0)) {
+			g_tga_scene_gonderilen = g_tga_scene_istek;
+			g_tga_scene_gonderilen_var = true;
+			if (!async) tga_scene_insa(g_tga_scene_gonderilen);
+			else {
+				g_tga_scene_yolda.store(true, std::memory_order_release);
+				const tga_scene_istek q = g_tga_scene_gonderilen;
+				tga_isci_ekle([q] {
+					tga_scene_insa(q);
+					g_tga_scene_yolda.store(false, std::memory_order_release);
+				});
+			}
+		}
 	}
 	tga_scene_nesil* n = g_tga_scene_hazir.exchange(nullptr, std::memory_order_acq_rel);
 	if (n) {
