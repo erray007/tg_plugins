@@ -1838,9 +1838,17 @@ static double tga_reflection_frame_us() {
 	const unsigned long long n = g_tga_refl_kareler.load(std::memory_order_relaxed);
 	return n ? (double)g_tga_refl_ns.load(std::memory_order_relaxed) / 1000.0 / (double)n : 0.0;
 }
+/* The most expensive single frame since the last reset, ns: a frame over the
+block's real-time length is an output underrun however low the average. */
+static std::atomic<unsigned long long> g_tga_refl_ns_max{0};
+static double tga_reflection_frame_us_max() {
+	return (double)g_tga_refl_ns_max.load(std::memory_order_relaxed) / 1000.0;
+}
+static double tga_reflection_frames() { return (double)g_tga_refl_kareler.load(std::memory_order_relaxed); }
 static void tga_reflection_cost_reset() {
 	g_tga_refl_ns.store(0, std::memory_order_relaxed);
 	g_tga_refl_kareler.store(0, std::memory_order_relaxed);
+	g_tga_refl_ns_max.store(0, std::memory_order_relaxed);
 }
 
 static const unsigned int TGA_REFL_BLOK_MAX = 8192;
@@ -1853,6 +1861,12 @@ struct tga_refl_dunya_durum {
 	float sondur = 1.0f;
 	bool mixer_kuyruk = false;
 	int mixer_bos = 0;
+	/* Effects run in the last frame, and the cost per effect of this epoch's
+	last 32 frames (the budget's measurement, tga_sim.h REAL TIME). */
+	int uygulanan = 0;
+	float olcum[32];
+	float siralama[32];
+	unsigned int ema_n = 0;
 	float wl[TGA_REFL_BLOK_MAX];
 	float wr[TGA_REFL_BLOK_MAX];
 };
@@ -1873,6 +1887,7 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 	g_tga_refl_toplam.numSamples = frame;
 	bool mixer_yazildi = false;
 	int aktif = 0;
+	d.uygulanan = 0;
 	for (int gi = 0; gi < TGA_REFL_HAVUZ; gi++) {
 		tga_refl_giris* e = g_tga_havuz[gi].load(std::memory_order_seq_cst);
 		if (!e || e->durum.load(std::memory_order_acquire) != 1) continue;
@@ -1914,8 +1929,12 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 			e->son_nesil = g_tga_src_nesil[slot].load(std::memory_order_seq_cst);
 		} else {
 			if (!e->son_var) {
-				/* Never simulated: nothing to render, and nothing to ring out. */
-				if (sahipsiz) e->durum.store(2, std::memory_order_release);
+				/* Never simulated: nothing to render, and nothing to ring out -
+				the effect never ran, so it is still clean. */
+				if (sahipsiz) {
+					e->temiz.store(true, std::memory_order_relaxed);
+					e->durum.store(2, std::memory_order_release);
+				}
 				continue;
 			}
 			if (ir_tipi) {
@@ -1966,6 +1985,7 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 		cikan.numChannels = kanal;
 		const IPLAudioEffectState s = iplReflectionEffectApply(e->fx, &p, &e->in, &cikan, mix ? g_tga_refl_mixer : nullptr);
 		g_tga_refl_blok.fetch_add(1, std::memory_order_relaxed);
+		d.uygulanan++;
 		float tepe = 1.0f;
 		if (mix) {
 			mixer_yazildi = true;
@@ -2005,6 +2025,7 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 		else e->bitis = 0;
 		if (sahipsiz && e->bitis >= 2) {
 			iplReflectionEffectReset(e->fx);
+			e->temiz.store(true, std::memory_order_relaxed);
 			e->durum.store(2, std::memory_order_release);
 		}
 	}
@@ -2082,7 +2103,7 @@ static bool tga_refl_dunya(unsigned int length) {
 	if (length == 0 || length > TGA_REFL_BLOK_MAX) return false;
 	if (!tga_sim_enter()) { d.aktif = false; return false; }
 	const unsigned int ep = g_tga_sim_epoch.load(std::memory_order_relaxed);
-	if (d.devir != ep) { d.devir = ep; d.aktif = false; }
+	if (d.devir != ep) { d.devir = ep; d.aktif = false; d.ema_n = 0; }
 	const int frame = tga_phonon_frame_size();
 	if (!d.aktif) {
 		if (g_tga_havuz_aktif.load(std::memory_order_relaxed) == 0 || frame <= 0) {
@@ -2119,8 +2140,24 @@ static bool tga_refl_dunya(unsigned int length) {
 		if (d.pos >= frame) {
 			const auto t0 = std::chrono::steady_clock::now();
 			tga_refl_dunya_kare(d);
-			g_tga_refl_ns.fetch_add((unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(
-				std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
+			const unsigned long long ns = (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now() - t0).count();
+			g_tga_refl_ns.fetch_add(ns, std::memory_order_relaxed);
+			if (ns > g_tga_refl_ns_max.load(std::memory_order_relaxed)) g_tga_refl_ns_max.store(ns, std::memory_order_relaxed);
+			/* The budget's measurement: the whole frame (decode and mixer
+			included) per effect run, per epoch, as the MEDIAN of the last 32
+			frames - an average let single preempted frames (MEASURED up to 41
+			ms against ~6) cut sounds a sustained cost never would. */
+			if (d.uygulanan > 0) {
+				d.olcum[d.ema_n & 31] = (float)((double)ns / (double)d.uygulanan);
+				d.ema_n++;
+				const unsigned int n = d.ema_n < 32 ? d.ema_n : 32;
+				for (unsigned int j = 0; j < n; j++) d.siralama[j] = d.olcum[j];
+				std::nth_element(d.siralama, d.siralama + n / 2, d.siralama + n);
+				g_tga_refl_giris_ns.store(d.siralama[n / 2], std::memory_order_relaxed);
+				g_tga_refl_giris_ornek.store(d.ema_n, std::memory_order_relaxed);
+				g_tga_refl_giris_devir.store(d.devir, std::memory_order_release);
+			}
 			g_tga_refl_kareler.fetch_add(1, std::memory_order_relaxed);
 			d.pos = 0;
 			if (d.bitis >= 2) {

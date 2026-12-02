@@ -85,6 +85,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -93,6 +95,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #endif
 #include "tga_engine.h"
 #include "tga_phonon.h"
@@ -185,6 +188,11 @@ struct tga_refl_giris {
 	/* Evicted: the pool is at its ceiling and a slot holder needs an entry,
 	so this ring-out (the oldest) fades out over 25 ms and is handed back. */
 	std::atomic<bool> atil{false};
+	/* No input since the effect was made or last reset. Taking an entry
+	resets it only when this is false: a reset of a long convolution was
+	MEASURED at up to 1.4 ms on the game thread, and the usual way back - rung
+	out - already reset it on the mixer thread. */
+	std::atomic<bool> temiz{true};
 	/* Game thread: when the sound let go, to find the oldest ring-out. */
 	std::chrono::steady_clock::time_point sahipsiz_zaman;
 	std::atomic<tga_space_snapshot*> sp{nullptr};
@@ -340,6 +348,192 @@ static std::atomic<float> g_tga_sim_built_duration{0.0f};
 static std::atomic<float> g_tga_sim_built_hybrid{0.0f};
 static std::atomic<int> g_tga_sim_cap{0};
 
+/* ---- REAL TIME ----
+ *
+ * MEASURED LIVE (an Intel N100, four cores, the F5 menu's cycle with 16
+ * looping sounds in a brick room, master muted), before this section:
+ *   setter (convolution 0.5..2 s)  72..360 ms on the game thread: the 25 ms
+ *                                  output fade waited out (up to 89 ms with a
+ *                                  slow mixer), the join on the reflection
+ *                                  run in progress (up to 170 ms), freeing
+ *                                  the old objects (20..40 ms), the build
+ *   the next tga_update            57..298 ms: sixteen sources (~12 ms each at
+ *                                  2 s) and effects (~4.5 ms) created inline
+ *   world DSP per 10.7 ms block    6.3 / 13.1 / 21.8 / 32.5 ms at 0.5 / 1 /
+ *                                  1.5 / 2 s - about 0.9 ms per reflecting
+ *                                  sound and second of IR; the mixer fell to
+ *                                  72 / 44 / 30 blocks a second: crackle
+ * Steady game frames were no worse than with reflections off once the
+ * transients were gone; the stutter and the ping were the transients.
+ *
+ * So a real-time engine (tga_sim_async) gets three guarantees:
+ *   1. A SETTER NEVER BLOCKS. It records the change; tga_sim_update drives a
+ *      rebuild across frames (tga_sim_yk_adim) and the heavy work - building
+ *      the simulator and the first sources and effects, freeing the old ones
+ *      - runs on a worker thread (tga_isci). Sources and effects a new
+ *      reflecting sound needs later come from the worker too (spares); until
+ *      they arrive the sound simply has no reflections yet.
+ *   2. THE WORLD DSP KEEPS A BUDGET, sound_reflection_budget of a block
+ *      (0.75: 0.6 MEASURED capping the default hybrid to 13 of 16 under
+ *      load, at 0.3..0.5 ms a sound; 8 ms of a 10.7 ms block still leaves
+ *      the rest of the mix its room). It measures its own cost per entry it
+ *      runs; the game thread
+ *      turns that into the number of entries that fit (g_tga_butce_n) and
+ *      caps the reflecting sounds (nearest first) and the ring-outs by it.
+ *   3. THE SIMULATION YIELDS. The reflection thread, the worker and Steam
+ *      Audio's own simulation threads run below normal priority.
+ * The offline engine keeps the synchronous paths: its mixer runs on the game
+ * thread with no deadline, and every earlier test relies on a setter having
+ * taken effect when it returns. tga_reflection_realtime_paths(true) runs the
+ * real-time paths offline anyway, for the tests of these guarantees. */
+static std::atomic<bool> g_tga_rt_zorla{false};
+static bool tga_sim_async() { return !g_tga_nrt || g_tga_rt_zorla.load(std::memory_order_relaxed); }
+static void tga_reflection_realtime_paths(bool v) { g_tga_rt_zorla.store(v, std::memory_order_relaxed); }
+
+/* Game thread: the longest reflection update since the last reset, us. */
+static std::atomic<unsigned int> g_tga_refl_guncel_us_max{0};
+
+/* The rebuild state (game thread). 0 none, 1 stopping the run and fading
+the output, 2 waiting for the mixer to let go, 3 building on the worker. */
+static int g_tga_yk_evre = 0;
+static std::chrono::steady_clock::time_point g_tga_yk_t0;
+/* Bumped by every setting that needs a new simulator; the live one was built
+from g_tga_kurulan_nesil, and a failed build is not retried until the
+settings change again. */
+static std::atomic<unsigned int> g_tga_ayar_nesil{1};
+static unsigned int g_tga_kurulan_nesil = 0;
+static unsigned int g_tga_basarisiz_nesil = 0;
+/* Set by the reflection thread as it ends, so the join never waits. */
+static std::atomic<bool> g_tga_sim_thread_bitti{false};
+
+/* ---- the budget ---- */
+static std::atomic<float> g_tga_refl_butce{0.75f};
+static float tga_get_reflection_budget() { return g_tga_refl_butce.load(std::memory_order_relaxed); }
+static void tga_set_reflection_budget(float v) {
+	if (!std::isfinite(v)) return;
+	g_tga_refl_butce.store(v < 0.05f ? 0.05f : (v > 0.95f ? 0.95f : v), std::memory_order_relaxed);
+}
+/* Published by the world DSP: its smoothed cost per entry it ran, ns, the
+epoch that average belongs to and how many frames it holds. */
+static std::atomic<float> g_tga_refl_giris_ns{0.0f};
+static std::atomic<unsigned int> g_tga_refl_giris_devir{~0u};
+static std::atomic<unsigned int> g_tga_refl_giris_ornek{0};
+/* Game thread. ns per IR sample per entry, learned from the last measured
+build and used to size a new one before it has run; the start is the
+measured N100 hybrid figure (~0.3 ms for 7200 samples), which overestimates
+convolution (~20 ns), so a first guess errs on the safe side. */
+static float g_tga_butce_ns_ornek = 40.0f;
+static int g_tga_butce_n = 0;
+static std::chrono::steady_clock::time_point g_tga_butce_artis;
+static std::atomic<int> g_tga_butce_n_pub{-1};
+static int tga_reflection_budget_sources() { return g_tga_butce_n_pub.load(std::memory_order_relaxed); }
+/* Diagnostic: the world DSP's measured cost per entry, us (0 before any). */
+static double tga_reflection_entry_us() { return (double)g_tga_refl_giris_ns.load(std::memory_order_relaxed) / 1000.0; }
+static double tga_refl_blok_ns() {
+	const int rate = tga_phonon_sample_rate();
+	return rate > 0 ? 1e9 * (double)tga_phonon_frame_size() / (double)rate : 0.0;
+}
+static double tga_reflection_budget_us() {
+	return (double)g_tga_refl_butce.load(std::memory_order_relaxed) * tga_refl_blok_ns() / 1000.0;
+}
+/* How many entries of `per_ns` each fit the budget, 1..TGA_REFL_HAVUZ. */
+static int tga_refl_butce_hesap(double per_ns) {
+	if (!(per_ns > 0.0)) return TGA_REFL_HAVUZ;
+	const double n = (double)g_tga_refl_butce.load(std::memory_order_relaxed) * tga_refl_blok_ns() / per_ns;
+	if (!(n >= 1.0)) return 1;
+	return n >= (double)TGA_REFL_HAVUZ ? TGA_REFL_HAVUZ : (int)n;
+}
+static double tga_refl_giris_tahmin(int ir) {
+	const int f = tga_phonon_frame_size();
+	return (double)g_tga_butce_ns_ornek * (double)(ir > f ? ir : f);
+}
+
+/* ---- thread priority ---- */
+static void tga_thread_dusuk() {
+#ifdef _WIN32
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+}
+#ifdef _WIN32
+static void tga_thread_kimlikleri(std::vector<DWORD>& v) {
+	v.clear();
+	HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	if (h == INVALID_HANDLE_VALUE) return;
+	const DWORD pid = GetCurrentProcessId();
+	THREADENTRY32 te{};
+	te.dwSize = sizeof(te);
+	if (Thread32First(h, &te)) {
+		do { if (te.th32OwnerProcessID == pid) v.push_back(te.th32ThreadID); } while (Thread32Next(h, &te));
+	}
+	CloseHandle(h);
+}
+/* Steam Audio starts its simulation threads inside iplSimulatorCreate and
+offers no priority setting: the threads that appeared across the call are
+those, and they go below normal like the reflection thread. */
+static void tga_yeni_threadler_dusuk(const std::vector<DWORD>& once) {
+	std::vector<DWORD> sonra;
+	tga_thread_kimlikleri(sonra);
+	for (size_t i = 0; i < sonra.size(); i++) {
+		if (std::find(once.begin(), once.end(), sonra[i]) != once.end()) continue;
+		HANDLE t = OpenThread(THREAD_SET_LIMITED_INFORMATION, FALSE, sonra[i]);
+		if (!t) continue;
+		SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
+		CloseHandle(t);
+	}
+}
+#endif
+
+/* ---- the worker ----
+ *
+ * One thread, one FIFO queue, started on first use and joined by the engine
+ * shutdown after it has run everything queued. FIFO is what the release
+ * order rests on: a spare made for a simulator is queued before that
+ * simulator's release, so it is freed before it. */
+static std::thread g_tga_isci;
+static std::mutex g_tga_isci_m;
+static std::condition_variable g_tga_isci_cv;
+static std::deque<std::function<void()>> g_tga_isci_kuyruk;
+static bool g_tga_isci_dur = false;
+
+static void tga_isci_main() {
+	tga_thread_dusuk();
+	for (;;) {
+		std::function<void()> is;
+		{
+			std::unique_lock<std::mutex> l(g_tga_isci_m);
+			g_tga_isci_cv.wait(l, [] { return g_tga_isci_dur || !g_tga_isci_kuyruk.empty(); });
+			if (g_tga_isci_kuyruk.empty()) return;
+			is = std::move(g_tga_isci_kuyruk.front());
+			g_tga_isci_kuyruk.pop_front();
+		}
+		is();
+	}
+}
+/* Queues a job; a thread that cannot be started runs it here instead. */
+static void tga_isci_ekle(std::function<void()> is) {
+	bool satirda = false;
+	{
+		std::lock_guard<std::mutex> l(g_tga_isci_m);
+		if (!g_tga_isci.joinable()) {
+			g_tga_isci_dur = false;
+			try { g_tga_isci = std::thread(tga_isci_main); } catch (...) { satirda = true; }
+		}
+		if (!satirda) g_tga_isci_kuyruk.push_back(std::move(is));
+	}
+	if (satirda) { is(); return; }
+	g_tga_isci_cv.notify_one();
+}
+/* Runs everything queued, then ends the thread. */
+static void tga_isci_bitir() {
+	{
+		std::lock_guard<std::mutex> l(g_tga_isci_m);
+		g_tga_isci_dur = true;
+	}
+	g_tga_isci_cv.notify_all();
+	if (g_tga_isci.joinable()) g_tga_isci.join();
+	g_tga_isci_dur = false;
+}
+
 /* ---- listener frame ---- */
 
 /* The listener basis in the world frame, for rotation `rot`: ahead =
@@ -459,13 +653,21 @@ static bool tga_sim_slot_ready(const tga_space_snapshot* sp) {
 static void tga_sim_build();
 static void tga_sim_rebuild();
 
+/* A setting that needs a new simulator changed. Offline it rebuilds here;
+in real time tga_sim_update notices the new generation and rebuilds across
+frames (REAL TIME). */
+static void tga_sim_ayar_degisti() {
+	g_tga_ayar_nesil.fetch_add(1, std::memory_order_relaxed);
+	if (!tga_sim_async()) tga_sim_rebuild();
+}
+
 static bool tga_get_reflections() { return g_tga_reflections.load(std::memory_order_relaxed); }
-/* true builds the simulator if the engine is up; engine init builds it
-otherwise. false lets tga_sim_update release everything once the tails have
-rung out. */
+/* true builds the simulator if the engine is up (in real time the next
+update starts that build on the worker); engine init builds it otherwise.
+false lets tga_sim_update release everything once the tails have rung out. */
 static void tga_set_reflections(bool v) {
 	g_tga_reflections.store(v, std::memory_order_relaxed);
-	if (v && !g_tga_sim && tga_phonon_ready()) tga_sim_build();
+	if (v && !g_tga_sim && tga_phonon_ready() && !tga_sim_async()) tga_sim_build();
 	tga_sim_wake();
 }
 static float tga_get_reflection_gain() { return g_tga_reflection_gain.load(std::memory_order_relaxed); }
@@ -478,12 +680,12 @@ static void tga_set_reflection_gain(float g) {
 static int tga_get_reflection_type() { return g_tga_refl_type.load(std::memory_order_relaxed); }
 static void tga_set_reflection_type(int v) {
 	v = v < 0 ? 0 : (v > 2 ? 2 : v);
-	if (g_tga_refl_type.exchange(v) != v) tga_sim_rebuild();
+	if (g_tga_refl_type.exchange(v) != v) tga_sim_ayar_degisti();
 }
 static int tga_get_reflection_rays() { return g_tga_refl_rays.load(std::memory_order_relaxed); }
 static void tga_set_reflection_rays(int v) {
 	v = v < 64 ? 64 : (v > 8192 ? 8192 : v);
-	if (g_tga_refl_rays.exchange(v) != v) tga_sim_rebuild();
+	if (g_tga_refl_rays.exchange(v) != v) tga_sim_ayar_degisti();
 }
 static int tga_get_reflection_bounces() { return g_tga_refl_bounces.load(std::memory_order_relaxed); }
 static void tga_set_reflection_bounces(int v) {
@@ -493,23 +695,29 @@ static float tga_get_reflection_duration() { return g_tga_refl_duration.load(std
 static void tga_set_reflection_duration(float v) {
 	if (!std::isfinite(v)) return;
 	v = v < 0.1f ? 0.1f : (v > 2.0f ? 2.0f : v);
-	if (g_tga_refl_duration.exchange(v) != v) tga_sim_rebuild();
+	if (g_tga_refl_duration.exchange(v) != v) tga_sim_ayar_degisti();
 }
 static float tga_get_reflection_hybrid_time() { return g_tga_refl_hybrid.load(std::memory_order_relaxed); }
 static void tga_set_reflection_hybrid_time(float v) {
 	if (!std::isfinite(v)) return;
 	v = v < 0.05f ? 0.05f : (v > 1.0f ? 1.0f : v);
-	if (g_tga_refl_hybrid.exchange(v) != v) tga_sim_rebuild();
+	if (g_tga_refl_hybrid.exchange(v) != v) tga_sim_ayar_degisti();
 }
 static bool tga_get_reflection_mixer() { return g_tga_refl_mixer_on.load(std::memory_order_relaxed); }
 static void tga_set_reflection_mixer(bool v) {
-	if (g_tga_refl_mixer_on.exchange(v) != v) tga_sim_rebuild();
+	if (g_tga_refl_mixer_on.exchange(v) != v) tga_sim_ayar_degisti();
 }
 static int tga_get_reflection_sources() { return g_tga_refl_sources.load(std::memory_order_relaxed); }
 static void tga_set_reflection_sources(int v) {
 	v = v < 1 ? 1 : (v > TGA_SIM_SLOTS ? TGA_SIM_SLOTS : v);
-	if (g_tga_refl_sources.exchange(v) != v) tga_sim_rebuild();
+	if (g_tga_refl_sources.exchange(v) != v) tga_sim_ayar_degisti();
 }
+
+static int tga_reflection_built_type() { return g_tga_sim_built_type.load(std::memory_order_relaxed); }
+static float tga_reflection_built_duration() { return g_tga_sim_built_duration.load(std::memory_order_relaxed); }
+static bool tga_reflection_rebuilding() { return g_tga_yk_evre != 0; }
+static double tga_reflection_update_us_max() { return (double)g_tga_refl_guncel_us_max.load(std::memory_order_relaxed); }
+static void tga_reflection_update_us_reset() { g_tga_refl_guncel_us_max.store(0, std::memory_order_relaxed); }
 
 static int tga_reflection_source_count() { return g_tga_sim_count; }
 static uint64_t tga_sim_reflection_runs() { return g_tga_sim_runs.load(std::memory_order_acquire); }
@@ -538,6 +746,40 @@ static double tga_private_mb() {
 	return 0.0;
 }
 
+/* Diagnostic: this process's CPU time (user + kernel, every thread), ms. A
+phase's delta over its wall time is how many cores the process kept busy. */
+static double tga_process_cpu_ms() {
+#ifdef _WIN32
+	FILETIME c, x, k, u;
+	if (GetProcessTimes(GetCurrentProcess(), &c, &x, &k, &u)) {
+		const uint64_t kk = ((uint64_t)k.dwHighDateTime << 32) | k.dwLowDateTime;
+		const uint64_t uu = ((uint64_t)u.dwHighDateTime << 32) | u.dwLowDateTime;
+		return (double)(kk + uu) / 10000.0;
+	}
+#endif
+	return 0.0;
+}
+
+/* Diagnostic: this process's thread count (Steam Audio's simulation workers
+included). */
+static int tga_process_threads() {
+#ifdef _WIN32
+	HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	if (h == INVALID_HANDLE_VALUE) return 0;
+	const DWORD pid = GetCurrentProcessId();
+	THREADENTRY32 te{};
+	te.dwSize = sizeof(te);
+	int n = 0;
+	if (Thread32First(h, &te)) {
+		do { if (te.th32OwnerProcessID == pid) n++; } while (Thread32Next(h, &te));
+	}
+	CloseHandle(h);
+	return n;
+#else
+	return 0;
+#endif
+}
+
 /* Whether slots are handed out at all. The steam direct path does not need
 slots: it has its own simulator (THE STEAM DIRECT PATH below). */
 static bool tga_sim_wanted() { return g_tga_sim && g_tga_reflections.load(std::memory_order_relaxed); }
@@ -547,14 +789,15 @@ static bool tga_sim_wanted() { return g_tga_sim && g_tga_reflections.load(std::m
 /* The IR length an entry's effect (and the mixer) is built for, samples: the
 whole duration for convolution, the convolution part for hybrid, nothing
 worth the name for parametric. */
-static int tga_refl_ir_boyu() {
-	const int rate = tga_phonon_sample_rate();
-	const int t = g_tga_sim_built_type.load(std::memory_order_relaxed);
+static int tga_refl_ir_boyu_icin(int t, float sure, float hibrit) {
 	if (t == IPL_REFLECTIONEFFECTTYPE_PARAMETRIC) return tga_phonon_frame_size();
-	const float s = (t == IPL_REFLECTIONEFFECTTYPE_HYBRID)
-		? g_tga_sim_built_hybrid.load(std::memory_order_relaxed)
-		: g_tga_sim_built_duration.load(std::memory_order_relaxed);
-	return (int)ceilf(s * (float)rate);
+	const float s = (t == IPL_REFLECTIONEFFECTTYPE_HYBRID) ? hibrit : sure;
+	return (int)ceilf(s * (float)tga_phonon_sample_rate());
+}
+static int tga_refl_ir_boyu() {
+	return tga_refl_ir_boyu_icin(g_tga_sim_built_type.load(std::memory_order_relaxed),
+		g_tga_sim_built_duration.load(std::memory_order_relaxed),
+		g_tga_sim_built_hybrid.load(std::memory_order_relaxed));
 }
 
 static void tga_refl_giris_sil(tga_refl_giris* e) {
@@ -565,12 +808,13 @@ static void tga_refl_giris_sil(tga_refl_giris* e) {
 	delete e;
 }
 
-static tga_refl_giris* tga_refl_giris_yap() {
+/* Any thread: it touches nothing but the context. */
+static tga_refl_giris* tga_refl_giris_yap_icin(int tip, int ir) {
 	tga_refl_giris* e = new (std::nothrow) tga_refl_giris();
 	if (!e) return nullptr;
 	IPLReflectionEffectSettings rs{};
-	rs.type = (IPLReflectionEffectType)g_tga_sim_built_type.load(std::memory_order_relaxed);
-	rs.irSize = tga_refl_ir_boyu();
+	rs.type = (IPLReflectionEffectType)tip;
+	rs.irSize = ir;
 	/* Parametric runs as the omni channel alone (tga_dsp.h, tga_refl_dunya_kare). */
 	rs.numChannels = (rs.type == IPL_REFLECTIONEFFECTTYPE_PARAMETRIC) ? 1 : 9;
 	if (iplReflectionEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &rs, &e->fx) != IPL_STATUS_SUCCESS) {
@@ -592,21 +836,142 @@ static tga_refl_giris* tga_refl_giris_yap() {
 	e->ir_boy = rs.irSize;
 	return e;
 }
+static tga_refl_giris* tga_refl_giris_yap() {
+	return tga_refl_giris_yap_icin(g_tga_sim_built_type.load(std::memory_order_relaxed), tga_refl_ir_boyu());
+}
+
+/* ---- spares (REAL TIME) ----
+ *
+ * Sources and effects made by the worker for the live build, tagged with its
+ * epoch (g_tga_yedek_etiket, 0 while none is live). The game thread takes
+ * them instead of creating inline; when the list is empty it asks for as
+ * many as are missing (yolda: asked for, not yet delivered). A spare made
+ * for a build that is gone is freed on the worker, before that build's
+ * simulator (FIFO, see the worker). */
+static std::mutex g_tga_yedek_m;
+static std::vector<IPLSource> g_tga_yedek_src;
+static std::vector<tga_refl_giris*> g_tga_yedek_giris;
+static std::atomic<unsigned int> g_tga_yedek_etiket{0};
+static std::atomic<int> g_tga_yedek_src_yolda{0};
+static std::atomic<int> g_tga_yedek_giris_yolda{0};
+
+static IPLSource tga_yedek_src_al() {
+	std::lock_guard<std::mutex> l(g_tga_yedek_m);
+	if (g_tga_yedek_src.empty()) return nullptr;
+	IPLSource s = g_tga_yedek_src.back();
+	g_tga_yedek_src.pop_back();
+	return s;
+}
+static tga_refl_giris* tga_yedek_giris_al() {
+	std::lock_guard<std::mutex> l(g_tga_yedek_m);
+	if (g_tga_yedek_giris.empty()) return nullptr;
+	tga_refl_giris* e = g_tga_yedek_giris.back();
+	g_tga_yedek_giris.pop_back();
+	return e;
+}
+/* `eksik` sources are wanted and none is on hand: ask for what is not on
+its way already. A source job holds the gate while it creates, since the
+reflection thread may be inside a run on the same simulator. */
+static void tga_yedek_src_iste(int eksik) {
+	const unsigned int etiket = g_tga_yedek_etiket.load(std::memory_order_relaxed);
+	IPLSimulator sim = g_tga_sim;
+	if (!etiket || !sim) return;
+	for (int k = g_tga_yedek_src_yolda.load(std::memory_order_relaxed); k < eksik; k++) {
+		g_tga_yedek_src_yolda.fetch_add(1, std::memory_order_relaxed);
+		tga_isci_ekle([sim, etiket] {
+			IPLSource s = nullptr;
+			if (g_tga_yedek_etiket.load(std::memory_order_acquire) == etiket) {
+				std::lock_guard<std::mutex> g(g_tga_sim_gate);
+				IPLSourceSettings srs{};
+				srs.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+				if (iplSourceCreate(sim, &srs, &s) != IPL_STATUS_SUCCESS) s = nullptr;
+			}
+			if (s) {
+				std::unique_lock<std::mutex> l(g_tga_yedek_m);
+				if (g_tga_yedek_etiket.load(std::memory_order_acquire) == etiket) { g_tga_yedek_src.push_back(s); s = nullptr; }
+			}
+			if (s) iplSourceRelease(&s);
+			g_tga_yedek_src_yolda.fetch_sub(1, std::memory_order_relaxed);
+		});
+	}
+}
+static void tga_yedek_giris_iste(int eksik) {
+	const unsigned int etiket = g_tga_yedek_etiket.load(std::memory_order_relaxed);
+	if (!etiket) return;
+	const int tip = g_tga_sim_built_type.load(std::memory_order_relaxed);
+	const int ir = tga_refl_ir_boyu();
+	for (int k = g_tga_yedek_giris_yolda.load(std::memory_order_relaxed); k < eksik; k++) {
+		g_tga_yedek_giris_yolda.fetch_add(1, std::memory_order_relaxed);
+		tga_isci_ekle([tip, ir, etiket] {
+			tga_refl_giris* e = nullptr;
+			if (g_tga_yedek_etiket.load(std::memory_order_acquire) == etiket) e = tga_refl_giris_yap_icin(tip, ir);
+			if (e) {
+				std::unique_lock<std::mutex> l(g_tga_yedek_m);
+				if (g_tga_yedek_etiket.load(std::memory_order_acquire) == etiket) { g_tga_yedek_giris.push_back(e); e = nullptr; }
+			}
+			if (e) tga_refl_giris_sil(e);
+			g_tga_yedek_giris_yolda.fetch_sub(1, std::memory_order_relaxed);
+		});
+	}
+}
+/* Any thread, once nothing can make or take a spare for the build they were
+made for: frees them, sources first (before their simulator). */
+static void tga_yedekleri_sil() {
+	std::vector<IPLSource> s;
+	std::vector<tga_refl_giris*> e;
+	{
+		std::lock_guard<std::mutex> l(g_tga_yedek_m);
+		s.swap(g_tga_yedek_src);
+		e.swap(g_tga_yedek_giris);
+	}
+	for (size_t i = 0; i < s.size(); i++) iplSourceRelease(&s[i]);
+	for (size_t i = 0; i < e.size(); i++) tga_refl_giris_sil(e[i]);
+}
+
+/* Whether no mixer callback is inside the reflection state right now. Read
+AFTER unpublishing something: a callback that could still hold it entered
+before and is counted, so a zero means it is gone; one that enters later
+cannot see it. Lets the game thread poll instead of waiting out a frame. */
+static bool tga_sim_serbest() {
+	return g_tga_sim_inuse.load(std::memory_order_seq_cst) == 0
+		&& g_tga_sim_besle.load(std::memory_order_seq_cst) == 0;
+}
+/* Unpublished pool entries waiting for that zero (game thread). */
+static std::vector<tga_refl_giris*> g_tga_giris_ertele;
+/* Frees an unpublished entry: on the worker in real time (a long IR is
+milliseconds of freeing), here offline. */
+static void tga_refl_giris_birak_sil(tga_refl_giris* e) {
+	if (tga_sim_async()) tga_isci_ekle([e] { tga_refl_giris_sil(e); });
+	else tga_refl_giris_sil(e);
+}
+
+/* Live entries the budget allows (REAL TIME); unlimited offline. */
+static int tga_refl_butce_siniri() {
+	return tga_sim_async() ? (g_tga_butce_n < 1 ? 1 : g_tga_butce_n) : TGA_REFL_HAVUZ;
+}
 
 /* The live ceiling of the pool: every slot holder plus half as many again
-still ringing out. Beyond it the oldest ring-out is evicted
-(tga_refl_havuz_tahliye) rather than another effect allocated, so a stream
-of one-shots costs what the cap costs, not what the churn would. */
+still ringing out, and never more than the budget. Beyond it the oldest
+ring-out is evicted (tga_refl_havuz_tahliye) rather than another effect
+allocated, so a stream of one-shots costs what the cap costs, not what the
+churn would. */
 static int tga_refl_havuz_siniri() {
 	const int cap = g_tga_sim_cap.load(std::memory_order_relaxed);
-	const int n = cap + cap / 2;
+	int n = cap + cap / 2;
+	const int b = tga_refl_butce_siniri();
+	if (n > b) n = b;
 	return n < 1 ? 1 : (n > TGA_REFL_HAVUZ ? TGA_REFL_HAVUZ : n);
 }
 
-/* A free entry for a sound that just won a slot, or -1 (the pool is at its
-ceiling, or creation failed: that sound simply has no reflections yet). */
+/* A free entry for a sound that just won a slot; -1: the pool is at its
+ceiling (a ring-out gets evicted), -2: waiting for the worker's spare, or
+creation failed. Either way that sound simply has no reflections yet. */
 static int tga_refl_giris_al(const std::shared_ptr<tga_space_snapshot>& sp) {
 	int i = -1;
+	/* Entries fading out still run, so they count against the ceiling until
+	they are back. Offline this never fires: the pool never grows past the
+	ceiling, and a free entry means one fewer active. */
+	if (g_tga_havuz_aktif.load(std::memory_order_relaxed) >= tga_refl_havuz_siniri()) return -1;
 	if (!g_tga_havuz_bos.empty()) {
 		i = g_tga_havuz_bos.back();
 		g_tga_havuz_bos.pop_back();
@@ -614,8 +979,8 @@ static int tga_refl_giris_al(const std::shared_ptr<tga_space_snapshot>& sp) {
 		if (tga_reflection_pool_size() >= tga_refl_havuz_siniri()) return -1;
 		for (int k = 0; k < TGA_REFL_HAVUZ; k++) {
 			if (g_tga_havuz[k].load(std::memory_order_relaxed)) continue;
-			tga_refl_giris* e = tga_refl_giris_yap();
-			if (!e) return -1;
+			tga_refl_giris* e = tga_sim_async() ? tga_yedek_giris_al() : tga_refl_giris_yap();
+			if (!e) return -2;
 			g_tga_havuz[k].store(e, std::memory_order_seq_cst);
 			i = k;
 			break;
@@ -639,7 +1004,8 @@ static int tga_refl_giris_al(const std::shared_ptr<tga_space_snapshot>& sp) {
 	e->son_var = false;
 	e->son_slot = -1;
 	e->sessiz_ornek = 0;
-	iplReflectionEffectReset(e->fx);
+	if (!e->temiz.load(std::memory_order_acquire)) iplReflectionEffectReset(e->fx);
+	e->temiz.store(false, std::memory_order_relaxed);
 	g_tga_havuz_aktif.fetch_add(1, std::memory_order_relaxed);
 	e->durum.store(1, std::memory_order_seq_cst);
 	return i;
@@ -697,6 +1063,10 @@ static bool tga_refl_giris_coz(int i, tga_refl_giris* e) {
 g_tga_sim_bos_sure are released. */
 static void tga_refl_havuz_topla() {
 	const auto simdi = std::chrono::steady_clock::now();
+	if (!g_tga_giris_ertele.empty() && tga_sim_serbest()) {
+		for (size_t i = 0; i < g_tga_giris_ertele.size(); i++) tga_refl_giris_birak_sil(g_tga_giris_ertele[i]);
+		g_tga_giris_ertele.clear();
+	}
 	bool cozuldu = false;
 	for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
 		tga_refl_giris* e = g_tga_havuz[i].load(std::memory_order_relaxed);
@@ -723,9 +1093,11 @@ static void tga_refl_havuz_topla() {
 			g_tga_havuz_bos.push_back(i);
 			g_tga_havuz_aktif.fetch_sub(1, std::memory_order_relaxed);
 		} else if (d == 0 && std::chrono::duration<double>(simdi - e->bos_zaman).count() > bos_sure) {
+			/* Unpublished; freed once no world frame can still hold it - now,
+			or by a later update rather than waiting a frame out here. */
 			g_tga_havuz[i].store(nullptr, std::memory_order_seq_cst);
-			tga_sim_quiesce();
-			tga_refl_giris_sil(e);
+			if (tga_sim_serbest()) tga_refl_giris_birak_sil(e);
+			else g_tga_giris_ertele.push_back(e);
 			g_tga_havuz_bos.erase(std::remove(g_tga_havuz_bos.begin(), g_tga_havuz_bos.end(), i), g_tga_havuz_bos.end());
 		}
 	}
@@ -836,7 +1208,11 @@ static void tga_sim_select(bool on) {
 		for (size_t i = 0; i < n; i++) tga_sim_free_slot(g_tga_sim_reg[i]);
 		return;
 	}
+	/* Slots exist up to the cap; how many may be held at once is the cap or
+	the budget, whichever is smaller (REAL TIME). */
 	const int cap = g_tga_sim_cap.load(std::memory_order_relaxed);
+	const int b = tga_refl_butce_siniri();
+	const int tut = cap < b ? cap : b;
 	const float lx = g_tga_lx.load(std::memory_order_relaxed);
 	const float ly = g_tga_ly.load(std::memory_order_relaxed);
 	const float lz = g_tga_lz.load(std::memory_order_relaxed);
@@ -863,26 +1239,33 @@ static void tga_sim_select(bool on) {
 	}
 	float limit = INFINITY;
 	bool cut = false;
-	if (n > (size_t)cap) {
+	if (n > (size_t)tut) {
 		g_tga_sim_order.resize(n);
 		for (size_t i = 0; i < n; i++) g_tga_sim_order[i] = (int)i;
-		std::nth_element(g_tga_sim_order.begin(), g_tga_sim_order.begin() + (cap - 1), g_tga_sim_order.end(),
+		std::nth_element(g_tga_sim_order.begin(), g_tga_sim_order.begin() + (tut - 1), g_tga_sim_order.end(),
 			[](int a, int b) { return g_tga_sim_reg[a].d2 < g_tga_sim_reg[b].d2; });
-		limit = g_tga_sim_reg[g_tga_sim_order[cap - 1]].d2;
+		limit = g_tga_sim_reg[g_tga_sim_order[tut - 1]].d2;
 		cut = true;
 	}
+	/* Holders tied at the limit could keep more slots than may be held (the
+	budget fell with two sounds at the same distance): the extra ones go. */
+	int kalan = 0;
 	for (size_t i = 0; i < n; i++) {
 		tga_sim_entry& e = g_tga_sim_reg[i];
 		const bool win = std::isfinite(e.d2) && (!cut || e.d2 <= limit);
 		if (!win) tga_sim_free_slot(e);
+		else if (e.slot >= 0 && ++kalan > tut) tga_sim_free_slot(e);
 	}
 	int next_free = 0;
 	int eksik = 0;
+	int bekleyen = 0;
 	for (size_t i = 0; i < n; i++) {
 		tga_sim_entry& e = g_tga_sim_reg[i];
 		if (e.slot < 0) {
 			const bool win = std::isfinite(e.d2) && (!cut || e.d2 <= limit);
 			if (!win) continue;
+			/* Ties at the limit could admit more than may be held. */
+			if (g_tga_sim_count >= tut) continue;
 			while (next_free < cap && g_tga_sim_owner[next_free]) next_free++;
 			if (next_free >= cap) continue;
 			e.slot = next_free;
@@ -897,10 +1280,16 @@ static void tga_sim_select(bool on) {
 		if (e.space->refl_giris.load(std::memory_order_relaxed) < 0) {
 			const int gi = tga_refl_giris_al(e.space);
 			if (gi >= 0) e.space->refl_giris.store(gi, std::memory_order_release);
-			else eksik++;
+			else if (gi == -1) eksik++;
+			else bekleyen++;
 		}
 	}
-	tga_refl_havuz_tahliye(eksik);
+	/* Entries over the ceiling (the budget fell) are evicted like the ones in
+	a newcomer's way: oldest ring-out first, slot holders never - those the
+	budget no longer allows lost their slot above and are ring-outs now. */
+	const int fazla = g_tga_havuz_aktif.load(std::memory_order_relaxed) - tga_refl_havuz_siniri();
+	tga_refl_havuz_tahliye(eksik + (fazla > 0 ? fazla : 0));
+	if (bekleyen > 0) tga_yedek_giris_iste(bekleyen);
 }
 
 /* ---- source inputs ---- */
@@ -929,6 +1318,10 @@ static void tga_sim_fill_inputs(IPLSimulationInputs& in, bool on, float x, float
 /* ---- reflection thread ---- */
 
 static void tga_sim_thread_main() {
+	/* Below normal: a run may take hundreds of ms and must yield to the game
+	thread (REAL TIME). */
+	tga_thread_dusuk();
+	struct bitti_isaretle { ~bitti_isaretle() { g_tga_sim_thread_bitti.store(true, std::memory_order_release); } } bitti;
 	uint64_t seen[TGA_SIM_SLOTS];
 	bool set[TGA_SIM_SLOTS];
 	IPLSimulationInputs in;
@@ -985,62 +1378,89 @@ static void tga_sim_thread_main() {
 
 /* ---- lifetime ---- */
 
-static void tga_sim_release_objects() {
+/* Retired sources unpublished while a mixer callback was inside; removed by a
+later gated update once tga_sim_serbest (game thread). */
+static std::vector<IPLSource> g_tga_src_ertele;
+
+/* Everything one simulator owns, taken out of the globals so it can be freed
+anywhere - here offline, on the worker in real time. */
+struct tga_sim_cop {
+	IPLSimulator sim = nullptr;
+	IPLReflectionMixer mixer = nullptr;
+	IPLAmbisonicsDecodeEffect dec = nullptr;
+	IPLAudioBuffer toplam{}, karisim{}, cikis{};
+	/* In the simulator (removed before release), and already out of it. */
+	std::vector<IPLSource> ekli, serbest;
+	std::vector<tga_refl_giris*> giris;
+};
+
+/* Game thread, with nothing simulating or mixing: moves the live objects
+into `c` and leaves the globals empty. */
+static void tga_sim_cop_topla(tga_sim_cop& c) {
 	for (int i = 0; i < TGA_REFL_HAVUZ; i++) {
-		tga_refl_giris_sil(g_tga_havuz[i].load(std::memory_order_relaxed));
-		g_tga_havuz[i].store(nullptr, std::memory_order_relaxed);
+		tga_refl_giris* e = g_tga_havuz[i].exchange(nullptr);
+		if (e) c.giris.push_back(e);
 	}
+	for (size_t i = 0; i < g_tga_giris_ertele.size(); i++) c.giris.push_back(g_tga_giris_ertele[i]);
+	g_tga_giris_ertele.clear();
 	g_tga_havuz_bos.clear();
 	g_tga_havuz_aktif.store(0, std::memory_order_relaxed);
 	for (int i = 0; i < TGA_SIM_SLOTS; i++) {
 		IPLSource s = g_tga_sim_src[i].exchange(nullptr);
 		if (s) {
-			if (g_tga_sim) iplSourceRemove(s, g_tga_sim);
-			iplSourceRelease(&s);
+			c.ekli.push_back(s);
 			g_tga_src_nesil[i].fetch_add(1, std::memory_order_relaxed);
 		}
 		g_tga_src_ekli[i] = false;
 		g_tga_src_bekle[i] = false;
 	}
-	for (size_t i = 0; i < g_tga_src_birak.size(); i++) iplSourceRelease(&g_tga_src_birak[i]);
+	for (size_t i = 0; i < g_tga_src_ertele.size(); i++) c.ekli.push_back(g_tga_src_ertele[i]);
+	g_tga_src_ertele.clear();
+	c.serbest.swap(g_tga_src_birak);
 	g_tga_src_birak.clear();
-	if (g_tga_refl_mixer) iplReflectionMixerRelease(&g_tga_refl_mixer);
-	if (g_tga_refl_dec) iplAmbisonicsDecodeEffectRelease(&g_tga_refl_dec);
-	if (g_tga_refl_toplam.data) iplAudioBufferFree(g_tga_ipl, &g_tga_refl_toplam);
-	if (g_tga_refl_karisim.data) iplAudioBufferFree(g_tga_ipl, &g_tga_refl_karisim);
-	if (g_tga_refl_cikis.data) iplAudioBufferFree(g_tga_ipl, &g_tga_refl_cikis);
+	c.mixer = g_tga_refl_mixer;
+	c.dec = g_tga_refl_dec;
+	c.toplam = g_tga_refl_toplam;
+	c.karisim = g_tga_refl_karisim;
+	c.cikis = g_tga_refl_cikis;
+	c.sim = g_tga_sim;
 	g_tga_refl_mixer = nullptr;
 	g_tga_refl_dec = nullptr;
 	g_tga_refl_toplam = IPLAudioBuffer{};
 	g_tga_refl_karisim = IPLAudioBuffer{};
 	g_tga_refl_cikis = IPLAudioBuffer{};
-	if (g_tga_sim) iplSimulatorRelease(&g_tga_sim);
 	g_tga_sim = nullptr;
 }
 
-/* Joins the thread, fades the world output (real-time engines), shuts the
-mixer thread out, frees every slot and releases everything. keep_registry: a
-rebuild or a switch-off keeps the registered sounds (their channels are
-alive); an engine shutdown drops them with FMOD. */
-static void tga_sim_teardown(bool keep_registry) {
-	if (g_tga_sim && !g_tga_nrt && g_tga_system && g_tga_refl_dunya_aktif.load(std::memory_order_acquire)) {
-		/* The world DSP ramps its output to silence over 25 ms and says so;
-		bounded, in case the mixer is not running. */
-		g_tga_refl_sondu.store(false, std::memory_order_release);
-		g_tga_refl_sondur.store(true, std::memory_order_release);
-		const auto t0 = std::chrono::steady_clock::now();
-		while (!g_tga_refl_sondu.load(std::memory_order_acquire)
-			&& std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(200))
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+/* Any thread. Spares first: they belong to this simulator. */
+static void tga_sim_cop_sil(tga_sim_cop& c) {
+	tga_yedekleri_sil();
+	for (size_t i = 0; i < c.giris.size(); i++) tga_refl_giris_sil(c.giris[i]);
+	for (size_t i = 0; i < c.ekli.size(); i++) {
+		if (c.sim) iplSourceRemove(c.ekli[i], c.sim);
+		iplSourceRelease(&c.ekli[i]);
 	}
-	if (g_tga_sim_thread.joinable()) {
-		g_tga_sim_quit.store(true, std::memory_order_release);
-		tga_sim_wake();
-		g_tga_sim_thread.join();
-	}
-	g_tga_sim_quit.store(false, std::memory_order_release);
-	g_tga_sim_live.store(false, std::memory_order_seq_cst);
-	tga_sim_quiesce();
+	for (size_t i = 0; i < c.serbest.size(); i++) iplSourceRelease(&c.serbest[i]);
+	if (c.mixer) iplReflectionMixerRelease(&c.mixer);
+	if (c.dec) iplAmbisonicsDecodeEffectRelease(&c.dec);
+	if (c.toplam.data) iplAudioBufferFree(g_tga_ipl, &c.toplam);
+	if (c.karisim.data) iplAudioBufferFree(g_tga_ipl, &c.karisim);
+	if (c.cikis.data) iplAudioBufferFree(g_tga_ipl, &c.cikis);
+	if (c.sim) iplSimulatorRelease(&c.sim);
+	c = tga_sim_cop{};
+}
+
+static void tga_sim_release_objects() {
+	tga_sim_cop c;
+	tga_sim_cop_topla(c);
+	tga_sim_cop_sil(c);
+}
+
+/* Game thread, with the thread gone and the mixer shut out: frees every
+slot and unhooks every entry. keep_registry: a rebuild or a switch-off keeps
+the registered sounds (their channels are alive); an engine shutdown drops
+them with FMOD. */
+static void tga_sim_defter_sok(bool keep_registry) {
 	for (size_t i = 0; i < g_tga_sim_reg.size(); i++) {
 		tga_sim_free_slot(g_tga_sim_reg[i]);
 		g_tga_sim_reg[i].space->refl_giris.store(-1, std::memory_order_relaxed);
@@ -1067,7 +1487,12 @@ static void tga_sim_teardown(bool keep_registry) {
 		g_tga_slot_on[i].store(false, std::memory_order_relaxed);
 		g_tga_slot_gen[i].store(++g_tga_slot_next, std::memory_order_release);
 	}
-	tga_sim_release_objects();
+	/* No spare may be made or taken for this build any more. */
+	g_tga_yedek_etiket.store(0, std::memory_order_release);
+}
+
+/* After the objects went: nothing is live. */
+static void tga_sim_bayrak_sifirla() {
 	g_tga_refl_sondur.store(false, std::memory_order_release);
 	g_tga_refl_dunya_aktif.store(false, std::memory_order_release);
 	g_tga_sim_ready.store(false, std::memory_order_release);
@@ -1076,73 +1501,172 @@ static void tga_sim_teardown(bool keep_registry) {
 	g_tga_sim_scene = nullptr;
 	g_tga_sim_scene_gen = 0;
 	g_tga_sim_needs_commit = false;
+	g_tga_butce_n_pub.store(-1, std::memory_order_relaxed);
 }
 
-/* Game thread, engine up. Builds the simulator and the world-level objects
-only - no source, no pool entry. A simulator that cannot be built leaves the
-engine working without reflections: never a failure. */
-static void tga_sim_build() {
-	if (g_tga_sim || !tga_phonon_ready()) return;
-	const int type = g_tga_refl_type.load(std::memory_order_relaxed);
-	const int rays = g_tga_refl_rays.load(std::memory_order_relaxed);
-	const float dur = g_tga_refl_duration.load(std::memory_order_relaxed);
-	float hyb = g_tga_refl_hybrid.load(std::memory_order_relaxed);
-	if (hyb > dur) hyb = dur;
-	const int cap = g_tga_refl_sources.load(std::memory_order_relaxed);
+/* Joins the thread, fades the world output (real-time engines), shuts the
+mixer thread out, frees every slot and releases everything, all before it
+returns: the offline rebuild and the engine shutdown. A real-time rebuild
+goes through tga_sim_yk_adim instead. */
+static void tga_sim_teardown(bool keep_registry) {
+	if (g_tga_sim && !g_tga_nrt && g_tga_system && g_tga_refl_dunya_aktif.load(std::memory_order_acquire)) {
+		/* The world DSP ramps its output to silence over 25 ms and says so;
+		bounded, in case the mixer is not running. */
+		g_tga_refl_sondu.store(false, std::memory_order_release);
+		g_tga_refl_sondur.store(true, std::memory_order_release);
+		const auto t0 = std::chrono::steady_clock::now();
+		while (!g_tga_refl_sondu.load(std::memory_order_acquire)
+			&& std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(200))
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (g_tga_sim_thread.joinable()) {
+		g_tga_sim_quit.store(true, std::memory_order_release);
+		tga_sim_wake();
+		g_tga_sim_thread.join();
+	}
+	g_tga_sim_quit.store(false, std::memory_order_release);
+	g_tga_sim_live.store(false, std::memory_order_seq_cst);
+	tga_sim_quiesce();
+	tga_sim_defter_sok(keep_registry);
+	tga_sim_release_objects();
+	tga_sim_bayrak_sifirla();
+}
+
+/* One build: the settings it was made from, the simulator, the world-level
+objects and, for a real-time rebuild, the first sources (already added to the
+simulator) and pool entries, so the update that installs it creates nothing. */
+struct tga_sim_kurulum {
+	int type = 2, rays = 0, cap = 0;
+	float dur = 0.0f, hyb = 0.0f;
+	bool mixer_on = true;
+	unsigned int ayar_nesil = 0;
+	int on_kaynak = 0;
+	bool ok = false;
+	tga_sim_cop c;
+};
+
+/* Game thread: the settings as they are now. */
+static void tga_sim_kurulum_oku(tga_sim_kurulum& k) {
+	k.ayar_nesil = g_tga_ayar_nesil.load(std::memory_order_relaxed);
+	k.type = g_tga_refl_type.load(std::memory_order_relaxed);
+	k.rays = g_tga_refl_rays.load(std::memory_order_relaxed);
+	k.dur = g_tga_refl_duration.load(std::memory_order_relaxed);
+	k.hyb = g_tga_refl_hybrid.load(std::memory_order_relaxed);
+	if (k.hyb > k.dur) k.hyb = k.dur;
+	k.cap = g_tga_refl_sources.load(std::memory_order_relaxed);
+	k.mixer_on = g_tga_refl_mixer_on.load(std::memory_order_relaxed);
+}
+
+/* Any thread: makes everything a build owns, touching no global. On failure
+frees what it made and leaves ok false. */
+static void tga_sim_kurulum_yap(tga_sim_kurulum& k) {
+	k.ok = false;
+	tga_sim_cop& c = k.c;
 	IPLSimulationSettings ss{};
 	/* Reflections only: the direct path has its own simulator (THE STEAM
 	DIRECT PATH below), so nothing runs RunDirect on this one. */
 	ss.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
 	ss.sceneType = IPL_SCENETYPE_DEFAULT;
-	ss.reflectionType = (IPLReflectionEffectType)type;
-	ss.maxNumRays = rays;
+	ss.reflectionType = (IPLReflectionEffectType)k.type;
+	ss.maxNumRays = k.rays;
 	ss.numDiffuseSamples = 128;
-	ss.maxDuration = dur;
+	ss.maxDuration = k.dur;
 	ss.maxOrder = 2;
-	ss.maxNumSources = cap;
-	/* Half the cores, 1..8: the reflection run must not starve the game or
-	the mixer. */
+	ss.maxNumSources = k.cap;
+	/* Half the cores, 1..8, below normal priority (REAL TIME): the
+	reflection run must not starve the game or the mixer. */
 	unsigned int hw = std::thread::hardware_concurrency() / 2;
 	ss.numThreads = (int)(hw < 1 ? 1 : (hw > 8 ? 8 : hw));
 	ss.samplingRate = tga_phonon_sample_rate();
 	ss.frameSize = tga_phonon_frame_size();
-	if (iplSimulatorCreate(g_tga_ipl, &ss, &g_tga_sim) != IPL_STATUS_SUCCESS) {
-		g_tga_sim = nullptr;
+#ifdef _WIN32
+	std::vector<DWORD> once;
+	tga_thread_kimlikleri(once);
+#endif
+	if (iplSimulatorCreate(g_tga_ipl, &ss, &c.sim) != IPL_STATUS_SUCCESS) {
+		c.sim = nullptr;
 		return;
 	}
-	g_tga_sim_built_type.store(type, std::memory_order_relaxed);
-	g_tga_sim_built_rays.store(rays, std::memory_order_relaxed);
-	g_tga_sim_built_duration.store(dur, std::memory_order_relaxed);
-	g_tga_sim_built_hybrid.store(hyb, std::memory_order_relaxed);
-	g_tga_sim_cap.store(cap, std::memory_order_relaxed);
+#ifdef _WIN32
+	tga_yeni_threadler_dusuk(once);
+#endif
 	const int frame = tga_phonon_frame_size();
-	if (type == IPL_REFLECTIONEFFECTTYPE_CONVOLUTION && g_tga_refl_mixer_on.load(std::memory_order_relaxed)) {
+	const int ir = tga_refl_ir_boyu_icin(k.type, k.dur, k.hyb);
+	if (k.type == IPL_REFLECTIONEFFECTTYPE_CONVOLUTION && k.mixer_on) {
 		IPLReflectionEffectSettings rs{};
 		rs.type = IPL_REFLECTIONEFFECTTYPE_CONVOLUTION;
-		rs.irSize = tga_refl_ir_boyu();
+		rs.irSize = ir;
 		rs.numChannels = 9;
-		if (iplReflectionMixerCreate(g_tga_ipl, &g_tga_ipl_settings, &rs, &g_tga_refl_mixer) != IPL_STATUS_SUCCESS)
-			g_tga_refl_mixer = nullptr;
+		if (iplReflectionMixerCreate(g_tga_ipl, &g_tga_ipl_settings, &rs, &c.mixer) != IPL_STATUS_SUCCESS)
+			c.mixer = nullptr;
 	}
 	IPLAmbisonicsDecodeEffectSettings ds{};
 	ds.speakerLayout.type = IPL_SPEAKERLAYOUTTYPE_STEREO;
 	ds.hrtf = g_tga_hrtf;
 	ds.maxOrder = 2;
-	if (iplAmbisonicsDecodeEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &ds, &g_tga_refl_dec) != IPL_STATUS_SUCCESS)
-		g_tga_refl_dec = nullptr;
-	iplAudioBufferAllocate(g_tga_ipl, 9, frame, &g_tga_refl_toplam);
-	iplAudioBufferAllocate(g_tga_ipl, 9, frame, &g_tga_refl_karisim);
-	iplAudioBufferAllocate(g_tga_ipl, 2, frame, &g_tga_refl_cikis);
-	if (!g_tga_refl_dec || !g_tga_refl_toplam.data || !g_tga_refl_karisim.data || !g_tga_refl_cikis.data) {
-		tga_sim_release_objects();
+	if (iplAmbisonicsDecodeEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &ds, &c.dec) != IPL_STATUS_SUCCESS)
+		c.dec = nullptr;
+	iplAudioBufferAllocate(g_tga_ipl, 9, frame, &c.toplam);
+	iplAudioBufferAllocate(g_tga_ipl, 9, frame, &c.karisim);
+	iplAudioBufferAllocate(g_tga_ipl, 2, frame, &c.cikis);
+	if (!c.dec || !c.toplam.data || !c.karisim.data || !c.cikis.data) {
+		tga_sim_cop_sil(c);
 		return;
 	}
+	/* The first sources and entries; a failure here only means fewer. The
+	simulator is nobody else's yet, so adding needs no gate. */
+	for (int i = 0; i < k.on_kaynak && i < k.cap; i++) {
+		IPLSourceSettings srs{};
+		srs.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+		IPLSource s = nullptr;
+		if (iplSourceCreate(c.sim, &srs, &s) != IPL_STATUS_SUCCESS) break;
+		iplSourceAdd(s, c.sim);
+		c.ekli.push_back(s);
+	}
+	for (int i = 0; i < k.on_kaynak && i < k.cap; i++) {
+		tga_refl_giris* e = tga_refl_giris_yap_icin(k.type, ir);
+		if (!e) break;
+		c.giris.push_back(e);
+	}
+	k.ok = true;
+}
+
+/* Game thread, nothing live: installs a finished build and starts its
+reflection thread. */
+static void tga_sim_kurulum_kur(tga_sim_kurulum& k) {
+	tga_sim_cop& c = k.c;
+	g_tga_sim = c.sim;
+	g_tga_refl_mixer = c.mixer;
+	g_tga_refl_dec = c.dec;
+	g_tga_refl_toplam = c.toplam;
+	g_tga_refl_karisim = c.karisim;
+	g_tga_refl_cikis = c.cikis;
+	g_tga_sim_built_type.store(k.type, std::memory_order_relaxed);
+	g_tga_sim_built_rays.store(k.rays, std::memory_order_relaxed);
+	g_tga_sim_built_duration.store(k.dur, std::memory_order_relaxed);
+	g_tga_sim_built_hybrid.store(k.hyb, std::memory_order_relaxed);
+	g_tga_sim_cap.store(k.cap, std::memory_order_relaxed);
+	const auto simdi = std::chrono::steady_clock::now();
+	for (size_t i = 0; i < c.ekli.size(); i++) {
+		g_tga_sim_src[i].store(c.ekli[i], std::memory_order_seq_cst);
+		g_tga_src_bekle[i] = true;
+		g_tga_src_ekli[i] = false;
+		g_tga_src_bos[i] = simdi;
+	}
+	for (size_t i = 0; i < c.giris.size(); i++) {
+		c.giris[i]->bos_zaman = simdi;
+		g_tga_havuz[i].store(c.giris[i], std::memory_order_seq_cst);
+		g_tga_havuz_bos.push_back((int)(c.giris.size() - 1 - i));
+	}
+	c = tga_sim_cop{};
+	g_tga_kurulan_nesil = k.ayar_nesil;
 	g_tga_sim_scene = nullptr;
 	g_tga_sim_scene_gen = 0;
 	g_tga_sim_needs_commit = true;
 	g_tga_sim_ready.store(false, std::memory_order_release);
 	g_tga_sim_hold.store(false, std::memory_order_release);
 	g_tga_sim_quit.store(false, std::memory_order_release);
+	g_tga_sim_thread_bitti.store(false, std::memory_order_release);
 	try {
 		g_tga_sim_thread = std::thread(tga_sim_thread_main);
 	} catch (...) {
@@ -1150,8 +1674,27 @@ static void tga_sim_build() {
 		g_tga_sim_cap.store(0, std::memory_order_relaxed);
 		return;
 	}
-	g_tga_sim_epoch.fetch_add(1, std::memory_order_relaxed);
+	const unsigned int ep = g_tga_sim_epoch.fetch_add(1, std::memory_order_relaxed) + 1;
+	/* The budget starts from the learned cost (REAL TIME); spares may be made
+	for this build from now on. */
+	if (tga_sim_async()) {
+		g_tga_butce_n = tga_refl_butce_hesap(tga_refl_giris_tahmin(tga_refl_ir_boyu()));
+		g_tga_butce_artis = std::chrono::steady_clock::now();
+		g_tga_butce_n_pub.store(g_tga_butce_n, std::memory_order_relaxed);
+		g_tga_yedek_etiket.store(ep ? ep : 1, std::memory_order_release);
+	}
 	g_tga_sim_live.store(true, std::memory_order_seq_cst);
+}
+
+/* Game thread, engine up. Builds the simulator and the world-level objects
+only - no source, no pool entry. A simulator that cannot be built leaves the
+engine working without reflections: never a failure. */
+static void tga_sim_build() {
+	if (g_tga_sim || !tga_phonon_ready()) return;
+	tga_sim_kurulum k;
+	tga_sim_kurulum_oku(k);
+	tga_sim_kurulum_yap(k);
+	if (k.ok) tga_sim_kurulum_kur(k);
 }
 
 /* A setting changed: rebuild with it, keeping the registered sounds. Blocks
@@ -1172,11 +1715,24 @@ static void tga_sim_start() {
 /* Called before tga_scene_release_phonon, after FMOD_System_Close: nothing
 simulates or mixes while everything goes. */
 static void tga_dsim_teardown();
+static std::atomic<tga_sim_kurulum*> g_tga_yk_hazir{nullptr};
 static void tga_sim_stop() {
 	/* The direct simulator first: its sources hang off registry entries that
 	the reflection teardown is about to drop. */
 	tga_dsim_teardown();
+	/* A real-time rebuild in progress ends here: no spare is made any more,
+	the worker runs what is queued (releases, a build) and stops, and a build
+	that finished but was never installed is freed. */
+	g_tga_yedek_etiket.store(0, std::memory_order_release);
+	tga_isci_bitir();
+	tga_sim_kurulum* k = g_tga_yk_hazir.exchange(nullptr);
+	if (k) {
+		tga_sim_cop_sil(k->c);
+		delete k;
+	}
+	g_tga_yk_evre = 0;
 	tga_sim_teardown(false);
+	g_tga_rt_zorla.store(false, std::memory_order_relaxed);
 }
 
 /* A PROCESS THAT EXITS WITH THE ENGINE STILL UP. A game may call exit()
@@ -1194,6 +1750,7 @@ struct tga_sim_exit_guard {
 			g_tga_sim_quit.store(true, std::memory_order_release);
 			g_tga_sim_thread.detach();
 		}
+		if (g_tga_isci.joinable()) g_tga_isci.detach();
 	}
 };
 static tga_sim_exit_guard g_tga_sim_exit_guard;
@@ -1207,12 +1764,28 @@ static bool tga_sim_sources_gated() {
 	bool degisti = false;
 	const int cap = g_tga_sim_cap.load(std::memory_order_relaxed);
 	const auto simdi = std::chrono::steady_clock::now();
+	const bool async = tga_sim_async();
+	if (!g_tga_src_ertele.empty() && tga_sim_serbest()) {
+		for (size_t i = 0; i < g_tga_src_ertele.size(); i++) {
+			iplSourceRemove(g_tga_src_ertele[i], g_tga_sim);
+			g_tga_src_birak.push_back(g_tga_src_ertele[i]);
+		}
+		g_tga_src_ertele.clear();
+		degisti = true;
+	}
+	int eksik = 0;
 	for (int i = 0; i < cap; i++) {
 		IPLSource s = g_tga_sim_src[i].load(std::memory_order_relaxed);
 		if (g_tga_sim_owner[i] && !s) {
-			IPLSourceSettings srs{};
-			srs.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
-			if (iplSourceCreate(g_tga_sim, &srs, &s) != IPL_STATUS_SUCCESS) continue;
+			if (async) {
+				/* A spare from the worker, or none yet (REAL TIME). */
+				s = tga_yedek_src_al();
+				if (!s) { eksik++; continue; }
+			} else {
+				IPLSourceSettings srs{};
+				srs.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+				if (iplSourceCreate(g_tga_sim, &srs, &s) != IPL_STATUS_SUCCESS) continue;
+			}
 			iplSourceAdd(s, g_tga_sim);
 			g_tga_sim_src[i].store(s, std::memory_order_seq_cst);
 			g_tga_src_bekle[i] = true;
@@ -1220,24 +1793,175 @@ static bool tga_sim_sources_gated() {
 		} else if (s && !g_tga_sim_owner[i]
 			&& std::chrono::duration<double>(simdi - g_tga_src_bos[i]).count()
 				> (double)g_tga_sim_bos_sure.load(std::memory_order_relaxed)) {
-			/* Unpublish, wait out every mixer callback that might hold it,
-			then take it out; the object itself goes after the commit. */
+			/* Unpublish; once no mixer callback can still hold it (now, or a
+			later update - never a wait here), take it out; the object itself
+			goes after the commit. */
 			g_tga_src_nesil[i].fetch_add(1, std::memory_order_seq_cst);
 			g_tga_sim_src[i].store(nullptr, std::memory_order_seq_cst);
-			tga_sim_quiesce();
-			iplSourceRemove(s, g_tga_sim);
 			g_tga_src_ekli[i] = false;
 			g_tga_src_bekle[i] = false;
-			g_tga_src_birak.push_back(s);
-			degisti = true;
+			if (tga_sim_serbest()) {
+				iplSourceRemove(s, g_tga_sim);
+				g_tga_src_birak.push_back(s);
+				degisti = true;
+			} else {
+				g_tga_src_ertele.push_back(s);
+			}
 		}
 	}
+	if (eksik > 0) tga_yedek_src_iste(eksik);
 	return degisti;
+}
+
+/* Released sources, after the commit that took them out: on the worker in
+real time (a full-length IR each), here offline. */
+static void tga_sim_birak_serbest() {
+	if (g_tga_src_birak.empty()) return;
+	if (tga_sim_async()) {
+		std::vector<IPLSource> v;
+		v.swap(g_tga_src_birak);
+		tga_isci_ekle([v]() mutable { for (size_t i = 0; i < v.size(); i++) iplSourceRelease(&v[i]); });
+	} else {
+		for (size_t i = 0; i < g_tga_src_birak.size(); i++) iplSourceRelease(&g_tga_src_birak[i]);
+	}
+	g_tga_src_birak.clear();
+}
+
+/* ---- the budget (game thread, REAL TIME) ----
+ *
+ * Every update: the world DSP's measured cost per entry for this build, once
+ * it holds 16 frames, else the learned estimate, becomes the number of
+ * entries the budget fits. A fall applies at once; a rise one step (a
+ * quarter, at least one) per 250 ms, so a noisy measurement cannot make the
+ * reflecting set swing. */
+static void tga_refl_butce_guncelle() {
+	if (!tga_sim_async() || !g_tga_sim) return;
+	const unsigned int ep = g_tga_sim_epoch.load(std::memory_order_relaxed);
+	const int ir = tga_refl_ir_boyu();
+	double per;
+	if (g_tga_refl_giris_devir.load(std::memory_order_acquire) == ep
+		&& g_tga_refl_giris_ornek.load(std::memory_order_relaxed) >= 16) {
+		per = (double)g_tga_refl_giris_ns.load(std::memory_order_relaxed);
+		const int f = tga_phonon_frame_size();
+		if (per > 0.0) g_tga_butce_ns_ornek = (float)(per / (double)(ir > f ? ir : f));
+	} else {
+		per = tga_refl_giris_tahmin(ir);
+	}
+	const int hedef = tga_refl_butce_hesap(per);
+	const auto simdi = std::chrono::steady_clock::now();
+	if (hedef < g_tga_butce_n) {
+		g_tga_butce_n = hedef;
+		g_tga_butce_artis = simdi;
+	} else if (hedef > g_tga_butce_n && simdi - g_tga_butce_artis >= std::chrono::milliseconds(250)) {
+		const int adim = g_tga_butce_n / 4 > 1 ? g_tga_butce_n / 4 : 1;
+		g_tga_butce_n = (g_tga_butce_n + adim < hedef) ? g_tga_butce_n + adim : hedef;
+		g_tga_butce_artis = simdi;
+	}
+	g_tga_butce_n_pub.store(g_tga_butce_n, std::memory_order_relaxed);
+}
+
+/* ---- the real-time rebuild (game thread) ----
+ *
+ * A new simulator is wanted (a setting changed) or the old one is done with
+ * (switched off, tails rung out). Across updates, never waiting:
+ *   1  the world output fades (25 ms) and the reflection thread is asked to
+ *      end after its run; nothing structural happens meanwhile
+ *   2  the thread has ended (joined at once) and the mixer is shut out; once
+ *      no callback is inside, the slots are freed and everything the old
+ *      simulator owns goes to the worker to be freed
+ *   3  the worker builds the new one with as many sources and entries as
+ *      there were reflecting sounds (within the cap and the budget); the
+ *      update that finds it done installs it.
+ * Returns whether the rebuild owns this update (the normal work skips it). A
+ * setting changed meanwhile simply makes the next one. */
+static void tga_sim_yk_kur_baslat(int tutan) {
+	tga_sim_kurulum* k = new (std::nothrow) tga_sim_kurulum();
+	if (!k) return;
+	tga_sim_kurulum_oku(*k);
+	int on = tutan < k->cap ? tutan : k->cap;
+	const int b = tga_refl_butce_hesap(tga_refl_giris_tahmin(tga_refl_ir_boyu_icin(k->type, k->dur, k->hyb)));
+	if (on > b) on = b;
+	k->on_kaynak = on < 0 ? 0 : on;
+	g_tga_yk_evre = 3;
+	tga_isci_ekle([k] {
+		tga_sim_kurulum_yap(*k);
+		g_tga_yk_hazir.store(k, std::memory_order_release);
+	});
+}
+
+static bool tga_sim_yk_adim() {
+	if (g_tga_yk_evre == 0) {
+		if (!g_tga_sim) {
+			const unsigned int n = g_tga_ayar_nesil.load(std::memory_order_relaxed);
+			if (!g_tga_reflections.load(std::memory_order_relaxed) || !tga_phonon_ready()
+				|| n == g_tga_basarisiz_nesil) return false;
+			tga_sim_yk_kur_baslat((int)g_tga_sim_reg.size());
+			tga_scene_commit_if_dirty();
+			return true;
+		}
+		const bool degisti = g_tga_ayar_nesil.load(std::memory_order_relaxed) != g_tga_kurulan_nesil;
+		const bool bitti = !g_tga_reflections.load(std::memory_order_relaxed)
+			&& g_tga_havuz_aktif.load(std::memory_order_relaxed) == 0
+			&& !g_tga_refl_dunya_aktif.load(std::memory_order_acquire);
+		if (!degisti && !bitti) return false;
+		if (!g_tga_nrt && g_tga_system && g_tga_refl_dunya_aktif.load(std::memory_order_acquire)) {
+			g_tga_refl_sondu.store(false, std::memory_order_release);
+			g_tga_refl_sondur.store(true, std::memory_order_release);
+		}
+		g_tga_sim_quit.store(true, std::memory_order_release);
+		tga_sim_wake();
+		g_tga_yk_t0 = std::chrono::steady_clock::now();
+		g_tga_yk_evre = 1;
+	}
+	if (g_tga_yk_evre == 1) {
+		/* The fade is bounded, in case the mixer is not running. */
+		const bool soldu = !g_tga_refl_sondur.load(std::memory_order_acquire)
+			|| g_tga_refl_sondu.load(std::memory_order_acquire)
+			|| !g_tga_refl_dunya_aktif.load(std::memory_order_acquire)
+			|| std::chrono::steady_clock::now() - g_tga_yk_t0 > std::chrono::milliseconds(200);
+		const bool durdu = !g_tga_sim_thread.joinable() || g_tga_sim_thread_bitti.load(std::memory_order_acquire);
+		if (!soldu || !durdu) return true;
+		if (g_tga_sim_thread.joinable()) g_tga_sim_thread.join();
+		g_tga_sim_quit.store(false, std::memory_order_release);
+		g_tga_sim_live.store(false, std::memory_order_seq_cst);
+		g_tga_yk_evre = 2;
+	}
+	if (g_tga_yk_evre == 2) {
+		if (!tga_sim_serbest()) return true;
+		const int tutan = g_tga_sim_count;
+		tga_sim_defter_sok(true);
+		tga_sim_cop* c = new (std::nothrow) tga_sim_cop();
+		if (c) {
+			tga_sim_cop_topla(*c);
+			tga_isci_ekle([c] { tga_sim_cop_sil(*c); delete c; });
+		} else {
+			tga_sim_release_objects();
+		}
+		tga_sim_bayrak_sifirla();
+		g_tga_yk_evre = 0;
+		if (g_tga_reflections.load(std::memory_order_relaxed)) tga_sim_yk_kur_baslat(tutan);
+		tga_scene_commit_if_dirty();
+		return true;
+	}
+	/* 3: building. Nothing simulates, so the scene commits freely. */
+	tga_scene_commit_if_dirty();
+	tga_sim_kurulum* k = g_tga_yk_hazir.exchange(nullptr, std::memory_order_acq_rel);
+	if (!k) return true;
+	g_tga_yk_evre = 0;
+	if (k->ok) tga_sim_kurulum_kur(*k);
+	else g_tga_basarisiz_nesil = k->ayar_nesil;
+	if (!g_tga_sim) tga_sim_cop_sil(k->c);
+	delete k;
+	return true;
 }
 
 /* The reflection half of tga_sim_update. wait = false from tga_update (never
 blocks on a run), true from tga_render (offline, deterministic). */
 static void tga_sim_update_refl(bool wait) {
+	if (tga_sim_async()) {
+		if (tga_sim_yk_adim()) return;
+		tga_refl_butce_guncelle();
+	}
 	if (!g_tga_sim) {
 		/* Nothing simulates reflections, so the scene can commit freely (the
 		direct simulator runs on this thread only). */
@@ -1285,8 +2009,7 @@ static void tga_sim_update_refl(bool wait) {
 			for (int i = 0; i < cap; i++) {
 				if (g_tga_src_bekle[i]) { g_tga_src_ekli[i] = true; g_tga_src_bekle[i] = false; }
 			}
-			for (size_t i = 0; i < g_tga_src_birak.size(); i++) iplSourceRelease(&g_tga_src_birak[i]);
-			g_tga_src_birak.clear();
+			tga_sim_birak_serbest();
 		} else if (commit) {
 			g_tga_sim_needs_commit = true;
 		}
@@ -1715,7 +2438,11 @@ static void tga_sim_update(bool wait) {
 	tga_sim_yol_yenile();
 	const float k = tga_scene_get_scale();
 	g_tga_sim_scale.store(k, std::memory_order_relaxed);
+	const auto t0 = std::chrono::steady_clock::now();
 	tga_sim_update_refl(wait);
+	const unsigned int us = (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - t0).count();
+	if (us > g_tga_refl_guncel_us_max.load(std::memory_order_relaxed)) g_tga_refl_guncel_us_max.store(us, std::memory_order_relaxed);
 	tga_dsim_update(k);
 }
 

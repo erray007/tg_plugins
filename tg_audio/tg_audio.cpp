@@ -129,7 +129,23 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_sim_source_objects()", asFUNCTION(tga_sim_source_objects), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_reflection_frame_us()", asFUNCTION(tga_reflection_frame_us), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_reflection_cost_reset()", asFUNCTION(tga_reflection_cost_reset), asCALL_CDECL);
-	e->RegisterGlobalFunction("int tga_reflection_pool_size()", asFUNCTION(tga_reflection_pool_size), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_frame_us_max()", asFUNCTION(tga_reflection_frame_us_max), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_frames()", asFUNCTION(tga_reflection_frames), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_process_cpu_ms()", asFUNCTION(tga_process_cpu_ms), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_process_threads()", asFUNCTION(tga_process_threads), asCALL_CDECL);
+	/* Real-time guarantees (tga_sim.h, REAL TIME). The budget is the share of
+	a mixer block the reflections may take; the rest are diagnostics and the
+	test hook that runs the real-time paths in an offline engine. */
+	e->RegisterGlobalFunction("float get_sound_reflection_budget() property", asFUNCTION(tga_get_reflection_budget), asCALL_CDECL);
+	e->RegisterGlobalFunction("void set_sound_reflection_budget(float) property", asFUNCTION(tga_set_reflection_budget), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_reflection_budget_sources()", asFUNCTION(tga_reflection_budget_sources), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_budget_us()", asFUNCTION(tga_reflection_budget_us), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_entry_us()", asFUNCTION(tga_reflection_entry_us), asCALL_CDECL);	e->RegisterGlobalFunction("void tga_reflection_realtime_paths(bool)", asFUNCTION(tga_reflection_realtime_paths), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_reflection_rebuilding()", asFUNCTION(tga_reflection_rebuilding), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_reflection_built_type()", asFUNCTION(tga_reflection_built_type), asCALL_CDECL);
+	e->RegisterGlobalFunction("float tga_reflection_built_duration()", asFUNCTION(tga_reflection_built_duration), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_reflection_update_us_max()", asFUNCTION(tga_reflection_update_us_max), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_reflection_update_us_reset()", asFUNCTION(tga_reflection_update_us_reset), asCALL_CDECL);	e->RegisterGlobalFunction("int tga_reflection_pool_size()", asFUNCTION(tga_reflection_pool_size), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_reflection_pool_active()", asFUNCTION(tga_reflection_pool_active), asCALL_CDECL);
 	e->RegisterGlobalFunction("int get_sound_reflection_rays() property", asFUNCTION(tga_get_reflection_rays), asCALL_CDECL);
 	e->RegisterGlobalFunction("void set_sound_reflection_rays(int) property", asFUNCTION(tga_set_reflection_rays), asCALL_CDECL);
