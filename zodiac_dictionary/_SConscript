@@ -1,0 +1,11 @@
+Import("env")
+
+# zodiac_dictionary: the Zodiac kit's insertion-ordered dictionary as the script types zodiac_dictionary and zodiac_dictionary_value.
+plugin_env = env.Clone()
+plugin_env.Append(CPPPATH = ["#ASAddon/plugin", "#ASAddon/include"])
+libs = ["bcrypt"] if env["PLATFORM"] == "win32" else []
+scriptarray = plugin_env.SharedObject("scriptarray", "#ASAddon/plugin/scriptarray.cpp")
+if ARGUMENTS.get("no_shared_plugins", "0") == "0": plugin_env.SharedLibrary(env["PLUGIN_DEST_DIR"] + "/zodiac_dictionary", ["zodiac_dictionary.cpp", scriptarray], LIBS = libs)
+static = plugin_env.Object("zodiac_dictionary_static", "zodiac_dictionary.cpp", CPPDEFINES = list(plugin_env["CPPDEFINES"]) + [("NVGT_PLUGIN_STATIC", "zodiac_dictionary")])
+static = plugin_env.StaticLibrary("#build/lib/zodiac_dictionary", [static])
+Return("static")

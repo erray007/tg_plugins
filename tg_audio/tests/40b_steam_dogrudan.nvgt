@@ -47,6 +47,18 @@ platform fed as a flat 20 x 20 plane at z -0.5; 6: a thick platform, a solid
 slab from -5.5 to -0.5. */
 if (sahne == 5) sound_scene_add_box(1, -10, 10, -10, 10, -0.5, -0.5, "concrete");
 if (sahne == 6) sound_scene_add_box(1, -10, 10, -10, 10, -5.5, -0.5, "concrete");
+/* 7: the door of 4 with a concrete wall cell abutting it on the listener's
+side (y 1.5..2.5): a sound in the door leaves the door into that wall, which
+stands between it and the listener and must occlude it. 8: the door and an
+overlapping concrete box (y 2.0..3.2) that also holds the door's centre: both
+are the sound's own boxes and it leaves both, into the open. 9: the door
+inside a big concrete room box that also holds the listener (no face of it
+between them): the sound leaves the door alone and is heard. The room is
+added first so that it is the first box a lookup meets. */
+if (sahne == 9) sound_scene_add_box(1, -8, 8, -8, 8, -2, 2, "concrete");
+if (sahne == 7 || sahne == 8 || sahne == 9) sound_scene_add_box(2, -0.5, 0.5, 2.5, 3.5, -0.5, 0.5, "wood");
+if (sahne == 7) sound_scene_add_box(3, -0.5, 0.5, 1.5, 2.5, -0.5, 0.5, "concrete");
+if (sahne == 8) sound_scene_add_box(3, -0.5, 0.5, 2.0, 3.2, -0.5, 0.5, "concrete");
 if (sahne == 1) sound_scene_add_box(1, -10, 10, 2.25, 2.75, -10, 10, "concrete");
 else if (sahne == 2) sound_scene_add_box(1, 8, 8.5, -10, 10, -10, 10, "concrete");
 else if (sahne == 3) sound_scene_add_box(1, -10, 0, 2.25, 2.75, -10, 10, "concrete");
@@ -421,6 +433,12 @@ render("out/40b_kapi_bos.wav", TON, 0, 3, true, 0);
 double ka = render("out/40b_kapi_arka.wav", TON, 0, 5, true, 4);
 check(ki > 0.99, "a source at the centre of a closed door sees the listener (occlusion " + ki + ")");
 check(ka >= 0 && ka < 0.5, "a source behind the door is still occluded by it (" + ka + ")");
+double kd = render("out/40b_kapi_duvar.wav", TON, 0, 3, true, 7);
+check(kd >= 0 && kd < 0.5, "a source in a door leaves only the door: the wall abutting it on the listener's side still occludes it (" + kd + ")");
+double kc = render("out/40b_kapi_cift.wav", TON, 0, 3, true, 8);
+check(kc > 0.99, "a source in two overlapping boxes leaves both (" + kc + ")");
+double kr = render("out/40b_kapi_oda.wav", TON, 0, 3, true, 9);
+check(kr > 0.99, "a box holding both the source and the listener is not left, the door inside it is (" + kr + ")");
 
 section("the floor under the player");
 render("out/40b_zemin_bos.wav", TON, 8, 3, true, 0);

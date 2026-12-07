@@ -1,0 +1,783 @@
+// Tests the zodiac_dictionary plugin: every case of Zodiac's tests/test_dictionary.cpp, ported to NVGT script (dictionary ->
+// zodiac_dictionary, dictionary_value -> zodiac_dictionary_value). Run with: C:\nvgt\nvgt.exe test_zodiac_dictionary.nvgt
+// Exit code 0 and "all N checks passed" when everything passes; every failure prints "FAIL: <name>" with what it got.
+#pragma plugin zodiac_dictionary
+
+uint checks_run=0,checks_failed=0;
+void check(const string&in name,bool ok)
+{
+checks_run++;
+if(ok)return;
+checks_failed++;
+println("FAIL: "+name);
+}
+void check_eq(const string&in name,const string&in got,const string&in expected)
+{
+checks_run++;
+if(got==expected)return;
+checks_failed++;
+println("FAIL: "+name+"\n  got:      "+escaped(got)+"\n  expected: "+escaped(expected));
+}
+// got with line breaks shown as \n, for failure messages.
+string escaped(const string&in text)
+{
+string result;
+for(uint i=0;i<text.length();i++){
+string c=text[i];
+if(c=="\n")result+="\\n";
+else if(c=="\r")result+="\\r";
+else result+=c;
+}
+return result;
+}
+// The script helpers every Zodiac test source starts with.
+class Item{int v;Item(){v=0;}Item(int x){v=x;}}
+string show(const zodiac_dictionary&in d){array<string>@ k=d.keys();string s;for(int i=0;i<k.length();++i){if(i>0)s+=",";s+=k[i];}return s;}
+string repeat_char(const string&in c,int count){string s;for(int i=0;i<count;i++)s+=c;return s;}
+// True when the statements, after the Item class, compile as void main() of a fresh module.
+bool compiles(const string&in statements)
+{
+script_module@ m=script_get_module("zodiac_dictionary_compile_test",2);
+m.add_section("test","class Item{int v;Item(){v=0;}Item(int x){v=x;}}\nvoid main(){"+statements+"}");
+string[] errors;
+const int result=m.build(errors);
+m.discard();
+return result>=0;
+}
+
+// ---- dictionary is Zodiac's dictionary with style-C names only ----
+void test_style_c_names()
+{
+check("style-C API compiles",compiles("zodiac_dictionary d;d.set(\"a\",1);int64 i;d.get(\"a\",i);bool e=d.exists(\"a\");bool r=d.remove(\"a\");array<string>@ k=d.keys();int n=d.length();bool m=d.empty();d.clear();string s=d.serialize();bool ok=d.deserialize(s);zodiac_dictionary_value v=d[\"a\"];zodiac_dictionary c=d;c=d;"
+"bool b1=d.move_by(\"a\",1);bool b2=d.move(\"a\",0);int p=d.index_of(\"a\");string q=d.key_at(0);"));
+array<string> calls={"getKeys()","isEmpty()","getSize()","delete(\"a\")","deleteAll()","size()","erase(\"a\")"};
+for(uint i=0;i<calls.length();i++)check("no "+calls[i],!compiles("zodiac_dictionary d;d."+calls[i]+";"));
+check("no zodiac_dictionaryValue",!compiles("zodiac_dictionaryValue v;"));
+}
+
+// ---- set, get, exists and remove with every kind of value ----
+string set_get_all()
+{
+zodiac_dictionary d;d.set("i",42);d.set("f",1.5);d.set("b",true);d.set("s","şehir");Item it(7);d.set("obj",it);d.set("h",@it);
+int64 i;double f;bool b;string s;Item o;Item@ h;
+bool all=d.get("i",i)&&d.get("f",f)&&d.get("b",b)&&d.get("s",s)&&d.get("obj",o)&&d.get("h",@h);
+it.v=8;Item o2;d.get("obj",o2);
+string r=all+","+i+","+f+","+b+","+s+","+o.v+","+o2.v+","+h.v+","+(h is it);
+int64 missing=5;r+="|"+d.get("nope",missing)+","+missing;
+string wrong="x";r+=","+d.get("i",wrong)+","+wrong;
+Item@ none;r+=","+d.get("i",@none)+","+(none is null);
+r+="|"+d.exists("s")+","+d.remove("s")+","+d.exists("s")+","+d.remove("s")+","+d.length()+","+d.empty();
+d.clear();r+=","+d.length()+","+d.empty()+","+d.exists("i");
+return r;
+}
+string set_get_numbers()
+{
+zodiac_dictionary d;d.set("i",42);d.set("f",-2.75);d.set("b",true);d.set("big",int64(9007199254740993));d.set("u",uint64(18446744073709551615));
+int small;double wide;int trunc;bool nonzero;int8 wrapped;float narrow;uint64 u;int64 big;int from_bool;
+d.get("i",small);d.get("i",wide);d.get("f",trunc);d.get("i",nonzero);d.set("w",300);d.get("w",wrapped);d.get("f",narrow);d.get("u",u);d.get("big",big);d.get("b",from_bool);
+return small+","+wide+","+trunc+","+nonzero+","+wrapped+","+narrow+","+u+","+big+","+from_bool;
+}
+string set_replaces()
+{
+zodiac_dictionary d;d.set("k","text");d.set("k",5);int64 v;string s="kept";return d.get("k",v)+","+v+","+d.get("k",s)+","+s.length()+","+d.length();
+}
+void test_set_get()
+{
+check_eq("set/get every kind",set_get_all(),"true,42,1.5,true,şehir,7,7,8,true|false,5,false,,false,true|true,true,false,false,5,false,0,true,false");
+check_eq("numbers convert",set_get_numbers(),"42,42,-2,true,44,-2.75,18446744073709551615,9007199254740993,1");
+check_eq("set replaces in place",set_replaces(),"true,5,false,0,1");
+}
+
+// ---- keys() lists keys in insertion order after removals and re-inserts ----
+string keys_order_1()
+{
+zodiac_dictionary d;d.set("a",1);d.set("b",2);d.set("c",3);d.set("d",4);d.remove("b");d.set("b",5);d.set("a",6);d.remove("d");d.set("e",7);int64 a;d.get("a",a);return show(d)+"|"+a;
+}
+string keys_order_2()
+{
+zodiac_dictionary d;for(int i=0;i<100;++i)d.set("k"+i,i);for(int i=0;i<100;i+=2)d.remove("k"+i);for(int i=100;i<150;++i)d.set("k"+i,i);d.set("k0",0);return show(d);
+}
+string keys_order_3()
+{
+zodiac_dictionary d;for(int i=0;i<40;++i)d.set("k"+i,i);d.clear();d.set("x",1);d.set("y",2);d.remove("x");d.set("x",3);return show(d)+"|"+d.length();
+}
+string keys_long()
+{
+zodiac_dictionary d;string a=repeat_char("k",300);string b=a+"ş";d.set(a,1);d.set("short",2);d.set(b,3);d.set("ışık",4);
+array<string>@ k=d.keys();return k.length()+","+(k[0]==a)+","+k[1]+","+(k[2]==b)+","+k[2].length()+","+k[3];
+}
+string keys_empty()
+{
+zodiac_dictionary d;array<string>@ k=d.keys();zodiac_dictionary e;e.set("x",1);e.clear();array<string>@ c=e.keys();
+zodiac_dictionary f;f.set("y",1);f.remove("y");array<string>@ r=f.keys();k.insert_last("z");return k.length()+","+c.length()+","+r.length()+","+k[0];
+}
+string keys_copy()
+{
+zodiac_dictionary d;d.set("a",1);array<string>@ k=d.keys();d.set("b",2);k.insert_last("z");return show(d)+"|"+k.length();
+}
+void test_keys_order()
+{
+check_eq("order after removes and re-inserts",keys_order_1(),"a,c,b,e|6");
+string expected;
+for(int i=1;i<100;i+=2)expected+="k"+i+",";
+for(int i=100;i<150;++i)expected+="k"+i+",";
+expected+="k0";
+check_eq("order of 150 keys",keys_order_2(),expected);
+check_eq("order after clear",keys_order_3(),"y,x|2");
+check_eq("long and Turkish keys",keys_long(),"4,true,short,true,302,ışık");
+check_eq("empty keys arrays",keys_empty(),"1,0,0,z");
+check_eq("keys() is a copy",keys_copy(),"a,b|2");
+}
+
+// ---- move_by moves a key by places, by one at either end, and refuses every impossible move ----
+zodiac_dictionary@ start5()
+{
+zodiac_dictionary@ d=zodiac_dictionary();d.set("a",1);d.set("b",2);d.set("c",3);d.set("d",4);d.set("e",5);return d;
+}
+string move_by_1()
+{
+zodiac_dictionary@ d=start5();string r;
+r+=d.move_by("a",-1)+":"+show(d);r+="|"+d.move_by("e",1)+":"+show(d);
+r+="|"+d.move_by("a",1)+":"+show(d);r+="|"+d.move_by("a",-1)+":"+show(d);
+r+="|"+d.move_by("e",-1)+":"+show(d);r+="|"+d.move_by("e",1)+":"+show(d);return r;
+}
+string move_by_2()
+{
+zodiac_dictionary@ d=start5();string r;
+r+=d.move_by("a",4)+":"+show(d);r+="|"+d.move_by("a",-4)+":"+show(d);
+r+="|"+d.move_by("a",5)+":"+show(d);r+="|"+d.move_by("c",-3)+":"+show(d);r+="|"+d.move_by("c",3)+":"+show(d);
+r+="|"+d.move_by("c",-2)+":"+show(d);r+="|"+d.move_by("b",2)+":"+show(d);return r;
+}
+string move_by_3()
+{
+zodiac_dictionary@ d=start5();string r;
+r+=d.move_by("x",1)+","+d.move_by("c",0)+","+d.move_by("c",2147483647)+","+d.move_by("c",int(0x80000000))+":"+show(d);
+zodiac_dictionary one;one.set("k",1);r+="|"+one.move_by("k",1)+","+one.move_by("k",-1)+","+one.move("k",0)+":"+show(one);
+zodiac_dictionary none;r+="|"+none.move_by("k",1)+","+none.move("k",0)+","+none.index_of("k");return r;
+}
+void test_move_by()
+{
+check_eq("move_by one at the ends",move_by_1(),"false:a,b,c,d,e|false:a,b,c,d,e|true:b,a,c,d,e|true:a,b,c,d,e|true:a,b,c,e,d|true:a,b,c,d,e");
+check_eq("move_by long moves",move_by_2(),"true:b,c,d,e,a|true:a,b,c,d,e|false:a,b,c,d,e|false:a,b,c,d,e|false:a,b,c,d,e|true:c,a,b,d,e|true:c,a,d,e,b");
+check_eq("move_by refusals",move_by_3(),"false,false,false,false:a,b,c,d,e|false,false,true:k|false,false,-1");
+}
+
+// ---- move puts a key at an index, and index_of and key_at follow moves, removes and re-adds ----
+string move_1()
+{
+zodiac_dictionary@ d=start5();string r;
+r+=d.move("a",4)+":"+show(d);r+="|"+d.move("a",0)+":"+show(d);r+="|"+d.move("d",1)+":"+show(d);
+r+="|"+d.move("b",3)+":"+show(d);r+="|"+d.move("c",3)+":"+show(d);r+="|"+d.move("e",4)+":"+show(d);
+r+="|"+d.move("x",0)+","+d.move("a",-1)+","+d.move("a",5)+":"+show(d);return r;
+}
+string move_2()
+{
+zodiac_dictionary@ d=start5();string r;
+d.move_by("e",-4);d.remove("c");d.set("c",9);d.move("c",1);d.remove("a");d.set("f",6);
+for(int i=0;i<d.length();++i){if(i>0)r+=",";r+=d.key_at(i)+"="+d.index_of(d.key_at(i));}r+="|"+d.index_of("a")+":"+show(d);return r;
+}
+uint model_seed=7;
+int rnd(int n){model_seed=model_seed*1103515245+12345;return int((model_seed>>8)%uint(n));}
+string join(const array<string>&in a){string s;for(int i=0;i<a.length();++i){if(i>0)s+=",";s+=a[i];}return s;}
+bool consistent_model(const zodiac_dictionary&in d,const array<string>&in m){if(show(d)!=join(m)||d.length()!=m.length())return false;
+for(int i=0;i<m.length();++i){if(d.key_at(i)!=m[i]||d.index_of(m[i])!=i)return false;}return true;}
+string run_model()
+{
+model_seed=7;
+zodiac_dictionary d;array<string> m;for(int i=0;i<60;++i){d.set("k"+i,i);m.insert_last("k"+i);}
+for(int step=0;step<4000;++step){
+if(m.length()==0||rnd(9)==0){string k="n"+step;d.set(k,step);m.insert_last(k);continue;}
+int at=rnd(m.length());string k=m[at];int kind=rnd(4);
+if(kind==0){int delta=rnd(2)==0?rnd(3)-1:rnd(m.length()*2+1)-m.length();int to=at+delta;bool ok=d.move_by(k,delta);
+if(ok!=(delta!=0&&to>=0&&to<m.length()))return "move_by "+k+" "+delta;if(ok){m.remove_at(at);m.insert_at(to,k);}}
+else if(kind==1){int to=rnd(m.length()+2)-1;bool ok=d.move(k,to);if(ok!=(to>=0&&to<m.length()))return "move "+k+" "+to;if(ok){m.remove_at(at);m.insert_at(to,k);}}
+else if(kind==2){d.remove(k);m.remove_at(at);}
+else{if(d.index_of(k)!=at||d.key_at(at)!=k)return "index "+k;}
+if(step%97==0&&!consistent_model(d,m))return "step "+step;}
+return consistent_model(d,m)?"ok":"end";
+}
+void test_move()
+{
+check_eq("move to an index",move_1(),"true:b,c,d,e,a|true:a,b,c,d,e|true:a,d,b,c,e|true:a,d,c,b,e|true:a,d,b,c,e|true:a,d,b,c,e|false,false,false:a,d,b,c,e");
+check_eq("index_of and key_at follow",move_2(),"e=0,c=1,b=2,d=3,f=4|-1:e,c,b,d,f");
+check_eq("random moves against a model",run_model(),"ok");
+}
+
+// ---- key_at and index_of misuse, and the moved order in serialize() and keys() ----
+string key_at_error(int which)
+{
+zodiac_dictionary d;d.set("a",1);d.set("b",2);d.set("c",3);
+try{
+string k;
+if(which==0)k=d.key_at(-1);
+else if(which==1)k=d.key_at(3);
+else if(which==2)k=d.key_at(2147483647);
+else if(which==3)k=d.key_at(int(0x80000000));
+else{d.clear();k=d.key_at(0);}
+}
+catch{
+return get_exception_info();
+}
+return "no exception";
+}
+string const_order()
+{
+zodiac_dictionary d;d.set("a",1);d.set("b",2);const zodiac_dictionary@ c=d;return c.index_of("b")+","+c.index_of("z")+","+c.key_at(0);
+}
+string moved_serialize()
+{
+zodiac_dictionary d;d.set("a",1);d.set("b","two");zodiac_dictionary inner;inner.set("x",1);inner.set("y",2);inner.move_by("y",-1);d.set("n",@inner);d.set("c",3.5);
+d.move("c",0);d.move_by("a",2);string s=d.serialize();zodiac_dictionary e;bool ok=e.deserialize(s);
+zodiac_dictionary@ back=cast<zodiac_dictionary>(e["n"]);
+return ok+"|"+show(d)+"|"+show(e)+"|"+show(back)+"|"+e.index_of("a")+"|"+(e.serialize()==s)+"|"+s;
+}
+void test_key_at_misuse()
+{
+for(int i=0;i<5;i++)check_eq("key_at misuse "+i,key_at_error(i),"index out of range");
+check_eq("const index_of and key_at",const_order(),"1,-1,a");
+check_eq("moved order in serialize",moved_serialize(),"true|c,b,n,a|c,b,n,a|y,x|3|true|zodiac-dictionary 1\ndouble \"c\" 3.5\nstring \"b\" \"two\"\ndictionary \"n\" 2\nint64 \"y\" 2\nint64 \"x\" 1\nint64 \"a\" 1\n");
+}
+
+// ---- d[key] is a value proxy with conversions ----
+class Holder{zodiac_dictionary_value v;}
+string proxy_1()
+{
+zodiac_dictionary d;d["n"]=5;d["f"]=2.75;d["s"]="text";d["b"]=true;Item it(3);d["o"]=it;d["h"]=@it;
+int n=int(d["n"]);int64 n64=int64(d["n"]);double nf=double(d["n"]);int fi=int(d["f"]);float ff=float(d["f"]);string s=string(d["s"]);bool b=bool(d["b"]);
+Item@ h=cast<Item>(d["h"]);Item@ oh=cast<Item>(d["o"]);it.v=4;
+string r=n+","+n64+","+nf+","+fi+","+ff+","+s+","+b+","+h.v+","+(h is it)+","+oh.v+","+(oh is it);
+string none=string(d["n"]);r+="|"+none.length();
+int z=int(d["new"]);r+=","+z+","+d.exists("new");
+d["copy"]=d["n"];d["hh"]=d["h"];r+=","+int(d["copy"])+","+(cast<Item>(d["hh"]) is it);
+zodiac_dictionary_value v=d["f"];d["f"]=1;r+=","+double(v)+","+int(d["f"]);
+d["n"]="now text";r+=","+string(d["n"]);
+return r;
+}
+string proxy_error(int which)
+{
+zodiac_dictionary d;
+try{
+if(which==0){d.set("a",1);const zodiac_dictionary@ c=d;int q=int(c["nope"]);}
+else{const zodiac_dictionary@ c=d;int q=int(c["line\nbreak"]);}
+}
+catch{
+return get_exception_info();
+}
+return "no exception";
+}
+string proxy_const()
+{
+zodiac_dictionary d;d.set("a",7);const zodiac_dictionary@ c=d;return ""+int(c["a"]);
+}
+string proxy_holder()
+{
+Holder a;a.v=5;Holder b=a;a.v="x";array<zodiac_dictionary_value> list(2);list[0]=2.5;array<zodiac_dictionary_value> copy=list;list[0]=1;return int(b.v)+","+string(a.v)+","+double(copy[0])+","+int(list[0]);
+}
+void test_proxy()
+{
+check_eq("proxy conversions",proxy_1(),"5,5,5,2,2.75,text,true,4,true,3,false|0,0,true,5,true,2.75,1,now text");
+check_eq("const missing key",proxy_error(0),"key \"nope\" not found");
+check_eq("const missing key one line",proxy_error(1),"key \"line\\nbreak\" not found");
+check_eq("const existing key",proxy_const(),"7");
+check_eq("value as member and element",proxy_holder(),"5,x,2.5,1");
+}
+
+// ---- dictionary literals ----
+string literal_1()
+{
+zodiac_dictionary d={{"a",1},{"b","x"},{"c",2.5},{"d",true},{"e",Item(4)},{"a",9}};
+int64 a;string b;double c;bool e;Item o;d.get("a",a);d.get("b",b);d.get("c",c);d.get("d",e);d.get("e",o);
+return show(d)+"|"+a+","+b+","+c+","+e+","+o.v;
+}
+string literal_2()
+{
+zodiac_dictionary d={};zodiac_dictionary h={{"k",1}};return d.length()+","+h.length();
+}
+void test_literals()
+{
+check_eq("literal",literal_1(),"a,b,c,d,e|9,x,2.5,true,4");
+check_eq("empty literal",literal_2(),"0,1");
+}
+
+// ---- 100 000 keys insert, look up, remove and re-insert ----
+string many_keys()
+{
+zodiac_dictionary d;for(int i=0;i<100000;++i)d.set("key"+i,i);
+int64 sum=0;for(int i=0;i<100000;++i){int64 v;if(d.get("key"+i,v))sum+=v;}
+bool ok=d.length()==100000&&sum==int64(99999)*100000/2&&!d.exists("key100000");
+for(int i=0;i<100000;i+=2)d.remove("key"+i);
+array<string>@ k=d.keys();ok=ok&&d.length()==50000&&k.length()==50000&&k[0]=="key1"&&k[49999]=="key99999"&&!d.exists("key0")&&d.exists("key1");
+for(int i=0;i<100000;i+=2)d.set("key"+i,i);
+@k=d.keys();ok=ok&&d.length()==100000&&k[50000]=="key0"&&k[99999]=="key99998";
+sum=0;for(int i=0;i<100000;++i)sum+=int64(d["key"+i]);
+return ok+","+(sum==int64(99999)*100000/2);
+}
+void test_many_keys()
+{
+check_eq("100 000 keys",many_keys(),"true,true");
+}
+
+// ---- serialize() writes Zodiac's versioned text format ----
+string format_1()
+{
+zodiac_dictionary d;d.set("name","Ali \"Veli\"\nşehir\\");d.set("score",42);d.set("speed",1.5);d.set("alive",true);
+zodiac_dictionary inner;inner.set("x",-1);d.set("pos",inner);array<int> list={1,2};d.set("list",list);
+array<zodiac_dictionary@> ds={inner,null};d.set("ds",@ds);zodiac_dictionary@ nothing;d.set("gone",@nothing);d["nothing"];
+return d.serialize();
+}
+string format_2()
+{
+zodiac_dictionary d;return d.serialize();
+}
+string format_3()
+{
+zodiac_dictionary d;d.set("c","\t\r\x01\x7f");return d.serialize();
+}
+void test_format()
+{
+check_eq("text format",format_1(),"zodiac-dictionary 1\n"
+"string \"name\" \"Ali \\\"Veli\\\"\\nşehir\\\\\"\n"
+"int64 \"score\" 42\n"
+"double \"speed\" 1.5\n"
+"bool \"alive\" true\n"
+"dictionary \"pos\" 1\n"
+"int64 \"x\" -1\n"
+"array<int> \"list\" 2\n"
+"1\n"
+"2\n"
+"array<dictionary@> \"ds\" 2\n"
+"1\n"
+"int64 \"x\" -1\n"
+"null\n"
+"dictionary \"gone\" null\n"
+"none \"nothing\"\n");
+check_eq("empty text",format_2(),"zodiac-dictionary 1\n");
+check_eq("control bytes",format_3(),"zodiac-dictionary 1\nstring \"c\" \"\\t\\r\\x01\\x7f\"\n");
+}
+
+// ---- serialize and deserialize round trip ----
+string round_trip()
+{
+zodiac_dictionary d;
+d.set("şehir adı","İstanbul \"merkez\"\nsatır 2\ttab\\back");
+d.set("çok",-1234567890123456789);d.set("pi",3.141592653589793);d.set("tiny",5e-324);d.set("huge",1e300*1e300);d.set("nan",(1e300*1e300)-(1e300*1e300));d.set("neg0",-0.0);d.set("yok",false);
+d.set("line\nkey \"q\"","");
+zodiac_dictionary inner;inner.set("x",1);inner.set("ad","Ayşe");d.set("inner",inner);
+array<int> nums={1,-2,2147483647};d.set("nums",nums);array<string> words={"a\nb","ğ",""};d.set("words",words);
+array<zodiac_dictionary@> ds={inner,null};d.set("ds",ds);array<zodiac_dictionary> dv(2);dv[1].set("z",true);d.set("dv",dv);
+array<double> ws={0.1,2,-1e-7};d.set("ws",ws);array<float> fs={0.1f,3,3.4028235e+38f,-3.4028235e+38f,1.4e-45f};d.set("fs",fs);array<bool> flags={true,false};d.set("flags",flags);
+array<int8> i8={-128,127};d.set("i8",i8);array<int16> i16={-32768,32767};array<int> i32={-2147483647-1,2147483647};d.set("i32",i32);d.set("i16",i16);array<int64> i64={-9223372036854775807-1};d.set("i64",i64);
+array<uint8> u8={0,255};d.set("u8",u8);array<uint16> u16={65535};d.set("u16",u16);array<uint> u32={4294967295};d.set("u32",u32);array<uint64> u64={18446744073709551615};d.set("u64",u64);
+array<int> empty;d.set("empty",empty);array<int>@ nolist;d.set("nolist",@nolist);d["none"];
+string text=d.serialize();
+zodiac_dictionary e;e.set("old",1);bool ok=e.deserialize(text);
+string r=ok+","+(e.serialize()==text)+","+(show(e)==show(d))+","+e.exists("old");
+string city;e.get("şehir adı",city);r+=","+(city=="İstanbul \"merkez\"\nsatır 2\ttab\\back");
+int64 big;e.get("çok",big);double pi;e.get("pi",pi);double tiny;e.get("tiny",tiny);double huge;e.get("huge",huge);double nan;e.get("nan",nan);double neg0;e.get("neg0",neg0);
+r+=","+big+","+(pi==3.141592653589793)+","+(tiny==5e-324)+","+huge+","+(nan!=nan)+","+(neg0==0&&text.find("\"neg0\" -0\n")>=0);
+zodiac_dictionary@ in2=cast<zodiac_dictionary>(e["inner"]);string ad;in2.get("ad",ad);r+=","+in2.length()+ad;
+array<int>@ n2=cast<array<int>>(e["nums"]);r+=","+n2.length()+":"+n2[2];
+array<string>@ w2=cast<array<string>>(e["words"]);r+=","+(w2[0]=="a\nb")+w2[1]+w2[2].length();
+array<zodiac_dictionary@>@ d2=cast<array<zodiac_dictionary@>>(e["ds"]);r+=","+d2.length()+(d2[1] is null)+int(d2[0]["x"]);
+array<zodiac_dictionary>@ v2=cast<array<zodiac_dictionary>>(e["dv"]);r+=","+v2.length()+v2[0].length()+bool(v2[1]["z"]);
+array<uint64>@ q=cast<array<uint64>>(e["u64"]);r+=","+q[0];
+array<float>@ f2=cast<array<float>>(e["fs"]);if(f2.length()!=5||f2[2]!=3.4028235e+38f||f2[3]!=-3.4028235e+38f||f2[4]!=1.4e-45f||f2[4]==0)r+=",floats";
+array<int>@ n32=cast<array<int>>(e["i32"]);array<int16>@ n16=cast<array<int16>>(e["i16"]);array<uint8>@ n8=cast<array<uint8>>(e["u8"]);array<uint>@ nu=cast<array<uint>>(e["u32"]);
+if(n32[0]!=-2147483647-1||n32[1]!=2147483647||n16[0]!=-32768||n16[1]!=32767||n8[1]!=255||nu[0]!=4294967295)r+=",integers";
+r+=","+(cast<array<int>>(e["nolist"]) is null)+","+e.exists("none");
+return r;
+}
+string windows_line_ends()
+{
+zodiac_dictionary d;d.set("x",1);bool a=d.deserialize("zodiac-dictionary 1\r\nint64 \"k\" 5\r\n");int64 k;d.get("k",k);string s=a+","+show(d)+","+k;bool b=d.deserialize("zodiac-dictionary 1");return s+","+b+","+d.length();
+}
+void test_round_trip()
+{
+check_eq("round trip",round_trip(),"true,true,true,false,true,-1234567890123456789,true,true,inf,true,true,2Ayşe,3:2147483647,trueğ0,2true1,20true,18446744073709551615,true,true");
+check_eq("windows line ends and a header alone",windows_line_ends(),"true,k,5,true,0");
+}
+
+// ---- deserialize() refuses malformed input and leaves the dictionary unchanged ----
+array<string>@ malformed_samples()
+{
+const string header="zodiac-dictionary 1\n";
+array<string> samples={
+"",
+"\n",
+"zodiac-dictionary 2\n",
+"zodiac-dictionary 1 \n",
+"zodiac-dictionary\n",
+header+"\n",
+header+"int64 \"a\"\n",
+header+"int64 \"a\" \n",
+header+"int64 \"a\" 12x\n",
+header+"int64 \"a\" +5\n",
+header+"int64 \"a\" -\n",
+header+"int64 \"a\" 99999999999999999999\n",
+header+"int64 \"a\" 1 \n",
+header+"int64  \"a\" 1\n",
+header+"int64 a 1\n",
+header+"int64 \"a 1\n",
+header+"double \"a\" 1.5e\n",
+header+"double \"a\" .\n",
+header+"double \"a\" infinity\n",
+header+"bool \"a\" yes\n",
+header+"bool \"a\" True\n",
+header+"string \"a\" \"unterminated\n",
+header+"string \"a\" \"bad \\q escape\"\n",
+header+"string \"a\" \"short \\x4\"\n",
+header+"string \"a\" \"raw\ttab\"\n",
+header+"string \"a\" \"x\"y\n",
+header+"string \"a\" x\n",
+header+"none \"a\" 1\n",
+header+"float \"a\" 1\n",
+header+"Int64 \"a\" 1\n",
+header+"int64 \"a\" 1\nint64 \"a\" 2\n",
+header+"dictionary \"a\" 2\nint64 \"x\" 1\n",
+header+"dictionary \"a\" -1\n",
+header+"dictionary \"a\" 2\nint64 \"x\" 1\nint64 \"x\" 2\n",
+header+"dictionary \"a\" nul\n",
+header+"array<int8> \"a\" 1\n300\n",
+header+"array<uint8> \"a\" 1\n-1\n",
+header+"array<int8> \"a\" 1\n-129\n",
+header+"array<int16> \"a\" 1\n32768\n",
+header+"array<int> \"a\" 1\n2147483648\n",
+header+"array<uint16> \"a\" 1\n65536\n",
+header+"array<uint> \"a\" 1\n4294967296\n",
+header+"array<uint64> \"a\" 1\n18446744073709551616\n",
+header+"array<float> \"a\" 1\n3.4028236e+38\n",
+header+"array<float> \"a\" 1\n-1e39\n",
+header+"array<int> \"a\" 2\n1\n",
+header+"array<int> \"a\" 1\n1\nint64 \"b\" 2 x\n",
+header+"array<Item> \"a\" 0\n",
+header+"array<array<int>> \"a\" 0\n",
+header+"array<string> \"a\" 1\nx\n",
+header+"array<dictionary@> \"a\" 1\n1\nbool \"x\" maybe\n",
+header+"array<dictionary> \"a\" 1\nnull\n",
+header+"array<bool> \"a\" 1000000000\ntrue\n",
+header+"int64 \"ok\" 1\nbroken\n"
+};
+// Nesting deeper than the format allows.
+string deep=header;
+for(int level=0;level<200;++level)deep+="dictionary \"a\" 1\n";
+deep+="none \"z\"\n";
+samples.insert_last(deep);
+return samples;
+}
+string malformed()
+{
+array<string>@ samples=malformed_samples();
+zodiac_dictionary d;d.set("keep",1);d.set("also","x");zodiac_dictionary inner;inner.set("n",2);d.set("inner",inner);string before=d.serialize();string failures;
+for(uint i=0;i<samples.length();++i){if(d.deserialize(samples[i]))failures+="accepted "+i+",";if(d.serialize()!=before)failures+="changed "+i+",";}
+return failures+d.length();
+}
+void test_malformed()
+{
+check_eq("malformed input refused, dictionary unchanged",malformed(),"3");
+}
+
+// ---- serialize() refuses values it cannot write, naming the key ----
+string serialize_error(int which)
+{
+try{
+if(which==0){zodiac_dictionary d;d.set("ok",1);d.set("thing",Item(1));string s=d.serialize();}
+else if(which==1){zodiac_dictionary d;Item it;d.set("h",@it);string s=d.serialize();}
+else if(which==2){zodiac_dictionary d;array<Item@> a;d.set("list",a);string s=d.serialize();}
+else if(which==3){zodiac_dictionary d;array<array<int>> a;d.set("grid",a);string s=d.serialize();}
+else if(which==4){zodiac_dictionary d;Item it;zodiac_dictionary inner;inner.set("deep",@it);d.set("outer",inner);string s=d.serialize();}
+else if(which==5){zodiac_dictionary@ d=zodiac_dictionary();d.set("self",@d);string s=d.serialize();}
+else if(which==6){zodiac_dictionary@ d=zodiac_dictionary();array<zodiac_dictionary@> a={d};d.set("loop",@a);string s=d.serialize();}
+else if(which==7){zodiac_dictionary d;d.set("line\nbreak",Item(1));string s=d.serialize();}
+else if(which==8){zodiac_dictionary d;d.set(repeat_char("k",70),Item(1));string s=d.serialize();}
+}
+catch{
+return get_exception_info();
+}
+return "no exception";
+}
+zodiac_dictionary@ chain(int levels)
+{
+zodiac_dictionary@ root=zodiac_dictionary();zodiac_dictionary@ at=root;for(int i=0;i<levels;++i){zodiac_dictionary@ next=zodiac_dictionary();at.set("n"+i,@next);@at=next;}at.set("leaf",1);
+return root;
+}
+string chain_round_trip()
+{
+zodiac_dictionary@ root=chain(100);string text=root.serialize();zodiac_dictionary back;bool ok=back.deserialize(text);return ok+","+(back.serialize()==text);
+}
+string chain_too_deep()
+{
+zodiac_dictionary@ root=chain(101);
+try{
+string s=root.serialize();
+}
+catch{
+return get_exception_info();
+}
+return "no exception";
+}
+void test_serialize_errors()
+{
+check_eq("unsupported Item",serialize_error(0),"cannot serialize \"thing\": unsupported type Item");
+check_eq("unsupported Item@",serialize_error(1),"cannot serialize \"h\": unsupported type Item@");
+check_eq("unsupported array<Item@>",serialize_error(2),"cannot serialize \"list\": unsupported type array<Item@>");
+check_eq("unsupported array<array<int>>",serialize_error(3),"cannot serialize \"grid\": unsupported type array<array<int>>");
+check_eq("innermost key named",serialize_error(4),"cannot serialize \"deep\": unsupported type Item@");
+check_eq("contains itself",serialize_error(5),"cannot serialize \"self\": the dictionary contains itself");
+check_eq("contains itself through an array",serialize_error(6),"cannot serialize \"loop\": the dictionary contains itself");
+check_eq("key made one line",serialize_error(7),"cannot serialize \"line\\nbreak\": unsupported type Item");
+check_eq("long key cut",serialize_error(8),"cannot serialize \""+repeat_char("k",64)+"...\": unsupported type Item");
+check_eq("100 levels round trip",chain_round_trip(),"true,true");
+check_eq("101 levels refused",chain_too_deep(),"cannot serialize \"n100\": nested too deeply");
+}
+
+// ---- assignment copies the values and shares the handles ----
+string assignment()
+{
+zodiac_dictionary a;Item it(1);a.set("v",it);a.set("h",@it);a.set("n",3);zodiac_dictionary b;b.set("old",1);b=a;
+Item@ bv=cast<Item>(b["v"]);Item@ av=cast<Item>(a["v"]);a=a;
+return show(b)+"|"+(bv is av)+","+(cast<Item>(b["h"]) is it)+","+bv.v+","+show(a);
+}
+void test_assignment()
+{
+check_eq("assignment",assignment(),"v,h,n|false,true,1,v,h,n");
+}
+
+// ---- script code run while the dictionary releases or copies values cannot break it ----
+namespace callbacks {
+zodiac_dictionary g;zodiac_dictionary src;int made=0;int destroyed=0;
+class Noisy{int id;Noisy(int i){id=i;++made;}~Noisy(){++destroyed;g.set("by"+id,id);g.remove("victim"+id);}}
+class Clearer{Clearer(){++made;}~Clearer(){++destroyed;g.clear();g.set("after",1);}}
+class Copier{int v;Copier(){v=0;++made;}Copier(int x){v=x;++made;}Copier(const Copier&in o){v=o.v;++made;src.remove("drop");g.set("during",1);}~Copier(){++destroyed;}
+Copier& opAssign(const Copier&in o){v=o.v;src.remove("drop");g.set("during",1);return this;}}
+class Thief{int v;Thief(){v=0;++made;}Thief(int x){v=x;++made;}~Thief(){++destroyed;}Thief& opAssign(const Thief&in o){v=o.v;g.remove("t");return this;}}
+class Wiper{int v;Wiper(){v=0;++made;}Wiper(int x){v=x;++made;}Wiper(const Wiper&in o){v=o.v;++made;g.clear();}~Wiper(){++destroyed;}Wiper& opAssign(const Wiper&in o){v=o.v;g.clear();return this;}}
+bool consistent(const zodiac_dictionary&in d){array<string>@ k=d.keys();if(k.length()!=d.length())return false;for(int i=0;i<k.length();++i)if(!d.exists(k[i]))return false;return true;}
+string run()
+{
+string r;
+{Noisy@ n=Noisy(1);g.set("a",1);g.set("n1",@n);g.set("victim1",2);g.set("z",3);}
+g.remove("n1");r+=show(g)+"|";
+{Noisy@ n=Noisy(2);g.set("victim2",0);g.set("slot",@n);}
+g.set("slot",5);r+=show(g)+"|"+int(g["slot"])+"|";
+{Noisy@ x=Noisy(3);Noisy@ y=Noisy(4);g.set("x",@x);g.set("y",@y);}
+g.clear();r+=g.length()+","+g.exists("by3")+","+g.exists("by4")+","+consistent(g)+"|";
+g.clear();{Clearer@ c=Clearer();g.set("p",1);g.set("c",@c);Noisy@ m=Noisy(5);g.set("m",@m);g.set("q",2);}
+g.clear();r+=g.exists("after")+","+g.exists("p")+","+g.exists("q")+","+consistent(g)+"|";
+src.set("c",Copier(9));src.set("drop",1);src.set("k",2);g.clear();g.set("old",1);
+g=src;Copier@ gc=cast<Copier>(g["c"]);Copier@ sc=cast<Copier>(src["c"]);
+r+=show(g)+","+show(src)+","+(gc !is sc)+","+gc.v+"|";
+g.clear();g.set("t",Thief(5));Thief x;bool got=g.get("t",x);r+=got+","+x.v+","+g.exists("t")+"|";
+g.clear();g.set("a",1);g["w"]=Wiper(1);r+=g.length()+","+consistent(g);
+for(int i=0;i<40;++i)g.set("f"+i,i);r+=","+g.length()+","+consistent(g)+"|";
+g.clear();src.clear();@gc=null;@sc=null;
+return r+(made-destroyed);
+}
+}
+void test_callbacks()
+{
+check_eq("callbacks cannot break the dictionary",callbacks::run(),"a,z,by1|a,z,by1,slot,by2|5|2,true,true,true|true,false,false,true|c,drop,k,c,k,true,9|true,5,false|0,true,40,true|1");
+}
+
+// ---- handle cycles through dictionaries are collected ----
+namespace cycles {
+int destroyed=0;
+class Node{zodiac_dictionary d;~Node(){++destroyed;}}
+class Holder{zodiac_dictionary_value v;~Holder(){++destroyed;}}
+class Leaf{~Leaf(){++destroyed;}}
+int make()
+{
+int made=0;
+for(int i=0;i<50;++i){zodiac_dictionary@ d=zodiac_dictionary();d.set("self",@d);d["again"]=@d;Leaf leaf;d.set("leaf",@leaf);++made;}
+for(int i=0;i<50;++i){Node n;n.d.set("me",@n);++made;}
+for(int i=0;i<50;++i){Holder h;h.v=@h;++made;}
+for(int i=0;i<50;++i){array<zodiac_dictionary@> list;zodiac_dictionary d;d.set("list",@list);list.insert_last(d);Leaf leaf;d["leaf"]=@leaf;++made;}
+return made;
+}
+}
+void test_cycles()
+{
+garbage_collect();
+cycles::destroyed=0;
+check("200 cycles made",cycles::make()==200);
+garbage_collect();
+garbage_collect();
+check_eq("every object of every cycle destroyed by a full collection",""+cycles::destroyed,"200");
+}
+
+// ---- keys chosen to collide in Zodiac's String::hash() do not pile up in one probe run ----
+// key as serialize() writes it: '"' and '\' escaped, \n, \r and \t, other bytes below 0x20 and 0x7F as \xNN in lowercase hex.
+string quoted_key(const string&in key)
+{
+const string hex="0123456789abcdef";
+string result="\"";
+for(uint i=0;i<key.length();i++){
+string c=key[i];
+uint8 b=character_to_ascii(c);
+if(c=="\""||c=="\\")result+="\\"+c;
+else if(c=="\n")result+="\\n";
+else if(c=="\r")result+="\\r";
+else if(c=="\t")result+="\\t";
+else if(b<0x20||b==0x7F)result+="\\x"+hex[b>>4]+hex[b&0xF];
+else result+=c;
+}
+return result+"\"";
+}
+// Inserts keys into a fresh dictionary and checks that no probe run grows long, that every key is found, that the keys and serialize() keep
+// insertion order, and the same again after every other key is removed.
+void check_spread(const string&in what,const array<string>&in keys)
+{
+zodiac_dictionary d;
+for(uint at=0;at<keys.length();++at)d.set(keys[at],int64(at));
+check(what+": length",d.length()==int(keys.length()));
+uint size,largest;uint64 total;
+zodiac_dictionary_test::index_stats(d,size,largest,total);
+check(what+": index size",size==2*keys.length());
+check(what+": longest probe "+largest,largest<=128);
+check(what+": total displacement "+total,total<=3*keys.length());
+string expected="zodiac-dictionary 1\n";
+bool found=true;
+for(uint at=0;at<keys.length();++at){
+int64 read=-1;
+if(!d.get(keys[at],read)||read!=int64(at))found=false;
+expected+="int64 "+quoted_key(keys[at])+" "+at+"\n";
+}
+check(what+": every key found",found);
+check(what+": serialize order",d.serialize()==expected);
+expected="zodiac-dictionary 1\n";
+bool removed=true;
+for(uint at=0;at<keys.length();++at){
+if(at%2==0){if(!d.remove(keys[at]))removed=false;}
+else expected+="int64 "+quoted_key(keys[at])+" "+at+"\n";
+}
+check(what+": removes",removed);
+zodiac_dictionary_test::index_stats(d,size,largest,total);
+check(what+": longest probe after removes "+largest,largest<=128);
+check(what+": total displacement after removes "+total,total<=3*keys.length());
+bool exists=true;
+for(uint at=0;at<keys.length();++at)if(d.exists(keys[at])!=(at%2==1))exists=false;
+check(what+": exists after removes",exists);
+check(what+": serialize after removes",d.serialize()==expected);
+}
+// count keys "<prefix><n>" whose stable hash has (low) its low 12 bits or (high) its high 12 bits zero, or (any) every key.
+array<string>@ keys_where(const string&in prefix,uint count,int kind)
+{
+array<string> keys;
+for(uint64 n=0;keys.length()<count;++n){
+string key=prefix+n;
+uint64 hash=zodiac_dictionary_test::stable_hash(key);
+if(kind==0&&(hash&0xFFF)!=0)continue;
+if(kind==1&&(hash>>52)!=0)continue;
+keys.insert_last(key);
+}
+return keys;
+}
+string bytes32(uint value)
+{
+return ascii_to_character(value&0xFF)+ascii_to_character((value>>8)&0xFF)+ascii_to_character((value>>16)&0xFF)+ascii_to_character((value>>24)&0xFF);
+}
+// count keys whose full 64-bit stable hashes are all equal, built as Zodiac's test builds them: input words equal to wyhash's public secret1
+// zero a product and erase everything mixed into it, whatever the seed.
+array<string>@ colliding_keys(uint count,bool heap)
+{
+const uint secret_high=0xE7037ED1;
+const uint secret_low=0xA0B428DB;
+array<string> keys;
+for(uint n=0;n<count;++n){
+string digits=""+n;
+while(digits.length()<8)digits="0"+digits;
+string key;
+if(heap)key=bytes32(secret_low)+bytes32(secret_high)+digits+"flooding a table";
+else key=bytes32(secret_high)+digits.substr(0,4)+bytes32(secret_low)+digits.substr(4,4);
+keys.insert_last(key);
+}
+return keys;
+}
+void test_spread()
+{
+check_spread("low bits",keys_where("low",1024,0));
+check_spread("high bits",keys_where("high",1024,1));
+check_spread("ordinary keys",keys_where("key",1024,2));
+for(int h=0;h<2;h++){
+const bool heap=h==1;
+const string what=heap?"32-byte heap keys":"16-byte inline keys";
+array<string>@ keys=colliding_keys(1024,heap);
+const uint64 shared=zodiac_dictionary_test::stable_hash(keys[0]);
+uint equal=0;
+bool sorted=true;
+for(uint i=0;i<keys.length();i++){
+if(zodiac_dictionary_test::stable_hash(keys[i])==shared)equal++;
+if(i>0&&!(keys[i-1]<keys[i]))sorted=false;
+}
+check(what+": equal stable hashes "+equal,equal==1024);
+check(what+": sorted and distinct",sorted);
+check_spread(what,keys);
+}
+}
+
+// ---- small dictionaries made and dropped in a loop and on other threads reuse their cached blocks intact ----
+array<zodiac_dictionary@> made_dictionaries;
+bool small_loop(){for(int round=0;round<300;++round){zodiac_dictionary d;int count=round%21;for(int i=0;i<count;++i)d.set("k"+i,int64(i*round));
+if(d.length()!=count||d.exists("k"+count))return false;for(int i=0;i<count;++i){int64 v=-1;if(!d.get("k"+i,v)||v!=i*round)return false;}
+if(count>0&&(!d.remove("k0")||d.exists("k0")||d.length()!=count-1))return false;}return true;}
+void small_make(){for(int i=0;i<40;++i){zodiac_dictionary@ d=zodiac_dictionary();for(int k=0;k<i%19;++k)d.set("m"+k,int64(k+i));made_dictionaries.insert_last(d);}}
+void small_drop(){made_dictionaries.resize(0);}
+bool small_check(){if(made_dictionaries.length()!=40)return false;for(int i=0;i<40;++i){zodiac_dictionary@ d=made_dictionaries[i];if(d.length()!=i%19)return false;
+for(int k=0;k<i%19;++k){int64 v=-1;if(!d.get("m"+k,v)||v!=k+i)return false;}if(d.exists("m"+(i%19)))return false;}return true;}
+int thread_failures=0;
+void maker_thread(dictionary@ args)
+{
+small_make();
+}
+void filler_thread(dictionary@ args)
+{
+for(int round=0;round<3;++round){
+small_make();
+if(!small_check())thread_failures++;
+small_drop();
+garbage_collect();
+}
+}
+void test_small_blocks()
+{
+check("small loop",small_loop());
+thread maker;
+maker.start(maker_thread);
+maker.join();
+check("made on a worker, checked here",small_check());
+small_drop();
+garbage_collect();
+thread filler;
+filler.start(filler_thread);
+filler.join();
+check("filler thread rounds",thread_failures==0);
+small_make();
+check("made here after the threads",small_check());
+small_drop();
+garbage_collect();
+check("small loop again",small_loop());
+}
+
+void main()
+{
+test_style_c_names();
+test_set_get();
+test_keys_order();
+test_move_by();
+test_move();
+test_key_at_misuse();
+test_proxy();
+test_literals();
+test_many_keys();
+test_format();
+test_round_trip();
+test_malformed();
+test_serialize_errors();
+test_assignment();
+test_callbacks();
+test_cycles();
+test_spread();
+test_small_blocks();
+if(checks_failed==0)println("all "+checks_run+" checks passed");
+else println(checks_failed+" of "+checks_run+" checks failed");
+exit(checks_failed==0?0:1);
+}

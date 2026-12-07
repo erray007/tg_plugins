@@ -1,0 +1,127 @@
+// Compares zodiac_dictionary with NVGT's dictionary: set, get and remove of 100 000 int64 values under prepared string keys (key building is
+// outside the timed loops), plus a lookup of every key in shuffled order and a set over existing keys. Each figure is the best of several
+// rounds, in milliseconds. Run with: C:\nvgt\nvgt.exe bench_zodiac_dictionary.nvgt
+#pragma plugin zodiac_dictionary
+
+const int count=100000;
+const int rounds=7;
+array<string> keys(count);
+array<string> shuffled(count);
+array<double> best(17);
+
+double ms(uint64 start)
+{
+return double(microticks()-start)/1000.0;
+}
+void keep_best(int slot,double value)
+{
+if(best[slot]==0||value<best[slot])best[slot]=value;
+}
+int64 zodiac_round()
+{
+int64 sum=0;
+zodiac_dictionary d;
+uint64 t=microticks();
+for(int i=0;i<count;i++)d.set(keys[i],int64(i));
+keep_best(0,ms(t));
+t=microticks();
+for(int i=0;i<count;i++){int64 v;if(d.get(keys[i],v))sum+=v;}
+keep_best(1,ms(t));
+t=microticks();
+for(int i=0;i<count;i++){int64 v;if(d.get(shuffled[i],v))sum+=v;}
+keep_best(2,ms(t));
+t=microticks();
+for(int i=0;i<count;i++)d.set(keys[i],int64(i+1));
+keep_best(3,ms(t));
+t=microticks();
+for(int i=0;i<count;i++)if(d.exists(shuffled[i]))sum++;
+keep_best(4,ms(t));
+t=microticks();
+for(int i=0;i<count;i++)d.remove(keys[i]);
+keep_best(5,ms(t));
+return sum+d.length();
+}
+// 100 000 lookups in a 1000-key dictionary that stays in the cache: the cost of a call rather than of memory.
+int64 hot_round()
+{
+int64 sum=0;
+zodiac_dictionary z;
+dictionary n;
+for(int i=0;i<1000;i++){z.set(keys[i],int64(i));n.set(keys[i],int64(i));}
+uint64 t=microticks();
+for(int r=0;r<100;r++)for(int i=0;i<1000;i++){int64 v;if(z.get(keys[i],v))sum+=v;}
+keep_best(14,ms(t));
+t=microticks();
+for(int r=0;r<100;r++)for(int i=0;i<1000;i++){int64 v;if(n.get(keys[i],v))sum+=v;}
+keep_best(15,ms(t));
+t=microticks();
+for(int r=0;r<100;r++)for(int i=0;i<1000;i++)sum+=keys[i].length();
+keep_best(16,ms(t));
+return sum;
+}
+// The loop itself: the same array reads and a native call on the key, no dictionary.
+int64 baseline_round()
+{
+int64 sum=0;
+uint64 t=microticks();
+for(int i=0;i<count;i++)sum+=keys[i].length();
+keep_best(12,ms(t));
+t=microticks();
+for(int i=0;i<count;i++)sum+=shuffled[i].length();
+keep_best(13,ms(t));
+return sum;
+}
+int64 nvgt_round()
+{
+int64 sum=0;
+dictionary d;
+uint64 t=microticks();
+for(int i=0;i<count;i++)d.set(keys[i],int64(i));
+keep_best(6,ms(t));
+t=microticks();
+for(int i=0;i<count;i++){int64 v;if(d.get(keys[i],v))sum+=v;}
+keep_best(7,ms(t));
+t=microticks();
+for(int i=0;i<count;i++){int64 v;if(d.get(shuffled[i],v))sum+=v;}
+keep_best(8,ms(t));
+t=microticks();
+for(int i=0;i<count;i++)d.set(keys[i],int64(i+1));
+keep_best(9,ms(t));
+t=microticks();
+for(int i=0;i<count;i++)if(d.exists(shuffled[i]))sum++;
+keep_best(10,ms(t));
+t=microticks();
+for(int i=0;i<count;i++)d.delete(keys[i]);
+keep_best(11,ms(t));
+return sum+d.get_size();
+}
+string row(const string&in name,int zodiac,int nvgt)
+{
+string z=round(best[zodiac],2);
+string n=round(best[nvgt],2);
+string ratio=round(best[nvgt]/best[zodiac],2);
+return name+": zodiac_dictionary "+z+" ms, dictionary "+n+" ms, dictionary/zodiac "+ratio+"x";
+}
+void main()
+{
+for(int i=0;i<count;i++){keys[i]="key"+i;shuffled[i]=keys[i];}
+// A fixed shuffle (Fisher-Yates with a linear congruential generator), the same every run.
+uint seed=12345;
+for(int i=count-1;i>0;i--){seed=seed*1103515245+12345;int j=int((seed>>8)%uint(i+1));string s=shuffled[i];shuffled[i]=shuffled[j];shuffled[j]=s;}
+int64 check=0;
+for(int r=0;r<rounds;r++){
+check+=zodiac_round();
+check+=nvgt_round();
+check+=baseline_round();
+check+=hot_round();
+}
+println("100000 keys, best of "+rounds+" rounds (checksum "+check+")");
+println(row("set new keys",0,6));
+println(row("get in order",1,7));
+println(row("get shuffled",2,8));
+println(row("set existing keys",3,9));
+println(row("exists shuffled",4,10));
+println(row("remove",5,11));
+println("loop baseline (array read and key.length(), no dictionary): in order "+round(best[12],2)+" ms, shuffled "+round(best[13],2)+" ms");
+println(row("get, 1000 keys x 100 (in cache)",14,15)+"; loop baseline "+round(best[16],2)+" ms");
+}

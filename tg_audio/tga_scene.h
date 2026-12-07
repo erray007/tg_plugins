@@ -317,57 +317,63 @@ static void tga_scene_izgara_ekle(tga_scene_nesil& n, const tga_scene_tanim& b) 
 			n.izgara[tga_scene_anahtar(x, y)].push_back(i);
 }
 
-/* Moves p out of the first box of generation n containing it, along the
-segment toward the listener l (all game units): to where that segment leaves
-the box, plus eps. Returns false when p is in no box, or when the segment never
-leaves it (the listener is inside the same box: no face of it lies between
-them). */
-static bool tga_scene_kutudan_cikar_bir(const tga_scene_nesil& n, float& px, float& py, float& pz,
-	float lx, float ly, float lz, float eps) {
-	const std::vector<int>* listeler[2] = {nullptr, &n.buyuk};
-	auto it = n.izgara.find(tga_scene_anahtar(tga_scene_hucre(px), tga_scene_hucre(py)));
-	if (it != n.izgara.end()) listeler[0] = &it->second;
-	for (int li = 0; li < 2; li++) {
-		if (!listeler[li]) continue;
-		for (int i : *listeler[li]) {
-			const tga_scene_aabb& k = n.kutular[i];
-			if (px < k.x0 || px > k.x1 || py < k.y0 || py > k.y1 || pz < k.z0 || pz > k.z1) continue;
-			const float d[3] = {lx - px, ly - py, lz - pz};
-			const float p[3] = {px, py, pz};
-			const float lo[3] = {k.x0, k.y0, k.z0}, hi[3] = {k.x1, k.y1, k.z1};
-			float t = INFINITY;
-			for (int a = 0; a < 3; a++) {
-				if (d[a] > 0.0f) t = std::fmin(t, (hi[a] - p[a]) / d[a]);
-				else if (d[a] < 0.0f) t = std::fmin(t, (lo[a] - p[a]) / d[a]);
-			}
-			if (!(t < 1.0f)) return false;
-			const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-			if (!(len > 0.0f)) return false;
-			t += eps / len;
-			if (t > 1.0f) t = 1.0f;
-			px += d[0] * t;
-			py += d[1] * t;
-			pz += d[2] * t;
-			return true;
-		}
-	}
-	return false;
-}
-
 /* A SOUND INSIDE A BOX IS NOT OCCLUDED BY IT. A door's own sound plays in the
 door's cell, which the closed door's box fills; a source in a wall, or a
 player stuck in one, is the same case. Traced from inside, the ray to the
 listener crosses the box's face and the box muffles its own sound. So the
-position handed to the simulators is moved, along the line to the listener,
-to just outside the face that line leaves through (eps game units beyond it),
-repeated for a box the new point lands in (adjacent walls), at most four
-times. Game thread, against the adopted generation - the geometry the direct
-path traces; costs one grid lookup when the point is in no box. */
+position handed to the simulators is moved, along the segment to the listener,
+to just past (eps game units) the point where that segment has left EVERY box
+that contains the sound's own position - its own boxes, and only those.
+
+Only the original position's boxes count. The point moved out lands where it
+lands: if that is inside another box (a wall abutting the door, a slab under
+the floor), that box is real material between the sound and the listener and
+occludes it like any other. The earlier rule hopped on out of whatever box the
+moved point landed in, up to four times, which walked a sound through a chain
+of abutting or overlapping boxes (sea water, a gravel bank, a stone core, a
+rock cap) all the way into the listener's own box, where nothing at all lay
+between them any more: the deep sea heard through an island as if in the open.
+
+The exit on the segment toward the listener (rather than, say, the nearest
+face) keeps the direction the simulators see unchanged and the point
+continuous as the listener moves. Each containing box is convex, so once the
+segment leaves it it never re-enters: the furthest of their exits leaves them
+all. A box that also contains the listener has no face between the two and is
+not left (the segment never leaves it). Game thread, against the adopted
+generation - the geometry the direct path traces; costs one grid lookup when
+the point is in no box. */
 static void tga_scene_kutudan_cikar(float& px, float& py, float& pz, float lx, float ly, float lz, float eps) {
-	const tga_scene_nesil* n = g_tga_scene_cur;
-	if (!n || n->kutular.empty()) return;
-	for (int i = 0; i < 4; i++)
-		if (!tga_scene_kutudan_cikar_bir(*n, px, py, pz, lx, ly, lz, eps)) return;
+const tga_scene_nesil* n = g_tga_scene_cur;
+if (!n || n->kutular.empty()) return;
+const float d[3] = {lx - px, ly - py, lz - pz};
+const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+if (!(len > 0.0f)) return;
+const float p[3] = {px, py, pz};
+const std::vector<int>* listeler[2] = {nullptr, &n->buyuk};
+auto it = n->izgara.find(tga_scene_anahtar(tga_scene_hucre(px), tga_scene_hucre(py)));
+if (it != n->izgara.end()) listeler[0] = &it->second;
+float cikis = -1.0f;
+for (int li = 0; li < 2; li++) {
+if (!listeler[li]) continue;
+for (int i : *listeler[li]) {
+const tga_scene_aabb& k = n->kutular[i];
+if (px < k.x0 || px > k.x1 || py < k.y0 || py > k.y1 || pz < k.z0 || pz > k.z1) continue;
+if (lx >= k.x0 && lx <= k.x1 && ly >= k.y0 && ly <= k.y1 && lz >= k.z0 && lz <= k.z1) continue;
+const float lo[3] = {k.x0, k.y0, k.z0}, hi[3] = {k.x1, k.y1, k.z1};
+float t = INFINITY;
+for (int a = 0; a < 3; a++) {
+if (d[a] > 0.0f) t = std::fmin(t, (hi[a] - p[a]) / d[a]);
+else if (d[a] < 0.0f) t = std::fmin(t, (lo[a] - p[a]) / d[a]);
+}
+if (t < 1.0f && t > cikis) cikis = t;
+}
+}
+if (cikis < 0.0f) return;
+float t = cikis + eps / len;
+if (t > 1.0f) t = 1.0f;
+px += d[0] * t;
+py += d[1] * t;
+pz += d[2] * t;
 }
 
 /* ---- the builder (worker in real time, game thread offline) ---- */
