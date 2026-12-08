@@ -1,0 +1,77 @@
+# Builds the Linux x86_64 plugins the tw_new server and client load: zodiac_dictionary and map_system.
+# Same header-only approach as map_system_linux.yml: neither plugin links any library on Linux, so instead of
+# NVGT's 135 MB lindev package only AngelScript's headers are needed, taken from the exact commit NVGT's
+# own vcpkg port pins. tg_audio is not built here: it needs Linux FMOD and Steam Audio libraries and the
+# server has no audio.
+# NVGT_REF must match the local D:\nvgt tree: NVGT_PLUGIN_API_VERSION and the AngelScript ABI are baked in.
+# ubuntu-22.04 on purpose: older glibc for the server, and binutils 2.38 still ships gold (SConstruct uses -fuse-ld=gold).
+name: linux plugins
+
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  NVGT_REF: 3bd275e15af9d4206dc378676ce745463f48a145
+  PLUGINS: zodiac_dictionary map_system
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        path: tg_plugins
+    - uses: actions/checkout@v5
+      with:
+        repository: samtupy/nvgt
+        ref: ${{ env.NVGT_REF }}
+        path: nvgt
+        submodules: false
+    - name: toolchain
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential binutils
+        pip3 install scons
+        g++ --version | head -1
+        ld.gold --version | head -1
+    - name: angelscript commit from NVGT's port
+      id: as
+      run: |
+        sha=$(grep -oP '(?<=REF )[0-9a-f]{40}' nvgt/vcpkg/ports/angelscript/portfile.cmake | head -1)
+        test -n "$sha" || { cat nvgt/vcpkg/ports/angelscript/portfile.cmake; exit 1; }
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v5
+      with:
+        repository: anjo76/angelscript
+        ref: ${{ steps.as.outputs.sha }}
+        path: angelscript
+    - name: headers and plugin sources
+      run: |
+        mkdir -p nvgt/lindev/include nvgt/lindev/lib
+        cp angelscript/sdk/angelscript/include/*.h nvgt/lindev/include/
+        test -f nvgt/lindev/include/angelscript.h
+        for p in $PLUGINS; do rm -rf "nvgt/plugin/$p"; cp -r "tg_plugins/$p" "nvgt/plugin/$p"; done
+    - name: build
+      run: |
+        cd nvgt
+        targets=""
+        for p in $PLUGINS; do targets="$targets release/lib/lib$p.so"; done
+        scons -Q $targets
+    # NVGT's loader tries "<name>.so" first and "lib<name>.so" second (src/nvgt_plugin.cpp), so the artifact carries the unprefixed name.
+    - name: rename and verify
+      run: |
+        mkdir out
+        for p in $PLUGINS; do
+        cp "nvgt/release/lib/lib$p.so" "out/$p.so"
+        file "out/$p.so"
+        test "$(nm -D --defined-only "out/$p.so" | grep -cE ' nvgt_plugin(_version)?$')" -eq 2
+        ldd "out/$p.so"
+        objdump -T "out/$p.so" | grep -oP 'GLIBC_[0-9.]+' | sort -V -u | tail -1
+        done
+        grep -n "define NVGT_PLUGIN_API_VERSION" nvgt/src/nvgt_plugin.h
+    - uses: actions/upload-artifact@v4
+      with:
+        name: linux-plugins
+        path: out/*.so
+        if-no-files-found: error
