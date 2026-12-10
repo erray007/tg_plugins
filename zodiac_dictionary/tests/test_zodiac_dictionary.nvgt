@@ -49,7 +49,9 @@ return result>=0;
 void test_style_c_names()
 {
 check("style-C API compiles",compiles("zodiac_dictionary d;d.set(\"a\",1);int64 i;d.get(\"a\",i);bool e=d.exists(\"a\");bool r=d.remove(\"a\");array<string>@ k=d.keys();int n=d.length();bool m=d.empty();d.clear();string s=d.serialize();bool ok=d.deserialize(s);zodiac_dictionary_value v=d[\"a\"];zodiac_dictionary c=d;c=d;"
-"bool b1=d.move_by(\"a\",1);bool b2=d.move(\"a\",0);int p=d.index_of(\"a\");string q=d.key_at(0);"));
+"bool b1=d.move_by(\"a\",1);bool b2=d.move(\"a\",0);int p=d.index_of(\"a\");string q=d.key_at(0);"
+"string nk;bool n1=d.key_after(\"a\",nk);bool n2=d.key_before(\"a\",nk);bool rn=d.rename(\"a\",\"b\");zodiac_dictionary_type t=d.type_of(\"a\");"
+"d.sort_keys();d.sort_keys(true);d.set_sorted(\"a\",1);d.set_sorted(\"a\",int64(1));d.set_sorted(\"a\",1.5);zodiac_dictionary@ cl=d.clone();"));
 array<string> calls={"getKeys()","isEmpty()","getSize()","delete(\"a\")","deleteAll()","size()","erase(\"a\")"};
 for(uint i=0;i<calls.length();i++)check("no "+calls[i],!compiles("zodiac_dictionary d;d."+calls[i]+";"));
 check("no zodiac_dictionaryValue",!compiles("zodiac_dictionaryValue v;"));
@@ -757,9 +759,288 @@ garbage_collect();
 check("small loop again",small_loop());
 }
 
+// ---- key_after and key_before give the neighbours ----
+string neighbours()
+{
+zodiac_dictionary@ d=start5();string r;string k="unchanged";
+r+=d.key_after("a",k)+":"+k+","+d.key_after("d",k)+":"+k+","+d.key_before("e",k)+":"+k+","+d.key_before("b",k)+":"+k;
+k="kept";r+="|"+d.key_after("e",k)+":"+k+","+d.key_before("a",k)+":"+k+","+d.key_after("x",k)+":"+k+","+d.key_before("x",k)+":"+k;
+d.move("a",4);d.remove("c");r+="|"+d.key_after("b",k)+":"+k+","+d.key_before("a",k)+":"+k+","+d.key_after("a",k)+":"+k;
+zodiac_dictionary none;r+="|"+none.key_after("",k)+","+none.key_before("",k);
+return r;
+}
+void test_neighbours()
+{
+check_eq("key_after and key_before",neighbours(),"true:b,true:e,true:d,true:a|false:,false:,false:,false:|true:d,true:e,false:|false,false");
+}
+
+// ---- rename keeps the value and the position ----
+string renames()
+{
+zodiac_dictionary@ d=start5();string r;
+r+=d.rename("c","z")+":"+show(d)+","+int(d["z"])+","+d.exists("c")+","+d.index_of("z");
+r+="|"+d.rename("z","a")+","+d.rename("x","y")+","+d.rename("z","z")+":"+show(d);
+r+="|"+d.rename("a","")+":"+show(d)+","+int(d[""])+","+d.rename("","a")+":"+show(d);
+// Every key renamed many times over: lookups, removals and inserts still find every key (the index is rebuilt slot by slot).
+zodiac_dictionary big;for(int i=0;i<300;++i)big.set("k"+i,i);
+bool ok=true;
+for(int round=0;round<5;++round){for(int i=0;i<300;++i){if(!big.rename("k"+i,"t"+i))ok=false;}for(int i=0;i<300;++i){if(!big.rename("t"+i,"k"+i))ok=false;}}
+for(int i=0;i<300;++i){int64 v;if(!big.get("k"+i,v)||v!=i||big.index_of("k"+i)!=i||big.exists("t"+i))ok=false;}
+for(int i=0;i<300;i+=2)big.remove("k"+i);
+for(int i=0;i<300;i+=2)big.set("n"+i,i);
+for(int i=1;i<300;i+=2){if(!big.exists("k"+i))ok=false;}
+r+="|"+ok+","+big.length()+","+big.key_at(0)+","+big.key_at(150);
+// The text form follows the new name in the old place.
+zodiac_dictionary s;s.set("one",1);s.set("two",2);s.rename("one","uno");
+r+="|"+(s.serialize()=="zodiac-dictionary 1\nint64 \"uno\" 1\nint64 \"two\" 2\n");
+return r;
+}
+void test_rename()
+{
+check_eq("rename",renames(),"true:a,b,z,d,e,3,false,2|false,false,true:a,b,z,d,e|true:,b,z,d,e,1,true:a,b,z,d,e|true,300,k1,n0|true");
+}
+
+// ---- type_of tells every kind of value apart ----
+string types()
+{
+zodiac_dictionary d;Item it(1);array<int> a={1};zodiac_dictionary n;zodiac_dictionary@ nul=null;
+d.set("i",1);d.set("i8",int8(-3));d.set("u64",uint64(5));d.set("f",1.5f);d.set("dbl",2.5);d.set("b",true);d.set("s","x");d["none"];
+d.set("dict",n);d.set("dh",@n);d.set("null_dict",@nul);d.set("arr",a);d.set("arr_h",@a);d.set("obj",it);d.set("objh",@it);
+array<string> k={"i","i8","u64","f","dbl","b","s","none","dict","dh","null_dict","arr","arr_h","obj","objh","missing"};
+string r;
+for(uint i=0;i<k.length();++i){if(i>0)r+=",";r+=int(d.type_of(k[i]));}
+r+="|"+(d.type_of("i")==zdt_int64)+","+(d.type_of("missing")==zdt_missing)+","+(d.type_of("b")==zodiac_dictionary_type::zdt_bool);
+// The text form keeps the kinds: a double that is whole stays a double, a bool a bool.
+zodiac_dictionary t;t.set("w",2.0);t.set("b",false);t.set("n",int64(2));zodiac_dictionary u;u.deserialize(t.serialize());
+r+="|"+(u.type_of("w")==zdt_double)+","+(u.type_of("b")==zdt_bool)+","+(u.type_of("n")==zdt_int64);
+return r;
+}
+void test_type_of()
+{
+check_eq("type_of",types(),"2,2,2,3,3,1,4,0,5,5,5,6,6,7,7,-1|true,true,true|true,true,true");
+}
+
+// ---- sort_keys orders by bytes, as array<string>::sort_ascending() ----
+string sorted_keys()
+{
+zodiac_dictionary d;array<string> k={"b","a","B","ab","","é","z9","z10","_","A","aa"};
+for(uint i=0;i<k.length();++i)d.set(k[i],int(i));
+d.sort_keys();k.sort_ascending();
+string r=(show(d)==join(k,","))+":"+show(d);
+bool values=true;for(uint i=0;i<k.length();++i){if(d.index_of(k[i])!=int(i))values=false;}
+r+="|"+values;
+// Nested: dictionaries in values (by handle and by value) and in arrays of both kinds are sorted, each once, cycles included; a value that
+// is no dictionary is left as it is.
+zodiac_dictionary@ top=zodiac_dictionary();zodiac_dictionary@ inner=zodiac_dictionary();zodiac_dictionary@ deep=zodiac_dictionary();
+inner.set("y",1);inner.set("x",2);deep.set("q",1);deep.set("p",2);inner.set("deep",@deep);deep.set("back",@top);
+zodiac_dictionary byval;byval.set("2",1);byval.set("1",1);
+array<zodiac_dictionary@> list;zodiac_dictionary@ e=zodiac_dictionary();e.set("n",1);e.set("m",1);list.insert_last(e);list.insert_last(null);
+array<zodiac_dictionary> objects(1);objects[0].set("k",1);objects[0].set("j",1);
+array<string> words={"b","a"};
+top.set("z",@inner);top.set("v",byval);top.set("l",@list);top.set("o",objects);top.set("w",@words);top.set("self",@top);
+zodiac_dictionary@ shallow=zodiac_dictionary();shallow.set("b",@inner);shallow.set("a",1);
+inner.set("c",3);shallow.sort_keys();r+="|"+show(shallow)+","+show(inner);
+top.sort_keys(true);
+zodiac_dictionary@ v;top.get("v",@v);array<zodiac_dictionary@>@ l;top.get("l",@l);array<zodiac_dictionary>@ o;top.get("o",@o);array<string>@ w;top.get("w",@w);
+r+="|"+show(top)+";"+show(inner)+";"+show(deep)+";"+show(v)+";"+show(l[0])+";"+show(o[0])+";"+join(w,",");
+deep.remove("back");top.remove("self");
+zodiac_dictionary empty;empty.sort_keys(true);zodiac_dictionary one;one.set("x",1);one.sort_keys(true);r+="|"+empty.length()+","+show(one);
+return r;
+}
+void test_sort_keys()
+{
+check_eq("sort_keys",sorted_keys(),"true:,A,B,_,a,aa,ab,b,z10,z9,é|true|a,b,y,x,deep,c|l,o,self,v,w,z;c,deep,x,y;back,p,q;1,2;m,n;j,k;b,a|0,x");
+}
+
+// ---- sort with a comparison: stable, by keys and values; a failing or meddling comparison leaves the dictionary as it was ----
+bool by_value(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){return int(a)<int(b);}
+bool by_key_desc(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){return a_key>b_key;}
+int calls=0;
+bool thrower(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){if(++calls==3)throw("stop here");return a_key<b_key;}
+zodiac_dictionary@ meddled;
+bool meddler(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){if(meddled.exists("b"))meddled.remove("b");return a_key<b_key;}
+bool swapper(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){if(meddled.exists("c")){meddled.remove("c");meddled.set("x",9);}return a_key<b_key;}
+bool dropper(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){@meddled=null;return a_key<b_key;}
+string sorts()
+{
+zodiac_dictionary d;d.set("a",3);d.set("b",1);d.set("c",2);d.set("d",1);d.set("e",3);
+d.sort(by_value);string r=show(d);
+d.sort(by_key_desc);r+="|"+show(d);
+zodiac_dictionary big;for(int i=0;i<200;++i)big.set("k"+i,(i*7919)%13);big.sort(by_value);
+bool stable=true;array<string>@ k=big.keys();
+for(uint i=1;i<k.length();++i){int a=int(big[k[i-1]]),b=int(big[k[i]]);if(a>b||(a==b&&parse_int(k[i-1].substr(1))>parse_int(k[i].substr(1))))stable=false;}
+r+="|"+stable+","+big.length();
+string error;calls=0;
+try{d.sort(thrower);}catch{error=get_exception_info();}
+r+="|"+show(d)+","+error;
+@meddled=zodiac_dictionary();meddled.set("c",1);meddled.set("b",1);meddled.set("a",1);
+error="";try{meddled.sort(meddler);}catch{error=get_exception_info();}
+r+="|"+show(meddled)+","+error;
+// Same count, an entry freed and taken again by a new key: still exactly the live entries, so the order is applied.
+@meddled=zodiac_dictionary();meddled.set("c",1);meddled.set("b",1);meddled.set("a",1);
+error="";try{meddled.sort(swapper);}catch{error=get_exception_info();}
+r+="|"+meddled.length()+","+meddled.exists("x")+","+error;
+zodiac_dictionary_less@ none=null;error="";try{d.sort(none);}catch{error=get_exception_info();}
+r+="|"+error;
+// The comparison drops the script's handle; the sort holds the dictionary until it is done.
+@meddled=zodiac_dictionary();meddled.set("b",1);meddled.set("a",1);
+meddled.sort(dropper);r+="|"+(meddled is null);
+zodiac_dictionary small;small.set("x",1);small.sort(thrower);r+="|"+show(small);
+return r;
+}
+// ---- hostile comparisons never break the sort: random, stateful, removing, throwing, at an insertion-run size and a merge size ----
+uint hostile_seed=12345;
+bool random_less(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){hostile_seed=hostile_seed*1103515245+12345;return ((hostile_seed>>16)&1)==1;}
+bool flip=false;
+bool flipping_less(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){flip=!flip;return flip;}
+zodiac_dictionary@ hostile;
+string hostile_victim;
+bool removing_less(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){bool r=a_key<b_key;if(hostile.exists(hostile_victim))hostile.remove(hostile_victim);return r;}
+int hostile_calls=0;
+bool late_thrower(const string&in a_key,const zodiac_dictionary_value&in a,const string&in b_key,const zodiac_dictionary_value&in b){if(++hostile_calls==20)throw("late stop");return a_key<b_key;}
+zodiac_dictionary@ hostile_make(int n){zodiac_dictionary@ d=zodiac_dictionary();for(int i=0;i<n;++i)d.set("k"+((i*17)%n),i);return d;}
+// The keys as made (but missing), each once, each found at its place: the structure is whole.
+bool hostile_whole(zodiac_dictionary@ d,int n,const string&in missing="")
+{
+array<string>@ k=d.keys();
+if(int(k.length())!=d.length()||d.length()!=(missing==""?n:n-1))return false;
+dictionary seen;
+for(uint i=0;i<k.length();++i){if(seen.exists(k[i])||!d.exists(k[i])||d.index_of(k[i])!=int(i)||k[i]==missing)return false;seen.set(k[i],true);}
+return d.serialize().length()>0;
+}
+string hostile_run(int n)
+{
+string r;string error;
+zodiac_dictionary@ d=hostile_make(n);
+for(int round=0;round<50;++round){error="";try{d.sort(random_less);}catch{error=get_exception_info();}if(error!=""||!hostile_whole(d,n))return "random broke at "+round;}
+r+="random ok";
+for(int round=0;round<5;++round){d.sort(flipping_less);if(!hostile_whole(d,n))return "flipping broke";}
+r+=",flipping ok";
+// Compare, then remove: an entry goes (its key cleared) while the sort still compares it; the sort fails cleanly, the order unchanged.
+@hostile=hostile_make(n);array<string>@ before=hostile.keys();hostile_victim="k"+(n/2);
+error="";try{hostile.sort(removing_less);}catch{error=get_exception_info();}
+before.remove_at(before.find(hostile_victim));
+r+=","+error+","+(show(hostile)==join(before,","))+","+hostile_whole(hostile,n,hostile_victim);
+// A comparison that throws on its 20th call: at 40 entries the order stays as made, at 3 the sort ends before that.
+@hostile=hostile_make(n);hostile_calls=0;
+error="";try{hostile.sort(late_thrower);}catch{error=get_exception_info();}
+r+=","+error+","+hostile_whole(hostile,n)+","+(show(hostile)==show(hostile_make(n)));
+@hostile=null;
+return r;
+}
+void test_hostile_sort()
+{
+check_eq("hostile comparisons, 3 entries",hostile_run(3),"random ok,flipping ok,the dictionary changed during sort,true,true,,true,false");
+check_eq("hostile comparisons, 40 entries",hostile_run(40),"random ok,flipping ok,the dictionary changed during sort,true,true,late stop,true,true");
+}
+
+void test_sort()
+{
+check_eq("sort with a comparison",sorts(),"b,d,c,a,e|e,d,c,b,a|true,200|e,d,c,b,a,stop here|c,a,the dictionary changed during sort|3,true,|the comparison is null|true|x");
+}
+
+// ---- set_sorted inserts before the first key that sorts after it ----
+string pad4(int i){string s=""+i;while(s.length()<4)s="0"+s;return s;}
+string set_sorteds()
+{
+zodiac_dictionary d;string r;
+d.set_sorted("m",1);d.set_sorted("c",2);d.set_sorted("x",3);d.set_sorted("a",int64(4));d.set_sorted("n",5.5);d.set_sorted("",true);
+r+=show(d)+","+int(d["m"])+","+double(d["n"])+","+bool(d[""]);
+d.set_sorted("c",20);r+="|"+show(d)+","+int(d["c"]);
+// An unsorted dictionary: before the first key that sorts after the new one, walking from the front.
+zodiac_dictionary u;u.set("c",1);u.set("a",1);u.set_sorted("b",1);u.set_sorted("d",1);r+="|"+show(u);
+Item it(4);u.set_sorted("0",@it);Item@ h;u.get("0",@h);r+="|"+show(u)+","+(h is it);
+zodiac_dictionary big;for(int i=999;i>=0;--i)big.set_sorted(pad4(i),i);
+array<string>@ k=big.keys();bool ok=big.length()==1000;for(uint i=0;i<k.length();++i)if(k[i]!=pad4(i))ok=false;
+r+="|"+ok;
+return r;
+}
+void test_set_sorted()
+{
+check_eq("set_sorted",set_sorteds(),",a,c,m,n,x,1,5.5,true|,a,c,m,n,x,20|b,c,a,d|0,b,c,a,d,true|true");
+}
+
+// ---- clone is a deep copy that keeps the shape ----
+namespace cloning {
+int copies=0;
+class Counted{int v;Counted(){v=0;}Counted(int x){v=x;}Counted(const Counted&in o){v=o.v;++copies;}Counted& opAssign(const Counted&in o){v=o.v;++copies;return this;}}
+zodiac_dictionary@ watched;
+class Meddler{int v;Meddler(){v=0;}Meddler(int x){v=x;}Meddler(const Meddler&in o){v=o.v;meddle();}Meddler& opAssign(const Meddler&in o){v=o.v;meddle();return this;}
+void meddle(){if(armed){armed=false;watched.clear();watched.set("late",1);}}}
+bool armed=false;
+string run()
+{
+string r;
+zodiac_dictionary@ d=zodiac_dictionary();zodiac_dictionary@ inner=zodiac_dictionary();inner.set("x",1);
+array<int> nums={1,2,3};array<string> words={"a","b"};Item it(5);
+d.set("n",1);d.set("f",2.5);d.set("s","text");d.set("b",true);d["none"];
+d.set("inner",@inner);d.set("again",@inner);d.set("self",@d);d.set("byval",inner);
+d.set("nums",@nums);d.set("nums2",@nums);d.set("words",words);d.set("obj",it);d.set("objh",@it);
+array<zodiac_dictionary@> list={inner,null};d.set("list",@list);array<zodiac_dictionary> objects(1);objects[0].set("o",1);d.set("objects",objects);
+zodiac_dictionary@ c=d.clone();
+r+=show(c)+"|"+(int(c["n"])==1&&string(c["s"])=="text"&&double(c["f"])==2.5&&bool(c["b"])&&c.type_of("none")==zdt_none);
+zodiac_dictionary@ ci;c.get("inner",@ci);zodiac_dictionary@ ca;c.get("again",@ca);zodiac_dictionary@ cs;c.get("self",@cs);zodiac_dictionary@ cb;c.get("byval",@cb);
+r+="|"+(ci !is inner)+","+(ci is ca)+","+(cs is c)+","+(cb !is ci)+","+(cb !is inner);
+array<int>@ cn;c.get("nums",@cn);array<int>@ cn2;c.get("nums2",@cn2);array<string>@ cw;c.get("words",@cw);
+r+="|"+(cn !is nums)+","+(cn is cn2)+","+cn.length()+","+join(cw,",");
+Item@ co;c.get("obj",@co);Item@ coh;c.get("objh",@coh);r+="|"+(co !is it)+","+co.v+","+(coh is it);
+array<zodiac_dictionary@>@ cl;c.get("list",@cl);array<zodiac_dictionary>@ cob;c.get("objects",@cob);
+r+="|"+(cl !is list)+","+(cl[0] is ci)+","+(cl[1] is null)+","+(cob[0] !is objects[0])+","+int(cob[0]["o"]);
+// The clone is independent: changing the source changes nothing in it.
+inner.set("x",7);nums[0]=9;words[0]="z";it.v=6;d.remove("n");
+int64 x;ci.get("x",x);r+="|"+x+","+cn[0]+","+cw[0]+","+co.v+","+c.exists("n");
+// Objects stored by value are copied once each.
+zodiac_dictionary e;e.set("c",Counted(1));copies=0;zodiac_dictionary@ ce=e.clone();int after=copies;
+Counted@ cc;ce.get("c",@cc);Counted@ ec;e.get("c",@ec);r+="|"+after+","+(cc !is ec)+","+cc.v;
+// A copy's script code that changes the source cannot change the clone.
+@watched=zodiac_dictionary();watched.set("m",Meddler(3));watched.set("k",1);armed=true;zodiac_dictionary@ cm=watched.clone();
+r+="|"+show(cm)+","+show(watched);@watched=null;
+zodiac_dictionary empty;zodiac_dictionary@ ce2=empty.clone();r+="|"+ce2.length();
+d.remove("self");c.remove("self");
+// Cyclic clones are collected with what they hold.
+garbage_collect();gone=0;
+for(int i=0;i<20;++i){zodiac_dictionary@ a=zodiac_dictionary();zodiac_dictionary@ b=zodiac_dictionary();a.set("b",@b);b.set("a",@a);Gone g;a.set("g",@g);
+array<zodiac_dictionary@> loop={a,b};b.set("loop",@loop);zodiac_dictionary@ copy=a.clone();}
+garbage_collect();
+r+="|"+gone;
+return r;
+}
+int gone=0;
+class Gone{~Gone(){++gone;}}
+}
+void test_clone()
+{
+check_eq("clone",cloning::run(),"n,f,s,b,none,inner,again,self,byval,nums,nums2,words,obj,objh,list,objects|true|true,true,true,true,true|true,true,3,a,b|true,5,true|true,true,true,true,1|1,1,a,5,true|1,true,1|m,k,late|0|20");
+}
+
+// ---- keys() builds its array in place ----
+string keys_in_place()
+{
+zodiac_dictionary d;string long=repeat_char("x",100);
+for(int i=0;i<1000;++i)d.set((i%2==0?long:"")+i,i);
+array<string>@ k=d.keys();bool ok=k.length()==1000;
+for(int i=0;i<1000&&ok;++i)if(k[i]!=(i%2==0?long:"")+i)ok=false;
+k.insert_last("more");k[0]="changed";
+array<string>@ again=d.keys();
+return ok+","+k.length()+","+again.length()+","+(again[0]==long+"0");
+}
+void test_keys_in_place()
+{
+check_eq("keys in place",keys_in_place(),"true,1001,1000,true");
+}
+
 void main()
 {
 test_style_c_names();
+test_neighbours();
+test_rename();
+test_type_of();
+test_sort_keys();
+test_sort();
+test_hostile_sort();
+test_set_sorted();
+test_clone();
+test_keys_in_place();
 test_set_get();
 test_keys_order();
 test_move_by();
